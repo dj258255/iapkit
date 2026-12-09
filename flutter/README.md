@@ -4,7 +4,7 @@
 
 - 서버 키트 설명, API, 테이블: [`docs/server.md`](../docs/server.md)
 - 법·고지 체크리스트: [`docs/LEGAL.md`](../docs/LEGAL.md)
-- 결정 기록(책장한켠): `docs/adr/0002-iap-design.md`
+- 결정 기록(책장한켠): [`0002-iap-design.md`](https://github.com/covebook/covebook/blob/main/docs/adr/0002-iap-design.md)
 
 ## 키트가 하는 것과 앱이 할 것
 
@@ -25,8 +25,14 @@
    ```yaml
    dependencies:
      iap_kit:
-       path: packages/iap_kit
+       git:
+         url: https://github.com/dj258255/iapkit.git
+         path: flutter
+         ref: v0.1.0
    ```
+
+   - `ref`에는 판 태그를 적는다. 안 적으면 받을 때마다 최신 `main`이 온다
+   - pub.dev에는 올리지 않았다
 
 2. 앱을 켤 때 한 번 `IapKit.configure`를 부른다(`main`, `runApp` 전)
 

@@ -2,10 +2,10 @@
 
 앱 안 결제(Apple App Store, Google Play)를 처리하는 서버 패키지다. 책장한켠에서 떼어 냈고, 다른 앱에도 같은 방식으로 붙인다.
 
-- 앱 쪽 짝: [`app/packages/iap_kit`](../../app/packages/iap_kit/README.md)
+- 앱 쪽 짝: [`flutter/`](../flutter/README.md)(Flutter), [`react-native/`](../react-native/README.md)(React Native)
 - 법·고지 체크리스트: [`LEGAL.md`](LEGAL.md)
-- 결정 기록(책장한켠에서 내린 것): `docs/adr/0001-iap-server-go.md`(서버·라이브러리), `0002-iap-design.md`(설계 D1~D23), `0003-iap-compliance.md`(법규 L1~L23)
-- 운영 설정(스토어 콘솔·알림 주소·키): `docs/guides/iap-store-setup.md`
+- 결정 기록(책장한켠에서 내린 것): [`0001-iap-server-go.md`](https://github.com/covebook/covebook/blob/main/docs/adr/0001-iap-server-go.md)(서버·라이브러리), [`0002-iap-design.md`](https://github.com/covebook/covebook/blob/main/docs/adr/0002-iap-design.md)(설계 D1~D23), [`0003-iap-compliance.md`](https://github.com/covebook/covebook/blob/main/docs/adr/0003-iap-compliance.md)(법규 L1~L23)
+- 운영 설정(스토어 콘솔·알림 주소·키): [책장한켠의 `iap-store-setup.md`](https://github.com/covebook/covebook/blob/main/docs/guides/iap-store-setup.md)
 
 ## 하는 일
 

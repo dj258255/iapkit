@@ -3,8 +3,8 @@
 결제 키트를 붙인 앱이 법규 대응을 빠뜨리지 않게 하는 체크리스트다.
 
 - 기준: 한국, 2026년 11월. 법률 검토 전이다(이슈 #18)
-- 근거와 판단 과정: `docs/adr/0003-iap-compliance.md`(L1~L23). 여기서는 L 번호로만 가리킨다
-- 책장한켠의 실제 문구: `docs/legal/notice-templates.md`(T1~T15), 약관 `docs/legal/terms-draft-2026-11-18.md`, 처리방침 `docs/legal/privacy-draft-2026-11-16.md`
+- 근거와 판단 과정: [책장한켠의 `0003-iap-compliance.md`](https://github.com/covebook/covebook/blob/main/docs/adr/0003-iap-compliance.md)(L1~L23). 여기서는 L 번호로만 가리킨다
+- 책장한켠의 실제 문구: [`notice-templates.md`](https://github.com/covebook/covebook/blob/main/docs/legal/notice-templates.md)(T1~T15), 약관 `docs/legal/terms-draft-2026-11-18.md`, 처리방침 `docs/legal/privacy-draft-2026-11-16.md`
 - 다른 앱은 위 세 문서를 복사한 뒤 4장의 자리를 바꾸고, 5장의 판단을 그 앱에 맞게 다시 한다
 
 ## 1. 누가 무엇을 하나
@@ -50,7 +50,7 @@
 - [ ] 탈퇴 화면에 "탈퇴해도 구독은 해지되지 않는다" 안내. 탈퇴를 막지 않는다(L4, T12)
 - [ ] 구독 혜택마다 결제 전 미리보기(시험 사용). 없으면 청약철회 제한 표시가 효력이 없다(L19, 5장)
 - [ ] 결제 완료 화면 또는 고지에 금액, 다음 결제일, 해지하는 곳(T3, L20)
-- [ ] 알림함, 구매 내역, 사업자 정보 화면. 데이터와 판단은 앱 키트(`app/packages/iap_kit` README "고지와 구매 내역")를 쓰고 글만 붙인다
+- [ ] 알림함, 구매 내역, 사업자 정보 화면. 데이터와 판단은 앱 키트([`flutter/README.md`](../flutter/README.md) "고지와 구매 내역")를 쓰고 글만 붙인다
 - [ ] 결제 화면은 빌드 플래그로 끈 채 머지하고, 출시할 때 켠다
 
 ### 문서
