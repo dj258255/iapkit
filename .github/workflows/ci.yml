@@ -44,5 +44,42 @@ jobs:
             exit 1
           }
           grep -E "^(ok|FAIL|---) " test.log | grep -v "^--- PASS" | tail -20
-          # 네트워크 장애 시험(TestIAPChaos*)은 Toxiproxy가 있어야 돌아서 여기서는 건너뛴다. 그 밖에 건너뛴 것이 있으면 실패
+          # 네트워크 장애 시험(TestIAPChaos*)은 아래 chaos 작업에서 돈다. 여기서는 건너뛴다. 그 밖에 건너뛴 것이 있으면 실패
           if grep "^--- SKIP" test.log | grep -v "TestIAPChaos"; then echo "건너뛴 시험이 있다"; exit 1; fi
+
+  # 네트워크 장애 시험: 서버와 DB 사이에 Toxiproxy를 끼워 연결을 구매 제출 도중에 끊는다(chaos_test.go).
+  # 독(toxic)이 프록시를 지나는 모든 연결에 걸리므로 다른 시험과 섞지 않고 따로 돌린다
+  chaos:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_USER: test
+          POSTGRES_DB: test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -U test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      toxiproxy:
+        image: ghcr.io/shopify/toxiproxy:2.9.0
+        ports: ['8474:8474', '55433:55433']
+    env:
+      TEST_DATABASE_URL: postgres://test@127.0.0.1:55433/test?sslmode=disable
+      TEST_TOXIPROXY: http://127.0.0.1:8474/proxies/pg
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      # 프록시 하나: 55433으로 받아 같은 네트워크의 postgres:5432로 넘긴다
+      - run: |
+          curl -sf -X POST http://127.0.0.1:8474/proxies -d '{"name":"pg","listen":"0.0.0.0:55433","upstream":"postgres:5432"}'
+      - run: |
+          go test -count=1 -v -run 'TestIAPChaos' . > chaos.log 2>&1 || { grep -B40 -E "^\s*--- FAIL|^panic:" chaos.log | tail -150; tail -20 chaos.log; exit 1; }
+          grep -E "^(ok|FAIL|---) " chaos.log
+          # 여기서는 건너뛰면 안 된다(설정이 틀려 안 돈 것을 통과로 치지 않게)
+          if grep "^--- SKIP" chaos.log; then echo "건너뛴 시험이 있다"; exit 1; fi
+          if ! grep -q "^--- PASS: TestIAPChaos" chaos.log; then echo "장애 시험이 돌지 않았다"; exit 1; fi
