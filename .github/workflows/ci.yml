@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # 버려도 되는 DB라 비밀번호 없이(trust) 띄운다
+        image: postgres:14
+        env:
+          POSTGRES_USER: test
+          POSTGRES_DB: test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://test@localhost:5432/test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      # DB 시험은 바깥 상태에 기대므로 캐시된 결과를 쓰지 않는다.
+      # 건너뛴 시험이 있으면 실패로 본다(DB 없이 통과한 것을 통과로 치지 않게)
+      - run: |
+          go test -count=1 -v ./... > test.log 2>&1 || { tail -80 test.log; exit 1; }
+          grep -E "^(ok|FAIL|---) " test.log | grep -v "^--- PASS" | tail -20
+          # 네트워크 장애 시험(TestIAPChaos*)은 Toxiproxy가 있어야 돌아서 여기서는 건너뛴다. 그 밖에 건너뛴 것이 있으면 실패
+          if grep "^--- SKIP" test.log | grep -v "TestIAPChaos"; then echo "건너뛴 시험이 있다"; exit 1; fi
