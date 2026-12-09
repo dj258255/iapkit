@@ -1,0 +1,225 @@
+// 결제로 가진 것(구독이 주는 권한, 대상마다 산 수량)과 구독 상태. 기준은 서버(/iap/me)이고 여기는 사본이다.
+// 서버에 닿지 못해도 지난번 값을 보여 주려고 기기에 남겨 둔다. 날짜는 스토어가 준 값을 그대로 쓰고 앱에서 더하지 않는다.
+import type { IapKit } from './kit';
+import { Observable, int, isRecord, parseDate, str, type Json } from './util';
+
+const cacheKey = 'iap-status:v2';
+
+export interface IapSubscription {
+  /** 결제한 곳: apple, google */
+  route: string;
+  productId: string;
+  planId: string;
+  /** 서버가 스토어에서 받은 상태: paid, inactive, revoked */
+  state: string;
+  /** 지금 권한이 있는지(만료 전이거나 결제 실패 유예 중) */
+  active: boolean;
+  /** 자동 갱신이 켜져 있는지. 꺼져 있으면 해지 예약 */
+  autoRenew: boolean;
+  /** 스토어가 준 만료 시각. 자동 갱신이면 다음 결제일 */
+  expiresAt: Date;
+  /** 결제 실패 유예가 끝나는 시각(유예 중일 때만) */
+  graceUntil: Date | null;
+  /** 결제 주기: month, year. 서버가 모르면 빈 값 */
+  period: string;
+}
+
+export function parseSubscription(j: unknown): IapSubscription | null {
+  if (!isRecord(j)) return null;
+  const expiresAt = parseDate(j.expiresAt);
+  if (!expiresAt) return null;
+  return {
+    route: str(j.route),
+    productId: str(j.productId),
+    planId: str(j.planId),
+    state: str(j.state),
+    active: j.active === true,
+    autoRenew: j.autoRenew === true,
+    expiresAt,
+    graceUntil: parseDate(j.graceUntil),
+    period: str(j.period),
+  };
+}
+
+/** 화면에 보일 상태(고지 문구 T11: 이용 중 / 해지 예약 / 결제 확인 필요) */
+export function iapStatusLabel(kit: IapKit, sub: IapSubscription): string {
+  if (!sub.active) return kit.text('status_inactive');
+  const grace = sub.graceUntil;
+  if (grace && grace.getTime() > sub.expiresAt.getTime()) return kit.text('status_check_payment');
+  return kit.text(sub.autoRenew ? 'status_active' : 'status_canceling');
+}
+
+export interface IapProduct {
+  route: string;
+  productId: string;
+  /** subscription 또는 product(한 번 사는 상품) */
+  kind: string;
+  /** 한 번 사는 상품이 대상에 더하는 수량 */
+  units: number;
+}
+
+export function parseProduct(j: unknown): IapProduct | null {
+  if (!isRecord(j) || typeof j.productId !== 'string') return null;
+  return { route: str(j.route), productId: j.productId, kind: str(j.kind), units: int(j.units) ?? 0 };
+}
+
+/** 기기에 남긴 권한을 서버에 닿기 전까지 믿어도 되는지(오프라인 캐시).
+ * 권한은 구독에서만 온다. 스토어가 준 만료 시각(유예 중이면 유예 끝)까지만 믿는다. 그 뒤 갱신됐는지는 서버만 안다.
+ * 구독 정보가 없는 사본은 그대로 둔다(서버에 닿으면 바로 고쳐진다) */
+export function iapCachedEntitlementsValid(subscription: IapSubscription | null, now: Date): boolean {
+  if (!subscription) return true;
+  const grace = subscription.graceUntil;
+  const until = grace && grace.getTime() > subscription.expiresAt.getTime() ? grace : subscription.expiresAt;
+  return now.getTime() < until.getTime();
+}
+
+export interface EntitlementSnapshot {
+  entitlements: ReadonlySet<string>;
+  unitsByTarget: Readonly<Record<string, number>>;
+  capPerTarget: number;
+  subscription: IapSubscription | null;
+  accountToken: string;
+  products: readonly IapProduct[];
+  routes: readonly string[];
+  seller: Readonly<Record<string, string>>;
+  unreadNotices: number;
+  loaded: boolean;
+  has(entitlement: string): boolean;
+  unitsFor(target: string): number;
+  unitsTotal: number;
+}
+
+export class EntitlementStore extends Observable<EntitlementSnapshot> {
+  /** 구독이 주는 권한 이름(서버 /iap/me의 entitlements) */
+  entitlements: Set<string> = new Set();
+  /** 대상마다 산 수량(서버 /iap/me의 unitsByTarget). 산 것이 있는 대상만 들어 있다. 대상이 없는 앱은 키가 '' */
+  unitsByTarget: Record<string, number> = {};
+  /** 대상 하나에서 살 수 있는 수량의 최대(서버 규칙). 0이면 상한이 없다 */
+  capPerTarget = 0;
+  subscription: IapSubscription | null = null;
+  /** 스토어에 넘기는 계정 연결 값(서버가 유저마다 발급한 UUID). 구독에 쓴다 */
+  accountToken = '';
+  products: IapProduct[] = [];
+  routes: string[] = [];
+  /** 사업자 정보(서버 설정에서 온다). 키: name, owner, address, phone, email, bizNo, saleNo */
+  seller: Record<string, string> = {};
+  unreadNotices = 0;
+  /** 서버에서 한 번이라도 받았는지 */
+  loaded = false;
+
+  constructor(
+    private readonly kit: IapKit,
+    private readonly now: () => Date = () => new Date(),
+  ) {
+    super();
+  }
+
+  has(entitlement: string): boolean {
+    return this.entitlements.has(entitlement);
+  }
+
+  unitsFor(target: string): number {
+    return this.unitsByTarget[target] ?? 0;
+  }
+
+  /** 모든 대상에서 산 수량의 합(환불이면 줄어든다) */
+  get unitsTotal(): number {
+    return Object.values(this.unitsByTarget).reduce((a, b) => a + b, 0);
+  }
+
+  protected buildSnapshot(): EntitlementSnapshot {
+    const entitlements = new Set(this.entitlements);
+    const unitsByTarget = { ...this.unitsByTarget };
+    return {
+      entitlements,
+      unitsByTarget,
+      capPerTarget: this.capPerTarget,
+      subscription: this.subscription,
+      accountToken: this.accountToken,
+      products: [...this.products],
+      routes: [...this.routes],
+      seller: { ...this.seller },
+      unreadNotices: this.unreadNotices,
+      loaded: this.loaded,
+      has: (e) => entitlements.has(e),
+      unitsFor: (t) => unitsByTarget[t] ?? 0,
+      unitsTotal: Object.values(unitsByTarget).reduce((a, b) => a + b, 0),
+    };
+  }
+
+  /** 기기에 남긴 지난번 값을 읽는다(서버에 닿기 전 화면에 쓴다) */
+  async restore(): Promise<void> {
+    const raw = await this.kit.storage.get(cacheKey);
+    if (raw === null || raw === undefined) return;
+    try {
+      const j: unknown = JSON.parse(raw);
+      if (!isRecord(j)) throw new Error('not a map');
+      this.apply(j, false);
+      this.expireIfStale();
+    } catch {
+      // 사본이 깨졌으면 서버 값으로 다시 채운다
+    }
+  }
+
+  /** 서버에 닿지 못할 때 부른다: 만료가 지난 사본의 권한은 서버 확인 전까지 끈다(오프라인으로 오래 켜 두어도 끝없이 쓰지 않게).
+   * 서버에 닿으면 서버 값이 맞다(기기 시계가 틀린 사람이 돈 낸 기능을 잃지 않게 그때는 보지 않는다) */
+  expireIfStale(): void {
+    if (this.entitlements.size > 0 && !iapCachedEntitlementsValid(this.subscription, this.now())) {
+      this.entitlements = new Set();
+      this.notify();
+    }
+  }
+
+  /** 서버 응답(/iap/me, /iap/purchases)을 반영한다. 응답에 없는 칸은 그대로 둔다 */
+  apply(j: Json, save = true): void {
+    if (Array.isArray(j.entitlements)) this.entitlements = new Set(j.entitlements.filter((e): e is string => typeof e === 'string'));
+    if (isRecord(j.unitsByTarget)) {
+      const next: Record<string, number> = {};
+      for (const [k, v] of Object.entries(j.unitsByTarget)) if (typeof v === 'number' && v > 0) next[k] = Math.trunc(v);
+      this.unitsByTarget = next;
+    }
+    if (typeof j.capPerTarget === 'number') this.capPerTarget = Math.trunc(j.capPerTarget);
+    if ('subscription' in j) this.subscription = parseSubscription(j.subscription);
+    if (typeof j.accountToken === 'string') this.accountToken = j.accountToken;
+    if (Array.isArray(j.products)) this.products = j.products.map(parseProduct).filter((p): p is IapProduct => p !== null);
+    if (isRecord(j.seller)) {
+      const next: Record<string, string> = {};
+      for (const [k, v] of Object.entries(j.seller)) if (str(v).trim() !== '') next[k] = str(v).trim();
+      this.seller = next;
+    }
+    if (typeof j.unreadNotices === 'number') this.unreadNotices = Math.trunc(j.unreadNotices);
+    if (Array.isArray(j.routes)) this.routes = j.routes.map(str);
+    this.loaded = true;
+    if (save) {
+      const copy = {
+        entitlements: [...this.entitlements],
+        unitsByTarget: this.unitsByTarget,
+        capPerTarget: this.capPerTarget,
+        ...('subscription' in j ? { subscription: j.subscription } : {}),
+        ...(Object.keys(this.seller).length > 0 ? { seller: this.seller } : {}),
+      };
+      this.kit.storage.set(cacheKey, JSON.stringify(copy)).catch(() => {});
+    }
+    this.notify();
+  }
+
+  setUnread(n: number): void {
+    if (this.unreadNotices === n) return;
+    this.unreadNotices = n;
+    this.notify();
+  }
+
+  /** 로그아웃·계정 전환 때 비운다 */
+  async clear(): Promise<void> {
+    this.entitlements = new Set();
+    this.unitsByTarget = {};
+    this.capPerTarget = 0;
+    this.subscription = null;
+    this.accountToken = '';
+    this.unreadNotices = 0;
+    this.products = [];
+    this.loaded = false;
+    await this.kit.storage.remove(cacheKey).catch(() => {});
+    this.notify();
+  }
+}
