@@ -23,6 +23,7 @@
 | `/flutter` | 앱 쪽 Flutter 패키지 `iap_kit` |
 | `/react-native` | 앱 쪽 React Native 패키지(계획) |
 | `/docs` | 붙이는 법(`docs/server.md`), 법규 메모(`docs/LEGAL.md`) |
+| `/example` | 붙여 본 가장 작은 서버. 가짜 스토어로 구매 제출부터 권한 조회까지(`example/README.md`) |
 
 ## 상태
 - 원본은 아직 책장한켠 저장소. 여기는 2026-12-10에 복사한 것. 결제 코드를 고칠 때는 책장한켠에서 고치고 여기로 옮김(한 벌로 합치는 일은 #5)
