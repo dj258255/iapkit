@@ -1,0 +1,33 @@
+{
+  "name": "iapkit-react-native",
+  "version": "0.1.0",
+  "private": true,
+  "description": "앱 안 결제 키트의 React Native(TypeScript) 앱 쪽 패키지",
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./react": "./src/react.ts",
+    "./react-native-iap": "./src/adapters/reactNativeIap.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "peerDependencies": {
+    "react": ">=18",
+    "react-native-iap": ">=14.7.0"
+  },
+  "peerDependenciesMeta": {
+    "react-native-iap": { "optional": true }
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.6.0",
+    "vitest": "^3.0.0"
+  }
+}
