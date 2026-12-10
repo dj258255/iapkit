@@ -15,6 +15,7 @@
 - 문서: `SECURITY.md`, `CONTRIBUTING.md` 추가. Java 시험 `ShelfTest`를 `TargetTest`로 바꾸고 시험 상품 ID를 `com.example.item.*`로(동작 그대로)
 - 기본 오류 문구에 영어 묶음을 더했다(이슈 #11). 서버(Go) `Rules.Locale: "en"`, Java `iapkit.messages.locale=en`, 앱 쪽 `locale: 'en'`으로 고른다. 기본은 한국어 그대로라 동작이 바뀌지 않는다. 문구 키·응답 코드는 그대로
 - CI: 규격 사례(`conformance/`)를 Go판과 Java판 예제 서버에 똑같이 돌리는 작업(이슈 #50, #23). 코드와 DB는 그대로다
+- 단독 서버(`standalone/`, 이슈 #51): Docker Compose로 켜는 선택 사항. 공유 비밀 헤더 인증, 앱 서버용 권한·수량 조회와 멱등 차감. 기본은 라이브러리 방식이다([`docs/standalone.md`](docs/standalone.md)). 깨지는 변경 없음, DB 변경 없음(차감 테이블 `iapsrv_spends`는 단독 서버가 만든다)
 
 ## v0.3.0 (2026-12-10)
 

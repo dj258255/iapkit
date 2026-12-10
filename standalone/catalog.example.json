@@ -1,0 +1,13 @@
+{
+  "subscriptions": [
+    {"route": "apple",  "productId": "com.example.pro", "entitlement": "pro"},
+    {"route": "google", "productId": "com.example.pro", "entitlement": "pro"}
+  ],
+  "oneTimes": [
+    {"route": "apple",  "productId": "com.example.coins.100", "units": 100},
+    {"route": "google", "productId": "com.example.coins.100", "units": 100}
+  ],
+  "plans": [
+    {"route": "apple", "productId": "com.example.pro", "period": "month"}
+  ]
+}

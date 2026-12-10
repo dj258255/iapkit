@@ -26,6 +26,7 @@
 | `/react-native` | 앱 쪽 React Native 패키지. 실기기에서 확인 안 됨 |
 | `/java` | 서버 쪽 Java(Spring Boot)판. 초기 판. 실제 스토어와 확인 안 됨(`java/README.md`) |
 | `/docs` | 붙이는 법(`docs/server.md`), 서버 규격(`docs/spec.md`), 앱 쪽 규칙(`docs/client-spec.md`), 법규 메모(`docs/LEGAL.md`), 의존성 라이선스(`docs/licenses.md`), 출시 전 점검(`docs/release-checklist.md`) |
+| `/standalone` | 선택 사항: 앱 서버가 Go·Java가 아닐 때 Docker Compose로 켜는 단독 서버. 기본은 라이브러리 방식(`docs/standalone.md`) |
 | `/example` | 붙여 본 가장 작은 서버. 가짜 스토어로 구매 제출부터 권한 조회까지(`example/README.md`) |
 
 ## 상태
