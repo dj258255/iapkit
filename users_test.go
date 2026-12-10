@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -93,9 +94,6 @@ func TestMigrationsUsePlaceholder(t *testing.T) {
 			if strings.Contains(code, "REFERENCES users") || strings.Contains(code, " users(") {
 				t.Errorf("%s: users를 직접 가리킨다: %s", name, strings.TrimSpace(line))
 			}
-			if strings.Contains(code, "user_id") && strings.Contains(strings.ToUpper(code), "BIGINT") {
-				t.Errorf("%s: user_id 칸의 타입을 직접 적었다({{user_id_type}}을 쓴다): %s", name, strings.TrimSpace(line))
-			}
 			seen += strings.Count(code, "{{users}}")
 		}
 	}
@@ -137,6 +135,45 @@ func TestMigrationsRenderSameAsBefore(t *testing.T) {
 		if _, err := migrations.ReadFile("migrations/" + name); err != nil {
 			t.Errorf("%s: 이미 나간 마이그레이션 파일이 없다", name)
 		}
+	}
+}
+
+// user_id 칸 정의는 모두 BIGINT로 적혀 있어야 한다(UUID 설정이면 렌더링이 그 줄만 UUID로 바꾼다).
+// 다른 타입으로 적힌 user_id 칸이 생기면 UUID 설정에서 FK 타입이 맞지 않으므로 여기서 잡는다
+func TestMigrationsUserIDColumnsRender(t *testing.T) {
+	files, err := migrationFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := regexp.MustCompile(`(?m)^\s+user_id\s+(\w+)`)
+	bigint, _ := buildUsers(Users{})
+	uuidCfg, _ := buildUsers(Users{IDType: "UUID"})
+	total := 0
+	for _, name := range files {
+		data, err := migrations.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(data)
+		for _, m := range def.FindAllStringSubmatch(src, -1) {
+			total++
+			if m[1] != "BIGINT" {
+				t.Errorf("%s: user_id 칸이 %s로 적혀 있다(BIGINT여야 UUID 설정에서 바뀐다)", name, m[1])
+			}
+		}
+		// 기본 설정은 user_id 칸을 건드리지 않는다
+		if got := renderMigration(src, bigint); !strings.Contains(got, "user_id") && def.MatchString(src) {
+			t.Errorf("%s: 기본 설정 렌더링에서 user_id 칸이 사라졌다", name)
+		}
+		// UUID 설정은 모든 user_id 칸 정의를 UUID로 바꾼다
+		for _, m := range def.FindAllStringSubmatch(renderMigration(src, uuidCfg), -1) {
+			if m[1] != "UUID" {
+				t.Errorf("%s: UUID 설정인데 user_id 칸이 %s다", name, m[1])
+			}
+		}
+	}
+	if total != 5 {
+		t.Errorf("user_id 칸 정의 %d개, 5개여야 한다(칸을 늘렸으면 이 숫자와 TestMigrateUserIDColumnType을 함께 고친다)", total)
 	}
 }
 

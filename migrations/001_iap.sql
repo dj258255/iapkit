@@ -16,7 +16,7 @@
 --    돌아온 값으로 어느 대상의 구매인지 찾는다(D1). 앱이 결제 중 꺼져도, 스토어 알림으로 와도 대상을 잃지 않는다
 CREATE TABLE iap_account_tokens (
     token      UUID PRIMARY KEY,  -- 무작위 UUID(v4). 서버가 만들어 넣는다. gen_random_uuid()는 PostgreSQL 13부터라 쓰지 않는다
-    user_id    {{user_id_type}} NOT NULL REFERENCES {{users}} ON DELETE CASCADE,
+    user_id    BIGINT NOT NULL REFERENCES {{users}} ON DELETE CASCADE,
     target     TEXT CHECK (length(target) <= 64),  -- 한 번 사는 상품이 붙는 대상. 구독용은 NULL
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -29,7 +29,7 @@ CREATE UNIQUE INDEX iap_account_tokens_target_idx ON iap_account_tokens (user_id
 -- 원장이 아니라서 지워도 된다
 CREATE TABLE iap_reservations (
     id         UUID PRIMARY KEY,  -- 무작위 UUID(v4). 서버가 만든다
-    user_id    {{user_id_type}} NOT NULL REFERENCES {{users}} ON DELETE CASCADE,
+    user_id    BIGINT NOT NULL REFERENCES {{users}} ON DELETE CASCADE,
     target     TEXT NOT NULL CHECK (length(target) <= 64),
     units      INT NOT NULL CHECK (units > 0),
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -58,7 +58,7 @@ CREATE TABLE iap_purchases (
     route          TEXT   NOT NULL,
     transaction_id TEXT   NOT NULL,   -- 애플: 거래 ID. 구글 한 번 사는 상품: 구매 토큰. 구글 구독: 주문 ID(없으면 구매 토큰)
     original_id    TEXT   NOT NULL,   -- 구독 1건을 묶는 값. 애플: 원 거래 ID. 구글: 구매 토큰
-    user_id        {{user_id_type}} REFERENCES {{users}} ON DELETE SET NULL,
+    user_id        BIGINT REFERENCES {{users}} ON DELETE SET NULL,
     account_token  UUID,              -- 스토어가 돌려준 계정 연결 값. 없는 구매도 있다
     target         TEXT,              -- 한 번 사는 상품이 붙은 대상. 넣을 때 계정 연결 값에서 찾아 적는다(값을 지워도 남게). 구독·대상 모름은 NULL, 대상 없는 상품은 ''
     -- 그 대상의 상한을 넘게 산 거래. 대상이 정해질 때 한 번 정한다. 주지 않고 환불한다(D1)
@@ -92,7 +92,7 @@ CREATE TABLE iap_subscriptions (
     id                    BIGSERIAL PRIMARY KEY,
     route                 TEXT   NOT NULL,
     original_id           TEXT   NOT NULL,
-    user_id               {{user_id_type}} REFERENCES {{users}} ON DELETE SET NULL,
+    user_id               BIGINT REFERENCES {{users}} ON DELETE SET NULL,
     product_id            TEXT   NOT NULL,
     plan_id               TEXT   NOT NULL DEFAULT '',  -- 구글 요금제(base plan). 애플은 상품 ID가 요금제라 빈 값
     env                   TEXT   NOT NULL CHECK (env IN ('production', 'sandbox')),

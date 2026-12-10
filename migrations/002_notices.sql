@@ -9,7 +9,7 @@
 --    보관 기간(처리방침 초안 5년)이 지난 줄을 지우는 작업은 아직 없다.
 CREATE TABLE iap_notices (
     id               BIGSERIAL PRIMARY KEY,
-    user_id          {{user_id_type}} REFERENCES {{users}} ON DELETE SET NULL,
+    user_id          BIGINT REFERENCES {{users}} ON DELETE SET NULL,
     kind             TEXT   NOT NULL,   -- purchase_done, payment_failed, expired, cancel_scheduled, subscription_refunded, product_refunded, product_over_cap
     template         TEXT   NOT NULL,   -- 고지 문구 번호: T3, T7, T8, T9, T10, T15
     template_version INT    NOT NULL DEFAULT 1,

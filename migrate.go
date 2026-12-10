@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -100,7 +101,16 @@ func Migrate(ctx context.Context, db *pgxpool.Pool, opts ...Option) error {
 	return tx.Commit(ctx)
 }
 
-// renderMigration은 파일 안의 자리 표시({{users}}, {{user_id_type}})를 설정으로 채운다. 기본 설정이면 예전 파일 내용과 글자 단위로 같은 SQL이 나온다
+// 마이그레이션 파일은 java/의 스타터도 같은 SQL로 읽는다(파일이 한 벌). 그래서 user_id 칸의 타입에는 자리 표시를 넣지 않고,
+// 파일에는 BIGINT로 적어 둔다. UUID 사용자 테이블일 때만 Go가 user_id 칸 정의의 BIGINT를 UUID로 바꾼다.
+// 기본(BIGINT)이면 {{users}}만 채우므로 예전과 글자 단위로 같다. 어느 줄이 바뀌는지는 시험이 지킨다(users_test.go).
+var userIDColumn = regexp.MustCompile(`(?m)^(\s+user_id\s+)BIGINT\b`)
+
+// renderMigration은 파일 안의 자리 표시({{users}})를 설정으로 채우고, UUID 설정이면 user_id 칸의 타입을 UUID로 바꾼다.
 func renderMigration(sql string, u *usersSQL) string {
-	return strings.NewReplacer("{{users}}", u.ref, "{{user_id_type}}", u.idType).Replace(sql)
+	sql = strings.ReplaceAll(sql, "{{users}}", u.ref)
+	if u.idKind == idUUID {
+		sql = userIDColumn.ReplaceAllString(sql, "${1}UUID")
+	}
+	return sql
 }
