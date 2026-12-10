@@ -88,20 +88,8 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 // Unwrap은 http.ResponseController가 안쪽 writer를 찾게 한다
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
-// verifyReason은 제출 실패를 오류 코드로 바꾼다. 응답 코드와 같은 값이라 로그와 맞춰 볼 수 있다.
-func verifyReason(err error) string {
-	var ke keyedError
-	var ae apiError
-	switch {
-	case errors.As(err, &ke):
-		return ke.code
-	case errors.As(err, &ae):
-		return ae.code
-	case iapDBBusy(err):
-		return "iap_busy"
-	}
-	return "internal_error"
-}
+// verifyReason은 제출 실패를 오류 코드로 바꾼다. 응답(Rules.fail)과 같은 분류(classifyFailure)를 쓰므로 같은 값이다.
+func verifyReason(err error) string { return classifyFailure(err).code }
 
 // iapSubmitMetered는 제출 처리(iapSubmit)를 지표와 함께 돌린다. 지표는 처리가 끝난 뒤에만 낸다(잠금 밖).
 func (s *Kit) iapSubmitMetered(w http.ResponseWriter, r *http.Request) error {

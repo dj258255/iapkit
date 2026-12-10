@@ -201,37 +201,54 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 // fail은 기본 문구로 오류 응답을 쓴다(시험용). 서버는 Kit.wrap이 Rules.fail로 문구를 바꿔 쓴다
 func fail(w http.ResponseWriter, err error) { Rules{}.fail(w, err) }
 
+// failure는 오류 하나를 응답으로 바꾼 결과다. 응답(fail)과 지표 사유(verifyReason)가 같은 분류를 쓰게 한다.
+type failure struct {
+	status  int
+	code    string
+	key     string // 문구 키. message가 있으면 쓰지 않는다
+	message string // apiError가 직접 가진 문구(direct일 때만 쓴다)
+	direct  bool
+	note    string // 비어 있지 않으면 예상 밖 오류라 이 머리말로 기록한다
+}
+
+// classifyFailure는 오류의 상태 코드와 오류 코드를 정한다. Rules.fail의 응답 규칙이 곧 이 함수다.
+func classifyFailure(err error) failure {
+	var ke keyedError
+	var ae apiError
+	switch {
+	case errors.As(err, &ke):
+		return failure{status: ke.status, code: ke.code, key: ke.key}
+	case errors.As(err, &ae):
+		return failure{status: ae.status, code: ae.code, message: ae.message, direct: true}
+	}
+	var pe *pgconn.PgError
+	switch {
+	case errors.As(err, &pe) && (strings.HasPrefix(pe.Code, "23") || strings.HasPrefix(pe.Code, "22")):
+		ke = bad
+	case errors.Is(err, pgx.ErrNoRows):
+		ke = notFound
+	case iapDBBusy(err):
+		// 잠금을 기다리다 끊김(iapBegin의 제한 시간). 5xx라 앱은 거래를 끝내지 않고 다시 낸다
+		return failure{status: 503, code: "iap_busy", key: "iap_busy", note: "iap request busy"}
+	default:
+		return failure{status: 500, code: "internal_error", key: "internal_error", note: "iap request failed"}
+	}
+	return failure{status: ke.status, code: ke.code, key: ke.key}
+}
+
 func (r Rules) fail(w http.ResponseWriter, err error) {
 	if errors.Is(err, errAnswered) {
 		return
 	}
-	var status int
-	var code, msg string
-	var ae apiError
-	var ke keyedError
-	switch {
-	case errors.As(err, &ke):
-		status, code, msg = ke.status, ke.code, r.message(ke.key)
-	case errors.As(err, &ae):
-		status, code, msg = ae.status, ae.code, ae.message
-	default:
-		var pe *pgconn.PgError
-		switch {
-		case errors.As(err, &pe) && (strings.HasPrefix(pe.Code, "23") || strings.HasPrefix(pe.Code, "22")):
-			ke = bad
-		case errors.Is(err, pgx.ErrNoRows):
-			ke = notFound
-		case iapDBBusy(err):
-			// 잠금을 기다리다 끊김(iapBegin의 제한 시간). 5xx라 앱은 거래를 끝내지 않고 다시 낸다
-			log.Printf("iap request busy: %v", err)
-			ke = keyedError{503, "iap_busy", "iap_busy"}
-		default:
-			log.Printf("iap request failed: %v", err)
-			ke = keyedError{500, "internal_error", "internal_error"}
-		}
-		status, code, msg = ke.status, ke.code, r.message(ke.key)
+	f := classifyFailure(err)
+	if f.note != "" {
+		log.Printf("%s: %v", f.note, err)
 	}
-	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": msg}})
+	msg := f.message
+	if !f.direct {
+		msg = r.message(f.key)
+	}
+	writeJSON(w, f.status, map[string]any{"error": map[string]string{"code": f.code, "message": msg}})
 }
 
 type handler func(http.ResponseWriter, *http.Request) error

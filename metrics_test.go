@@ -1,12 +1,18 @@
 package iapkit
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http/httptest"
 	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // 지표 수집기 시험용. 부른 것을 "이름{라벨}"로 센다
@@ -183,4 +189,45 @@ func TestMetricsPanicDoesNotAffectGrant(t *testing.T) {
 	}
 	e.sweep()
 	e.srv.iapLogSweep(e.ctx, iapSweepResult{})
+}
+
+// 같은 오류에 대해 응답의 오류 코드와 지표 사유가 같다(Rules.fail과 verifyReason이 한 분류를 쓴다)
+func TestVerifyReasonMatchesResponse(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		status int
+		code   string
+	}{
+		{"사용자 없음", pgx.ErrNoRows, 404, "not_found"},
+		{"감싼 사용자 없음", fmt.Errorf("조회: %w", pgx.ErrNoRows), 404, "not_found"},
+		{"22021 NUL 문자", &pgconn.PgError{Code: "22021"}, 400, "bad_request"},
+		{"22P02 형식 오류", &pgconn.PgError{Code: "22P02"}, 400, "bad_request"},
+		{"23505 중복", &pgconn.PgError{Code: "23505"}, 400, "bad_request"},
+		{"23503 외래 키", fmt.Errorf("쓰기: %w", &pgconn.PgError{Code: "23503"}), 400, "bad_request"},
+		{"55P03 잠금", &pgconn.PgError{Code: "55P03"}, 503, "iap_busy"},
+		{"40P01 교착", &pgconn.PgError{Code: "40P01"}, 503, "iap_busy"},
+		{"keyedError", unauthorized, 401, "unauthorized"},
+		{"apiError", apiError{status: 422, code: "unknown_product", message: "x"}, 422, "unknown_product"},
+		{"그 밖의 DB 오류", &pgconn.PgError{Code: "42P01"}, 500, "internal_error"},
+		{"모르는 오류", errors.New("boom"), 500, "internal_error"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			Rules{}.fail(w, c.err)
+			var body struct {
+				Error struct{ Code string } `json:"error"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != c.status || body.Error.Code != c.code {
+				t.Fatalf("응답 %d %q, 기대 %d %q", w.Code, body.Error.Code, c.status, c.code)
+			}
+			if got := verifyReason(c.err); got != body.Error.Code {
+				t.Fatalf("지표 사유 %q, 응답 코드 %q", got, body.Error.Code)
+			}
+		})
+	}
 }
