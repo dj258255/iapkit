@@ -1,0 +1,152 @@
+package io.github.dj258255.iapkit;
+
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.dj258255.iapkit.IapLedger.Sub;
+import io.github.dj258255.iapkit.store.Env;
+import io.github.dj258255.iapkit.store.Kind;
+import io.github.dj258255.iapkit.store.Purchase;
+import io.github.dj258255.iapkit.store.State;
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * 결제 고지(알림함 테이블 iap_notices) 쓰기. 고지는 "상태가 바뀐 순간"에 한 번 쓰고, 유일 키(user_id, dedupe_key)로 같은 일을 한 번만 남긴다.
+ * 문구는 저장하지 않고 문구 번호와 채울 값만 남긴다. 상태를 바꾸는 같은 트랜잭션에서 부른다.
+ */
+class IapNotices {
+    static final String PURCHASE_DONE = "purchase_done";
+    static final String PAYMENT_FAILED = "payment_failed";
+    static final String EXPIRED = "expired";
+    static final String CANCEL_SCHEDULED = "cancel_scheduled";
+    static final String SUB_REFUNDED = "subscription_refunded";
+    static final String PRODUCT_OVER_CAP = "product_over_cap";
+
+    private static final Map<String, String> TEMPLATE = Map.of(
+            PURCHASE_DONE, "T3", PAYMENT_FAILED, "T7", EXPIRED, "T8", CANCEL_SCHEDULED, "T10",
+            SUB_REFUNDED, "T9", "product_refunded", "T9", PRODUCT_OVER_CAP, "T15", "renewal_upcoming", "T4");
+
+    private final IapLedger ledger;
+    private final ObjectMapper json;
+
+    IapNotices(IapLedger ledger, ObjectMapper json) {
+        this.ledger = ledger;
+        this.json = json;
+    }
+
+    /** 고지 한 줄. 같은 일(dedupe)이 있으면 아무것도 하지 않는다. 주인이 없으면 쓰지 않는다 */
+    void write(long user, String kind, Env env, String dedupe, Map<String, Object> params) {
+        if (user == 0) return;
+        String raw;
+        try {
+            raw = json.writeValueAsString(params);
+        } catch (JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
+        ledger.jdbc.update("INSERT INTO iap_notices (user_id, kind, template, params, env, dedupe_key) VALUES (?,?,?,?::jsonb,?,?) ON CONFLICT (user_id, dedupe_key) DO NOTHING",
+                user, kind, TEMPLATE.get(kind), raw, (env == null ? Env.PRODUCTION : env).value(), dedupe);
+    }
+
+    /** 새로 지급한 구매를 알린다(T3). 한 번 사는 상품은 수량과 받은 대상을 함께 적는다 */
+    void purchaseDone(long user, Kind kind, Purchase p, int units, String target) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("route", p.route);
+        params.put("productId", p.productId);
+        params.put("kind", kind.value());
+        if (kind == Kind.SUBSCRIPTION) {
+            params.put("expiresAt", IapLedger.stamp(p.expiresAt));
+        } else {
+            params.put("units", units);
+            params.put("target", target);
+        }
+        write(user, PURCHASE_DONE, p.env, "purchase_done:" + p.route + ":" + IapLedger.transactionKey(kind, p), params);
+    }
+
+    /** 대상이 정해진 구매를 알린다. 줬으면 결제 완료(T3), 상한을 넘었으면 넘김 고지(T15, 주지 않고 환불) */
+    void productGrant(long user, Purchase p, int units, String target, boolean overCap) {
+        if (!overCap) {
+            purchaseDone(user, Kind.PRODUCT, p, units, target);
+            return;
+        }
+        String key = IapLedger.transactionKey(Kind.PRODUCT, p);
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("route", p.route);
+        params.put("productId", p.productId);
+        params.put("target", target);
+        params.put("units", units);
+        params.put("autoRefund", false);
+        write(user, PRODUCT_OVER_CAP, p.env, overCapDedupe(p.route, key), params);
+    }
+
+    static String overCapDedupe(String route, String key) { return PRODUCT_OVER_CAP + ":" + route + ":" + key; }
+
+    /** 구독 줄을 고치기 전의 값. 고지는 이 값과 새 값이 달라진 순간에만 쓴다 */
+    record SubBefore(boolean found, long user, State state, Instant grace, boolean autoRenew) {}
+
+    SubBefore subBefore(String route, String originalId) {
+        List<SubBefore> l = ledger.jdbc.query("SELECT user_id, state, grace_until, auto_renew FROM iap_subscriptions WHERE route=? AND original_id=? FOR UPDATE",
+                (rs, i) -> {
+                    Long u = rs.getObject(1, Long.class);
+                    return new SubBefore(true, u == null ? 0 : u, State.of(rs.getString(2)), IapLedger.instant(rs, "grace_until"), rs.getBoolean(4));
+                }, route, originalId);
+        return l.isEmpty() ? new SubBefore(false, 0, null, null, false) : l.get(0);
+    }
+
+    /** 구독 줄이 before에서 s로 바뀌며 알릴 일이 생겼는지 보고 고지를 쓴다. 주인이 그대로인 줄에만 쓴다 */
+    void subscriptionChange(long user, SubBefore before, Sub s, Instant now) {
+        if (!before.found() || before.user() == 0 || before.user() != user) return;
+        String line = s.route + ":" + s.originalId;
+        java.util.function.BiFunction<String, Object, Map<String, Object>> with = (k, v) -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put(k, v);
+            m.put("route", s.route);
+            m.put("productId", s.productId);
+            m.put("kind", "subscription");
+            return m;
+        };
+        if (s.state == State.REVOKED && before.state() != State.REVOKED) {
+            if (recentlyRefunded(user, line)) return;
+            String txn = s.latestTxnId.isEmpty() ? IapLedger.stamp(s.expiresAt) : s.latestTxnId;
+            write(user, SUB_REFUNDED, s.env, "subscription_refunded:" + line + ":" + txn, with.apply("revokedAt", IapLedger.stamp(now)));
+            return;
+        }
+        if (s.state == State.INACTIVE && before.state() == State.PAID) {
+            if (recentlyRefunded(user, line)) return;
+            if (stillEntitled(user, s)) return;
+            write(user, EXPIRED, s.env, "expired:" + line + ":" + IapLedger.stamp(s.expiresAt), with.apply("expiresAt", IapLedger.stamp(s.expiresAt)));
+            return;
+        }
+        if (s.state != State.PAID) return;
+        if (s.graceUntil != null && s.graceUntil.isAfter(now) && !s.graceUntil.equals(before.grace())) {
+            Map<String, Object> m = with.apply("graceUntil", IapLedger.stamp(s.graceUntil));
+            m.put("expiresAt", IapLedger.stamp(s.expiresAt));
+            write(user, PAYMENT_FAILED, s.env, "payment_failed:" + line + ":" + IapLedger.stamp(s.graceUntil), m);
+        }
+        if (before.state() == State.PAID && before.autoRenew() && !s.autoRenew && s.expiresAt.isAfter(now)) {
+            write(user, CANCEL_SCHEDULED, s.env, "cancel_scheduled:" + line + ":" + IapLedger.stamp(s.expiresAt), with.apply("expiresAt", IapLedger.stamp(s.expiresAt)));
+        }
+    }
+
+    private boolean stillEntitled(long user, Sub s) {
+        Boolean b = ledger.jdbc.queryForObject("""
+                SELECT EXISTS(SELECT 1 FROM iap_subscriptions o
+                  JOIN iap_products p ON p.route=o.route AND p.product_id=o.product_id
+                  WHERE o.user_id=? AND NOT (o.route=? AND o.original_id=?) AND o.state='paid' AND coalesce(o.grace_until, o.expires_at) > now()
+                    AND p.entitlement = (SELECT entitlement FROM iap_products WHERE route=? AND product_id=?))""",
+                Boolean.class, user, s.route, s.originalId, s.route, s.productId);
+        return Boolean.TRUE.equals(b);
+    }
+
+    private boolean recentlyRefunded(long user, String line) {
+        Boolean b = ledger.jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM iap_notices WHERE user_id=? AND starts_with(dedupe_key, ?) AND created_at > now() - interval '1 day')",
+                Boolean.class, user, "subscription_refunded:" + line + ":");
+        return Boolean.TRUE.equals(b);
+    }
+
+    int unread(long user, boolean allowSandbox) {
+        Integer n = ledger.jdbc.queryForObject("SELECT count(*)::int FROM iap_notices WHERE user_id=? AND read_at IS NULL AND (? OR env='production')", Integer.class, user, allowSandbox);
+        return n == null ? 0 : n;
+    }
+}
