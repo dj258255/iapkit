@@ -27,14 +27,21 @@ type Kit struct {
 	IAPSandbox bool                    // 샌드박스 거래에도 지급할지 (IAP_ALLOW_SANDBOX)
 	IAPRules   Rules                   // 앱마다 다른 결제 규칙(대상·상한·문구)
 	// Auth는 요청의 로그인한 유저 번호를 준다. 앱의 인증을 그대로 쓴다. ok가 false면 Auth가 이미 오류 응답을 썼다
+	// 사용자 번호가 BIGINT(기본)인 앱이 쓴다. UUID 사용자 테이블이면 AuthID를 쓴다.
 	Auth func(w http.ResponseWriter, r *http.Request) (user int64, ok bool)
+	// AuthID는 Auth와 같지만 사용자 번호를 any로 준다: BIGINT이면 int64(int, int32도 됨), UUID이면 string 또는 uuid.UUID.
+	// Users.IDType과 종류가 맞아야 한다. 맞지 않으면 그 요청은 500이다(엉뚱한 사용자에게 지급하지 않는다). 둘 다 있으면 AuthID를 쓴다
+	AuthID func(w http.ResponseWriter, r *http.Request) (user any, ok bool)
 	// Admin은 운영자 요청인지 본다(GET /admin/iap/stats). nil이거나 false면 없는 경로처럼 404다
 	Admin func(r *http.Request) bool
 	// HTTP는 구글 알림 인증서를 받을 때 쓴다
 	HTTP *http.Client
 
+	users    *usersSQL // 사용자 테이블 설정. nil이면 기본(users(id)). New가 채운다
+	usersErr error     // WithUsers의 이름이 틀렸을 때의 오류. 있으면 유저 줄 잠금이 모두 실패한다
+
 	iapMu             sync.Mutex
-	iapHits           map[int64]iapHit
+	iapHits           map[userID]iapHit
 	iapRenewalAt      time.Time                                             // 갱신 예정 고지를 마지막으로 찾은 때
 	iapCatchUpAt      map[iap.Route]time.Time                               // 경로마다 스토어 목록으로 메우기를 마지막으로 돌린 때
 	iapLoggedAt       time.Time                                             // 대조 요약 로그를 마지막으로 남긴 때
@@ -56,8 +63,16 @@ type Kit struct {
 
 // New는 결제 서버를 만든다. stores가 비어 있으면 결제를 끈 것이다(경로도 정기 처리도 없다).
 // 구글 경로가 있으면 구글 알림 요청의 인증 설정(IAP_GOOGLE_PUSH_AUDIENCE, IAP_GOOGLE_PUSH_EMAIL)을 환경 변수에서 읽는다.
-func New(db *pgxpool.Pool, stores map[iap.Route]iap.Store, rules Rules, sandbox bool) *Kit {
+// 사용자 테이블이 users(id)가 아니면 opts에 WithUsers를 준다(Migrate에도 같은 값을 준다).
+func New(db *pgxpool.Pool, stores map[iap.Route]iap.Store, rules Rules, sandbox bool, opts ...Option) *Kit {
 	k := &Kit{DB: db, IAP: stores, IAPRules: rules, IAPSandbox: sandbox, HTTP: &http.Client{Timeout: 8 * time.Second}, iapWake: make(chan struct{}, 1)}
+	if u, err := buildUsers(applyOptions(opts).users); err != nil {
+		k.usersErr = err
+		k.iapConfigProblems = append(k.iapConfigProblems, err.Error())
+		log.Printf("iap alert: %v", err)
+	} else {
+		k.users = u
+	}
 	if storeConfigProblem != "" {
 		if len(stores) > 0 {
 			k.iapConfigProblems = append(k.iapConfigProblems, storeConfigProblem)
@@ -124,15 +139,26 @@ func (s *Kit) alert(msg string) {
 }
 
 // user는 요청의 유저다. 앱의 Auth가 응답을 썼으면 errAnswered를 돌려 wrap이 더 쓰지 않게 한다.
-func (s *Kit) user(w http.ResponseWriter, r *http.Request) (int64, error) {
-	if s.Auth == nil {
-		return 0, unauthorized
+func (s *Kit) user(w http.ResponseWriter, r *http.Request) (userID, error) {
+	switch {
+	case s.AuthID != nil:
+		v, ok := s.AuthID(w, r)
+		if !ok {
+			return userID{}, errAnswered
+		}
+		u, err := s.userOf(v)
+		if err != nil {
+			return userID{}, err
+		}
+		return u, nil
+	case s.Auth != nil:
+		v, ok := s.Auth(w, r)
+		if !ok {
+			return userID{}, errAnswered
+		}
+		return s.userOf(v)
 	}
-	u, ok := s.Auth(w, r)
-	if !ok {
-		return 0, errAnswered
-	}
-	return u, nil
+	return userID{}, unauthorized
 }
 
 // adminOK는 운영자 요청인지다.

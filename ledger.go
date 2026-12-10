@@ -21,20 +21,34 @@ import (
 
 // LockUser는 키트가 지급·환불 때 잡는 것과 같은 사용자 줄 잠금을 앱의 트랜잭션에서 잡는다(FOR NO KEY UPDATE).
 // 커밋하거나 되돌릴 때 풀린다. 그런 사용자가 없으면 pgx.ErrNoRows다.
-func (s *Kit) LockUser(ctx context.Context, tx pgx.Tx, user int64) error {
-	return iapLockUser(ctx, tx, user)
+//
+// user는 사용자 테이블의 ID 칸 종류에 맞춘다: BIGINT(기본)이면 int64, UUID이면 string 또는 uuid.UUID. 종류가 다르면 오류다.
+func (s *Kit) LockUser(ctx context.Context, tx pgx.Tx, user any) error {
+	u, err := s.userOf(user)
+	if err != nil {
+		return err
+	}
+	return s.iapLockUser(ctx, tx, u)
 }
 
 // Units는 그 대상에서 사용자가 산 수량의 합이다. 환불된 거래와 상한을 넘게 산 거래는 세지 않는다.
 // 대상이 없는 상품은 target에 빈 문자열을 준다. 샌드박스 거래는 키트가 샌드박스를 허용할 때만 센다.
 // 합계가 그사이 바뀌지 않게 하려면 같은 트랜잭션에서 LockUser를 먼저 부른다.
-func (s *Kit) Units(ctx context.Context, tx pgx.Tx, user int64, target string) (int, error) {
-	return iapTargetPaid(ctx, tx, user, target, s.IAPSandbox)
+func (s *Kit) Units(ctx context.Context, tx pgx.Tx, user any, target string) (int, error) {
+	u, err := s.userOf(user)
+	if err != nil {
+		return 0, err
+	}
+	return iapTargetPaid(ctx, tx, u, target, s.IAPSandbox)
 }
 
 // Entitlements는 지금 유효한 구독이 주는 권한 이름 목록이다(GET /iap/me의 entitlements와 같다).
 // 서버에서 기능을 막을 때 쓴다. 앱이 보낸 값이 아니라 원장을 본다.
-func (s *Kit) Entitlements(ctx context.Context, user int64) ([]string, error) {
-	list, _, err := iapEntitlements(ctx, s.DB, user, s.IAPSandbox, s.IAPRules.Cap)
+func (s *Kit) Entitlements(ctx context.Context, user any) ([]string, error) {
+	u, err := s.userOf(user)
+	if err != nil {
+		return nil, err
+	}
+	list, _, err := iapEntitlements(ctx, s.DB, u, s.IAPSandbox, s.IAPRules.Cap)
 	return list, err
 }

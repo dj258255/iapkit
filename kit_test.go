@@ -78,8 +78,8 @@ var covebookIAPRules = Rules{
 }
 
 // iapTestKit은 시험용 호스트를 붙인 키트다. 로그인 토큰은 "u<유저 번호>", 운영자는 ADMIN_TOKEN과 같은 X-Admin-Token이다.
-func iapTestKit(db *pgxpool.Pool) *Kit {
-	k := New(db, nil, covebookIAPRules, false)
+func iapTestKit(db *pgxpool.Pool, opts ...Option) *Kit {
+	k := New(db, nil, covebookIAPRules, false, opts...)
 	k.iapRefundCap = 1_000_000 // 시험들이 한 DB를 같이 써서 24시간 환불 수가 쌓인다. 상한 시험만 따로 낮춘다
 	k.Auth = func(w http.ResponseWriter, r *http.Request) (int64, bool) {
 		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer u")

@@ -23,3 +23,24 @@ jobs:
       - run: npm ci
       - run: npx tsc --noEmit
       - run: npm test
+
+  # 예제 앱: 실제 react-native-iap 타입으로 타입 검사, 실제 Metro로 번들
+  example:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: react-native/example
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: react-native/example/package-lock.json
+      # file:.. 로 연결한 패키지 폴더(react-native/)의 소스를 Metro가 읽는다. 상위 의존성은 설치하지 않는다
+      - run: npm ci
+      - run: npx tsc --noEmit
+      - name: Metro 번들(android)
+        run: npx react-native bundle --platform android --dev false --entry-file index.js --bundle-output "$RUNNER_TEMP/android.bundle"
+      - name: Metro 번들(ios)
+        run: npx react-native bundle --platform ios --dev false --entry-file index.js --bundle-output "$RUNNER_TEMP/ios.bundle"

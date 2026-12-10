@@ -1,9 +1,8 @@
-// react-native-iap(v14.7 이상, OpenIAP 기반) 어댑터.
+// react-native-iap(17.6.2, OpenIAP 기반) 어댑터.
 //
-// 이 파일은 실기기에서 돌려 본 적이 없다. 공식 문서(hyochan.github.io/react-native-iap, openiap.dev)에서 확인한 이름만 썼고,
-// 문서로 확정하지 못한 호출은 "실기기에서 확인 필요"로 표시했다.
-// 라이브러리를 직접 import하지 않고 모듈을 넘겨 받는다(아래 RnIapModule). 타입 검사와 시험이 라이브러리 없이 돌고,
-// 앱이 쓰는 버전의 모듈을 그대로 넣으면 된다. 아래 모듈 모양은 문서를 읽고 적은 것이라 실제 타입과 어긋나면 앱의 타입 검사에서 드러난다.
+// 타입은 17.6.2의 실제 타입 정의와 맞췄고, 예제 앱(example/)이 실제 모듈로 tsc를 통과한다(Metro 번들, Android 에뮬레이터 기동까지 확인).
+// 스토어와 실제로 주고받는 동작(결제창, 거래 목록, 오류 코드가 실제로 오는지)은 실기기에서 돌려 본 적이 없고, 그런 곳은 "실기기에서 확인 필요"로 표시했다.
+// 라이브러리를 직접 import하지 않고 모듈을 넘겨 받는다(아래 RnIapModule). 타입 검사와 시험이 라이브러리 없이 돈다.
 //
 //   import * as RNIap from 'react-native-iap';
 //   import { Platform } from 'react-native';
@@ -17,13 +16,16 @@ import {
   type StoreTransaction,
 } from '../store';
 
-/** 문서에서 확인한 react-native-iap의 구매 모양(필요한 칸만) */
+// 아래 타입은 react-native-iap 17.6.2의 타입 정의(lib/typescript/src/types.d.ts)를 보고 적은 것이다.
+// 예제 앱(example/)이 실제 모듈(`import * as RNIap`)을 이 인터페이스에 그대로 넘겨 tsc를 돌리므로, 어긋나면 거기서 드러난다.
+
+/** react-native-iap의 구매(Purchase) 중 필요한 칸만 */
 export interface RnIapPurchase {
   id?: string;
   productId: string;
-  /** 문서(openiap Purchase): iOS는 서명된 거래(JWS), 안드로이드는 구매 토큰 */
+  /** 타입 정의 주석: "Unified purchase token (iOS JWS, Android purchaseToken)" */
   purchaseToken?: string | null;
-  /** 'pending' | 'purchased' | 'unknown'(안드로이드). iOS는 늘 purchased */
+  /** 'pending' | 'purchased' | 'unknown'. iOS는 늘 purchased */
   purchaseState?: string | null;
   isAcknowledgedAndroid?: boolean | null;
 }
@@ -34,8 +36,14 @@ export interface RnIapError {
   productId?: string | null;
 }
 
-/** 문서에서 확인한 SubscriptionOffer(새 필드) */
+interface RnIapPricingPhase {
+  billingPeriod: string;
+  formattedPrice: string;
+}
+
+/** SubscriptionOffer(구독 제안). 구글 구독은 제안마다 한 줄 */
 interface RnIapSubscriptionOffer {
+  /** 타입 주석: iOS는 할인 ID, 안드로이드는 Play 제안의 offerId. 기본 요금제(제안 없음)일 때 값은 타입으로 알 수 없다 */
   id?: string;
   basePlanIdAndroid?: string | null;
   offerTokenAndroid?: string | null;
@@ -43,62 +51,61 @@ interface RnIapSubscriptionOffer {
   displayPrice?: string;
 }
 
-interface RnIapPricingPhase {
-  billingPeriod: string;
-  formattedPrice: string;
-}
-
-/** 안드로이드 구독 제안(예전 필드 subscriptionOfferDetailsAndroid, 문서에서 deprecated) */
-interface RnIapOfferDetail {
-  basePlanId: string;
-  offerId?: string | null;
-  offerToken?: string;
-  /** 실기기에서 확인 필요: 새 이름이 offerTokenAndroid일 수 있다 */
-  offerTokenAndroid?: string;
-  pricingPhases?: { pricingPhaseList?: RnIapPricingPhase[] | null } | null;
-}
-
+/** Product / ProductSubscription 중 필요한 칸만. 17.x에는 예전 필드 subscriptionOfferDetailsAndroid, subscriptionInfoIOS가 없다 */
 export interface RnIapProduct {
   id?: string;
+  /** 타입에는 없다(예전 이름). 있으면 id보다 먼저 본다 */
   productId?: string;
   displayPrice?: string;
-  subscriptionOfferDetailsAndroid?: RnIapOfferDetail[] | null;
   subscriptionOffers?: RnIapSubscriptionOffer[] | null;
-  /** 실기기에서 확인 필요: 애플 구독 주기를 담는 칸 이름과 단위 표기(MONTH, month 등) */
-  subscriptionInfoIOS?: { subscriptionPeriod?: { unit?: string; value?: number } | null } | null;
+  /** iOS 구독 주기: 단위('day'|'week'|'month'|'year'|'empty')와 개수(문자열) */
+  subscriptionPeriodUnitIOS?: string | null;
+  subscriptionPeriodNumberIOS?: string | null;
 }
 
 type Sub = { remove(): void };
 
-/** 어댑터가 쓰는 react-native-iap 함수들. 이름은 공식 문서(core methods, listeners, iOS specific)에서 확인한 것 */
+/** 구매 요청(RequestPurchaseProps)에서 어댑터가 채우는 칸만 */
+interface RnIapRequestProps {
+  request: {
+    apple?: { sku: string; appAccountToken?: string | null; andDangerouslyFinishTransactionAutomatically?: boolean | null } | null;
+    google?: {
+      skus: string[];
+      obfuscatedAccountId?: string | null;
+      subscriptionOffers?: { sku: string; offerToken: string }[] | null;
+    } | null;
+  };
+  type: 'in-app' | 'subs';
+}
+
+/** 어댑터가 쓰는 react-native-iap 함수들 */
 export interface RnIapModule {
   initConnection(): Promise<boolean>;
-  fetchProducts(args: { skus: string[]; type: 'in-app' | 'subs' }): Promise<RnIapProduct[] | null | undefined>;
-  requestPurchase(args: { request: Record<string, unknown>; type: 'in-app' | 'subs' }): Promise<unknown>;
-  finishTransaction(args: { purchase: RnIapPurchase; isConsumable?: boolean }): Promise<unknown>;
-  getAvailablePurchases(options?: { alsoPublishToEventListenerIOS?: boolean; onlyIncludeActiveItemsIOS?: boolean }): Promise<RnIapPurchase[]>;
+  fetchProducts(args: { skus: string[]; type?: 'in-app' | 'subs' | 'all' | null }): Promise<RnIapProduct[] | null | undefined>;
+  requestPurchase(args: RnIapRequestProps): Promise<unknown>;
+  finishTransaction(args: { purchase: RnIapPurchase; isConsumable?: boolean | null }): Promise<unknown>;
+  getAvailablePurchases(options?: { alsoPublishToEventListenerIOS?: boolean | null; onlyIncludeActiveItemsIOS?: boolean | null } | null): Promise<RnIapPurchase[]>;
   purchaseUpdatedListener(cb: (p: RnIapPurchase) => void): Sub;
   purchaseErrorListener(cb: (e: RnIapError) => void): Sub;
   /** iOS 전용 */
   getPendingTransactionsIOS?: () => Promise<RnIapPurchase[]>;
   showManageSubscriptionsIOS?: () => Promise<unknown>;
-  /** 안드로이드 전용 */
-  deepLinkToSubscriptions?: (args: { skuAndroid?: string }) => Promise<void>;
-  /** 문서에 enum 이름만 있고 값은 없다. 있으면 쓴다 */
+  /** 안드로이드 전용. 타입 주석: packageNameAndroid, skuAndroid 모두 "required on Android" */
+  deepLinkToSubscriptions?: (args?: { skuAndroid?: string | null; packageNameAndroid?: string | null } | null) => Promise<unknown>;
+  /** 열거형. UserCancelled의 값은 'user-cancelled' */
   ErrorCode?: { UserCancelled?: string };
 }
 
 export interface ReactNativeIapOptions {
   /** Platform.OS를 'ios' | 'android'로 */
   platform: 'ios' | 'android';
-  /** 안드로이드 구매 요청에서 계정 연결 값을 싣는 칸 이름. 문서가 버전마다 다르게 나온다
-   * (v14.7.4 전후로 'obfuscatedAccountIdAndroid'가 'google' 안의 'obfuscatedAccountId'로 바뀐 것으로 보인다).
-   * 'both'는 둘 다 실어 보낸다. 실기기에서 확인 필요 */
-  androidAccountField?: 'obfuscatedAccountId' | 'obfuscatedAccountIdAndroid' | 'both';
+  /** 안드로이드 구독 관리 열기에 넘길 패키지 이름(타입 주석이 "required on Android"라 한다). 없으면 skuAndroid만 넘긴다 */
+  androidPackageName?: string;
 }
 
-// 사용자가 결제창을 닫았을 때의 코드. 문서에는 ErrorCode.UserCancelled라는 이름만 있고 값이 없어 몇 가지를 함께 본다. 실기기에서 확인 필요
-const cancelCodes = new Set(['user-cancelled', 'E_USER_CANCELLED', 'UserCancelled', 'USER_CANCELLED']);
+// 사용자가 결제창을 닫았을 때의 코드. 타입 정의의 ErrorCode.UserCancelled = 'user-cancelled'. 예전 표기도 함께 본다.
+// 실제로 결제창을 닫을 때 이 코드가 오는지는 실기기에서 확인 필요
+const cancelCodes = new Set(['user-cancelled', 'E_USER_CANCELLED', 'E_USER_CANCELED', 'UserCancelled', 'USER_CANCELLED']);
 
 function normalizeUnit(u: string | undefined): 'day' | 'week' | 'month' | 'year' | null {
   const v = (u ?? '').toLowerCase();
@@ -106,27 +113,20 @@ function normalizeUnit(u: string | undefined): 'day' | 'week' | 'month' | 'year'
 }
 
 function offersOf(p: RnIapProduct): StoreOffer[] {
-  // 예전 필드(subscriptionOfferDetailsAndroid)에는 offerId가 있어 할인·체험 제안을 가릴 수 있다. 문서에서 deprecated라 새 필드로 되돌린다
-  if (p.subscriptionOfferDetailsAndroid && p.subscriptionOfferDetailsAndroid.length > 0) {
-    return p.subscriptionOfferDetailsAndroid.map((o) => ({
-      basePlanId: o.basePlanId,
-      offerId: o.offerId ?? null,
-      offerToken: o.offerToken ?? o.offerTokenAndroid ?? '',
-      phases: (o.pricingPhases?.pricingPhaseList ?? []).map((ph) => ({ billingPeriod: ph.billingPeriod, formattedPrice: ph.formattedPrice })),
-    }));
-  }
-  return (p.subscriptionOffers ?? []).map((o) => ({
-    basePlanId: o.basePlanIdAndroid ?? '',
-    // 실기기에서 확인 필요: 새 필드에는 offerId 칸이 없고 id만 있다. id가 요금제 ID와 다르면 제안이 붙은 것으로 본다(추정)
-    offerId: o.id !== undefined && o.id !== o.basePlanIdAndroid ? o.id : null,
-    offerToken: o.offerTokenAndroid ?? '',
-    phases: (o.pricingPhasesAndroid?.pricingPhaseList ?? []).map((ph) => ({ billingPeriod: ph.billingPeriod, formattedPrice: ph.formattedPrice })),
-  }));
+  return (p.subscriptionOffers ?? []).map((o) => {
+    const base = o.basePlanIdAndroid ?? '';
+    return {
+      basePlanId: base,
+      // 실기기에서 확인 필요: 타입에는 offerId 칸이 없고 id만 있다. 기본 요금제일 때 id가 비거나 요금제 ID와 같다고 보고, 그 밖이면 제안이 붙은 것으로 본다(추정)
+      offerId: o.id !== undefined && o.id !== '' && o.id !== base ? o.id : null,
+      offerToken: o.offerTokenAndroid ?? '',
+      phases: (o.pricingPhasesAndroid?.pricingPhaseList ?? []).map((ph) => ({ billingPeriod: ph.billingPeriod, formattedPrice: ph.formattedPrice })),
+    };
+  });
 }
 
 export function createReactNativeIapAdapter(iap: RnIapModule, options: ReactNativeIapOptions): StoreAdapter {
   const apple = options.platform === 'ios';
-  const accountField = options.androidAccountField ?? 'both';
   const kinds = new Map<string, 'subscription' | 'product'>();
   const listeners = new Set<(e: StoreEvent) => void>();
   let connected: Promise<boolean> | undefined;
@@ -166,12 +166,12 @@ export function createReactNativeIapAdapter(iap: RnIapModule, options: ReactNati
           const productId = p.productId ?? p.id ?? '';
           if (productId === '') continue;
           kinds.set(productId, kind);
-          const period = normalizeUnit(p.subscriptionInfoIOS?.subscriptionPeriod?.unit);
+          const period = normalizeUnit(p.subscriptionPeriodUnitIOS ?? undefined);
           out.push({
             productId,
             kind,
             price: p.displayPrice ?? '',
-            ...(apple && kind === 'subscription' && period ? { apple: { subscriptionPeriod: { unit: period, value: p.subscriptionInfoIOS?.subscriptionPeriod?.value ?? 0 } } } : {}),
+            ...(apple && kind === 'subscription' && period ? { apple: { subscriptionPeriod: { unit: period, value: Number(p.subscriptionPeriodNumberIOS ?? 0) || 0 } } } : {}),
             ...(!apple && kind === 'subscription' ? { google: { offers: offersOf(p) } } : {}),
             raw: p,
           });
@@ -190,20 +190,16 @@ export function createReactNativeIapAdapter(iap: RnIapModule, options: ReactNati
         const pending = (await iap.getPendingTransactionsIOS?.()) ?? [];
         if (pending.some((p) => p.productId === sku)) throw new StoreUnfinishedExistsError();
       }
-      const account =
-        accountField === 'both'
-          ? { obfuscatedAccountId: req.accountToken, obfuscatedAccountIdAndroid: req.accountToken }
-          : { [accountField]: req.accountToken };
-      const request: Record<string, unknown> = apple
+      const request: RnIapRequestProps['request'] = apple
         ? {
-            // 문서: appAccountToken은 UUID 형식이어야 하고, 아니면 애플이 null로 돌려준다. andDangerouslyFinishTransactionAutomatically를 끄고 키트가 직접 끝낸다
+            // appAccountToken은 UUID 형식이어야 하고, 아니면 애플이 null로 돌려준다(타입 주석). 자동 끝내기를 끄고 키트가 직접 끝낸다
             apple: { sku, appAccountToken: req.accountToken, andDangerouslyFinishTransactionAutomatically: false },
           }
         : {
+            // 타입 확정: 구글 계정 연결 값은 google.obfuscatedAccountId, 구독 제안은 google.subscriptionOffers[{sku, offerToken}]
             google: {
               skus: [sku],
-              ...account,
-              // 구독이면 고른 요금제의 제안 토큰. 실기기에서 확인 필요: 'google' 안에 두는 위치(문서가 위치를 버전마다 달리 보여 준다)
+              obfuscatedAccountId: req.accountToken,
               ...(!req.consumable && req.offerToken ? { subscriptionOffers: [{ sku, offerToken: req.offerToken }] } : {}),
             },
           };
@@ -251,7 +247,7 @@ export function createReactNativeIapAdapter(iap: RnIapModule, options: ReactNati
     async openManageSubscriptions(productId) {
       // 애플: showManageSubscriptionsIOS(iOS 15 이상). 구글: deepLinkToSubscriptions({skuAndroid}). 실기기에서 확인 필요
       if (apple) await iap.showManageSubscriptionsIOS?.();
-      else await iap.deepLinkToSubscriptions?.({ skuAndroid: productId });
+      else await iap.deepLinkToSubscriptions?.({ skuAndroid: productId, ...(options.androidPackageName ? { packageNameAndroid: options.androidPackageName } : {}) });
     },
   };
 }

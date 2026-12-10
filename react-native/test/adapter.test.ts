@@ -1,4 +1,4 @@
-// react-native-iap 어댑터: 가짜 모듈로 호출 모양과 변환만 본다. 실제 라이브러리와 스토어는 쓰지 않았다(실기기 확인 전).
+// react-native-iap 어댑터: 가짜 모듈로 호출 모양과 변환만 본다. 실제 타입과의 대조는 example/의 tsc가 하고, 스토어는 쓰지 않았다(실기기 확인 전).
 import { describe, expect, test } from 'vitest';
 import { StoreUnfinishedExistsError, type StoreEvent } from '../src';
 import { createReactNativeIapAdapter, type RnIapModule, type RnIapPurchase } from '../src/adapters/reactNativeIap';
@@ -58,8 +58,8 @@ describe('애플', () => {
     const f = fakeModule({
       fetchProducts: async ({ type }) =>
         type === 'subs'
-          ? [{ productId: 's', displayPrice: '$1', subscriptionInfoIOS: { subscriptionPeriod: { unit: 'MONTH', value: 1 } } }]
-          : [{ productId: 'c', displayPrice: '$2' }],
+          ? [{ id: 's', displayPrice: '$1', subscriptionPeriodUnitIOS: 'month', subscriptionPeriodNumberIOS: '1' }]
+          : [{ id: 'c', displayPrice: '$2' }],
     });
     const a = createReactNativeIapAdapter(f.mod, { platform: 'ios' });
     const ps = await a.queryProducts([{ productId: 's', kind: 'subscription' }, { productId: 'c', kind: 'product' }]);
@@ -79,36 +79,35 @@ describe('애플', () => {
 });
 
 describe('구글', () => {
-  test('구독 구매: 제안 토큰과 계정 연결 값(두 이름 모두)을 싣는다. 이름을 하나로 고를 수 있다', async () => {
+  test('구독 구매: 제안 토큰과 계정 연결 값(google.obfuscatedAccountId)을 싣는다. 한 번 사는 상품은 제안 없이', async () => {
     const f = fakeModule();
     const a = createReactNativeIapAdapter(f.mod, { platform: 'android' });
     await a.purchase({ product: { productId: 'sub', kind: 'subscription', price: '' }, offerToken: 'ot', basePlanId: 'monthly', accountToken: 'acct', consumable: false });
     expect(f.calls.find((c) => c.fn === 'requestPurchase')!.args).toEqual({
       type: 'subs',
-      request: { google: { skus: ['sub'], obfuscatedAccountId: 'acct', obfuscatedAccountIdAndroid: 'acct', subscriptionOffers: [{ sku: 'sub', offerToken: 'ot' }] } },
+      request: { google: { skus: ['sub'], obfuscatedAccountId: 'acct', subscriptionOffers: [{ sku: 'sub', offerToken: 'ot' }] } },
     });
     const g = fakeModule();
-    await createReactNativeIapAdapter(g.mod, { platform: 'android', androidAccountField: 'obfuscatedAccountId' }).purchase({ product: { productId: 'c', kind: 'product', price: '' }, accountToken: 'acct', consumable: true });
+    await createReactNativeIapAdapter(g.mod, { platform: 'android' }).purchase({ product: { productId: 'c', kind: 'product', price: '' }, accountToken: 'acct', consumable: true });
     expect(g.calls.find((c) => c.fn === 'requestPurchase')!.args).toEqual({ type: 'in-app', request: { google: { skus: ['c'], obfuscatedAccountId: 'acct' } } });
   });
 
-  test('상품 조회: 기본 요금제와 할인 제안을 구분해 담는다(예전 필드와 새 필드)', async () => {
+  test('상품 조회: 기본 요금제와 할인 제안을 구분해 담는다(subscriptionOffers)', async () => {
     const f = fakeModule({
       fetchProducts: async () => [
         {
-          productId: 'sub',
-          subscriptionOfferDetailsAndroid: [
-            { basePlanId: 'monthly', offerId: null, offerToken: 't1', pricingPhases: { pricingPhaseList: [{ billingPeriod: 'P1M', formattedPrice: '$1' }] } },
-            { basePlanId: 'monthly', offerId: 'intro', offerToken: 't2', pricingPhases: { pricingPhaseList: [{ billingPeriod: 'P1M', formattedPrice: '$0' }, { billingPeriod: 'P1M', formattedPrice: '$1' }] } },
+          id: 'sub',
+          subscriptionOffers: [
+            { id: 'monthly', basePlanIdAndroid: 'monthly', offerTokenAndroid: 't1', pricingPhasesAndroid: { pricingPhaseList: [{ billingPeriod: 'P1M', formattedPrice: '$1' }] } },
+            { id: 'intro', basePlanIdAndroid: 'monthly', offerTokenAndroid: 't2', pricingPhasesAndroid: { pricingPhaseList: [{ billingPeriod: 'P1M', formattedPrice: '$0' }, { billingPeriod: 'P1M', formattedPrice: '$1' }] } },
+            { id: '', basePlanIdAndroid: 'yearly', offerTokenAndroid: 't3', pricingPhasesAndroid: { pricingPhaseList: [{ billingPeriod: 'P1Y', formattedPrice: '$10' }] } },
           ],
         },
-        { productId: 'sub2', subscriptionOffers: [{ id: 'yearly', basePlanIdAndroid: 'yearly', offerTokenAndroid: 't3', pricingPhasesAndroid: { pricingPhaseList: [{ billingPeriod: 'P1Y', formattedPrice: '$10' }] } }] },
       ],
     });
     const a = createReactNativeIapAdapter(f.mod, { platform: 'android' });
-    const [p, q] = await a.queryProducts([{ productId: 'sub', kind: 'subscription' }]);
-    expect(p!.google!.offers.map((o) => [o.basePlanId, o.offerId, o.offerToken, o.phases.length])).toEqual([['monthly', null, 't1', 1], ['monthly', 'intro', 't2', 2]]);
-    expect(q!.google!.offers).toEqual([{ basePlanId: 'yearly', offerId: null, offerToken: 't3', phases: [{ billingPeriod: 'P1Y', formattedPrice: '$10' }] }]);
+    const [p] = await a.queryProducts([{ productId: 'sub', kind: 'subscription' }]);
+    expect(p!.google!.offers.map((o) => [o.basePlanId, o.offerId, o.offerToken, o.phases.length])).toEqual([['monthly', null, 't1', 1], ['monthly', 'intro', 't2', 2], ['yearly', null, 't3', 1]]);
   });
 
   test('끝나지 않은 거래: 결제됐지만 확인되지 않은 것만. 앱은 끝내지 않는다는 점은 키트가 지킨다', async () => {
@@ -132,6 +131,10 @@ describe('구글', () => {
     expect(got.map((e) => [e.status, e.proof])).toEqual([['restored', 't']]);
     await a.openManageSubscriptions('sub');
     expect(f.calls.find((c) => c.fn === 'deepLinkToSubscriptions')!.args).toEqual({ skuAndroid: 'sub' });
+    // 패키지 이름을 옵션으로 주면 함께 넘긴다(타입 주석이 안드로이드에서 필수라 한다)
+    const g = fakeModule();
+    await createReactNativeIapAdapter(g.mod, { platform: 'android', androidPackageName: 'com.example.iapkit' }).openManageSubscriptions('sub');
+    expect(g.calls.find((c) => c.fn === 'deepLinkToSubscriptions')!.args).toEqual({ skuAndroid: 'sub', packageNameAndroid: 'com.example.iapkit' });
   });
 });
 

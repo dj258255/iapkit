@@ -67,9 +67,15 @@ func iapDBBusy(err error) bool {
 // FOR UPDATE가 아니라 FOR NO KEY UPDATE다. 결제끼리는 똑같이 차례로 서지만(이 잠금끼리 충돌),
 // 유저 줄을 FK로 가리키는 다른 테이블의 INSERT(FK 확인이 FOR KEY SHARE를 잡음)는 기다리지 않는다.
 // 키트를 붙인 앱의 다른 기능(책 추가 등)이 결제 트랜잭션 때문에 멈추지 않게. 유저 줄의 키를 바꾸거나 지우지 않으니 충분하다
-func iapLockUser(ctx context.Context, tx pgx.Tx, user int64) error {
-	var locked int64
-	return tx.QueryRow(ctx, userLockSQL(), user).Scan(&locked)
+//
+// 어느 테이블의 줄을 잠그는지는 Kit의 사용자 테이블 설정이 정한다(WithUsers).
+func (s *Kit) iapLockUser(ctx context.Context, tx pgx.Tx, user userID) error {
+	u, err := s.usersConfig()
+	if err != nil {
+		return err
+	}
+	var locked userID
+	return tx.QueryRow(ctx, u.lock, user).Scan(&locked)
 }
 
 // 대상마다의 상한(Rules.Cap)은 두 겹으로 지킨다(D1)
@@ -79,8 +85,8 @@ func iapLockUser(ctx context.Context, tx pgx.Tx, user int64) error {
 // iapAccountToken은 유저의 계정 연결 값을 돌려준다. 없으면 만든다. 앱이 스토어에 넘길 값이다(D7).
 // 구독이든 한 번 사는 상품이든 같은 값을 쓴다. 대상은 여기에 싣지 않고 결제 의도(iap_reservations)로 찾는다(D1).
 // 여러 개면(대상마다 따로 주던 2026-11-27 전의 값) 가장 먼저 만든 것을 준다. 유저 줄을 잠가서 동시에 두 개가 생기지 않게 한다.
-func iapAccountToken(ctx context.Context, tx pgx.Tx, user int64) (string, error) {
-	if err := iapLockUser(ctx, tx, user); err != nil {
+func (s *Kit) iapAccountToken(ctx context.Context, tx pgx.Tx, user userID) (string, error) {
+	if err := s.iapLockUser(ctx, tx, user); err != nil {
 		return "", err
 	}
 	var token string
@@ -110,7 +116,7 @@ func iapSetTarget(ctx context.Context, q dbtx, route iap.Route, transactionKey, 
 }
 
 // iapTargetPaid는 그 대상에서 환불되지 않은 거래가 준 수량의 합이다. 상한을 넘게 산 거래(over_cap)는 세지 않는다.
-func iapTargetPaid(ctx context.Context, q dbtx, user int64, target string, allowSandbox bool) (int, error) {
+func iapTargetPaid(ctx context.Context, q dbtx, user userID, target string, allowSandbox bool) (int, error) {
 	var n int
 	err := q.QueryRow(ctx, `SELECT coalesce(sum(p.units),0)::int
 		FROM iap_purchases b JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id
@@ -124,11 +130,11 @@ func iapTargetPaid(ctx context.Context, q dbtx, user int64, target string, allow
 // (묶음 상품의 일부만 인정하지 않는다. 넘은 거래는 통째로 환불하므로).
 // 한 번 true가 되면 false로 돌리지 않는다. 앞선 거래가 나중에 환불돼도 이미 환불을 요청한 거래에 주지 않게.
 // 유저 줄을 잠그고 센다. 같은 유저의 두 거래가 동시에 정해지면 나중 것이 앞의 것을 보고 정한다.
-func iapSettleCap(ctx context.Context, tx pgx.Tx, user int64, route iap.Route, transactionKey string, allowSandbox bool, cap int) (overCap bool, err error) {
+func (s *Kit) iapSettleCap(ctx context.Context, tx pgx.Tx, user userID, route iap.Route, transactionKey string, allowSandbox bool, cap int) (overCap bool, err error) {
 	if cap <= 0 {
 		return false, nil
 	}
-	if err = iapLockUser(ctx, tx, user); err != nil {
+	if err = s.iapLockUser(ctx, tx, user); err != nil {
 		return
 	}
 	err = tx.QueryRow(ctx, `WITH me AS (
@@ -206,7 +212,7 @@ func iapGiveUpRefund(ctx context.Context, q dbtx, route iap.Route, transactionKe
 }
 
 // iapOwnsToken은 그 계정 연결 값이 이 유저의 것인지 알려 준다. UUID 모양이 아니면 false다.
-func iapOwnsToken(ctx context.Context, q dbtx, user int64, token string) (bool, error) {
+func iapOwnsToken(ctx context.Context, q dbtx, user userID, token string) (bool, error) {
 	if !iapIsUUID(token) {
 		return false, nil
 	}
@@ -240,12 +246,12 @@ func iapFindProduct(ctx context.Context, q dbtx, route iap.Route, productID stri
 
 // iapRecordPurchase는 거래를 원장에 넣는다. 처음 들어갔으면 true, 이미 있던 거래면 false다.
 // "먼저 조회하고 없으면 넣기"를 하지 않는다. 유일 키에 맡기고 들어간 줄 수로 판단한다(D6).
-// 결제가 끝난 거래만 받는다. user가 0이면 주인 없이(user_id NULL) 넣는다(결제한 계정이 탈퇴한 거래).
+// 결제가 끝난 거래만 받는다. user가 없음(userID{})이면 주인 없이(user_id NULL) 넣는다(결제한 계정이 탈퇴한 거래).
 // 한 번 사는 상품의 대상
 //   - targeted(앱이 대상을 요구, Rules.TargetRequired): NULL(모름). 부르는 쪽이 결제 의도로 찾아 iapSetTarget으로 채운다
 //   - 아니면: 대상 없음(”)
-//   - user가 0이면(주인 없음) 주지 않은 거래라 NULL
-func iapRecordPurchase(ctx context.Context, q dbtx, user int64, kind iap.Kind, p iap.Purchase, targeted bool) (bool, error) {
+//   - user가 없음이면(주인 없음) 주지 않은 거래라 NULL
+func iapRecordPurchase(ctx context.Context, q dbtx, user userID, kind iap.Kind, p iap.Purchase, targeted bool) (bool, error) {
 	if p.State != iap.StatePaid {
 		return false, errors.New("iap: 결제가 끝나지 않은 거래는 원장에 넣지 않는다")
 	}
@@ -256,14 +262,14 @@ func iapRecordPurchase(ctx context.Context, q dbtx, user int64, kind iap.Kind, p
 	key, order := iapTransactionKey(kind, p), iapOrderID(kind, p)
 	tag, err := q.Exec(ctx, `INSERT INTO iap_purchases
 		(route,transaction_id,original_id,user_id,account_token,product_id,kind,env,state,purchased_at,currency,price_milli,country,confirmed_at,target,order_id)
-		VALUES($1,$2,$3,nullif($4::bigint,0),nullif($5,'')::uuid,$6,$7,$8,'paid',$9,nullif($10,''),nullif($11,0),nullif($12,''),CASE WHEN $13 THEN now() END,
-			-- 주인 없이 넣는 거래(결제한 계정이 탈퇴)는 주지 않은 거래라 대상을 비운다(NULL)
-			CASE WHEN $7='product' AND ($4::bigint = 0 OR $14) THEN NULL
+		VALUES($1,$2,$3,$4,nullif($5,'')::uuid,$6,$7,$8,'paid',$9,nullif($10,''),nullif($11,0),nullif($12,''),CASE WHEN $13 THEN now() END,
+			-- 주인 없이 넣는 거래(결제한 계정이 탈퇴)는 주지 않은 거래라 대상을 비운다(NULL). $16이 "주인 없음"이다
+			CASE WHEN $7='product' AND ($16 OR $14) THEN NULL
 			     WHEN $7='product' THEN '' END,
 			nullif($15,''))
 		ON CONFLICT (route,transaction_id) DO NOTHING`,
 		string(p.Route), key, p.OriginalTransactionID, user, account, p.ProductID, string(kind), string(p.Env),
-		p.PurchasedAt, p.Currency, p.PriceMilli, p.Country, p.Acknowledged, targeted, order)
+		p.PurchasedAt, p.Currency, p.PriceMilli, p.Country, p.Acknowledged, targeted, order, user.none())
 	if err != nil {
 		return false, err
 	}
@@ -363,15 +369,15 @@ type iapSubscription struct {
 }
 
 // iapUpsertSubscription은 구독 상태를 넣거나 고친다. 스토어에 다시 물어 받은 최신 상태를 그대로 덮어쓴다.
-// user가 다르면 소유자가 바뀐다(구매 복원, D8). 이전 소유자의 번호를 돌려준다(없었거나 같으면 0).
-func iapUpsertSubscription(ctx context.Context, tx pgx.Tx, user int64, s iapSubscription) (int64, error) {
-	var previous *int64
+// user가 다르면 소유자가 바뀐다(구매 복원, D8). 이전 소유자의 번호를 돌려준다(없었거나 같으면 없음).
+func iapUpsertSubscription(ctx context.Context, tx pgx.Tx, user userID, s iapSubscription) (userID, error) {
+	var previous userID
 	if err := iapLockSubscription(ctx, tx, s.Route, s.OriginalID); err != nil {
-		return 0, err
+		return userID{}, err
 	}
 	err := tx.QueryRow(ctx, "SELECT user_id FROM iap_subscriptions WHERE route=$1 AND original_id=$2 FOR UPDATE", string(s.Route), s.OriginalID).Scan(&previous)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return 0, err
+		return userID{}, err
 	}
 	var grace *time.Time
 	if !s.GraceUntil.IsZero() {
@@ -397,12 +403,12 @@ func iapUpsertSubscription(ctx context.Context, tx pgx.Tx, user int64, s iapSubs
 		ON CONFLICT (route,original_id) DO UPDATE SET `+strings.Join(set, ", ")+`, updated_at=now()`,
 		string(s.Route), s.OriginalID, user, s.ProductID, s.PlanID, string(s.Env), string(s.State), s.ExpiresAt, grace, s.AutoRenew, s.LatestTxnID, readAgo)
 	if err != nil {
-		return 0, err
+		return userID{}, err
 	}
-	if previous != nil && *previous != user {
-		return *previous, nil
+	if !previous.none() && previous != user {
+		return previous, nil
 	}
-	return 0, nil
+	return userID{}, nil
 }
 
 // iapEntitlements는 유저가 지금 가진 것을 계산한다. 따로 저장한 값이 없고 매번 테이블에서 센다(D5).
@@ -412,7 +418,7 @@ func iapUpsertSubscription(ctx context.Context, tx pgx.Tx, user int64, s iapSubs
 //     산 것이 없는 대상은 들어 있지 않다. 대상을 모르는 거래는 어디에도 세지 않는다. 대상 없는 상품은 빈 문자열 키다
 //
 // allowSandbox가 false면 샌드박스(시험) 거래는 세지 않는다. 스위치를 끄면 전에 준 샌드박스 권한도 함께 사라진다.
-func iapEntitlements(ctx context.Context, q dbtx, user int64, allowSandbox bool, cap int) (entitlements []string, units map[string]int, err error) {
+func iapEntitlements(ctx context.Context, q dbtx, user userID, allowSandbox bool, cap int) (entitlements []string, units map[string]int, err error) {
 	rows, err := q.Query(ctx, `SELECT DISTINCT p.entitlement FROM iap_subscriptions s JOIN iap_products p ON p.route=s.route AND p.product_id=s.product_id
 		WHERE s.user_id=$1 AND s.state='paid' AND p.entitlement IS NOT NULL AND ($2 OR s.env='production')
 			AND (s.expires_at > now() OR s.grace_until > now()) ORDER BY 1`, user, allowSandbox)
@@ -478,7 +484,7 @@ func iapFinishNotification(ctx context.Context, q dbtx, route iap.Route, id, res
 }
 
 // iapUserTokens는 유저가 가진 계정 연결 값 전부를 돌려준다(소문자). 없으면 빈 목록이다.
-func iapUserTokens(ctx context.Context, q dbtx, user int64) ([]string, error) {
+func iapUserTokens(ctx context.Context, q dbtx, user userID) ([]string, error) {
 	rows, err := q.Query(ctx, "SELECT token::text FROM iap_account_tokens WHERE user_id=$1", user)
 	if err != nil {
 		return nil, err
@@ -513,15 +519,15 @@ func iapProductSet(ctx context.Context, q dbtx, route iap.Route) (map[string]boo
 	return out, rows.Err()
 }
 
-// iapOwner는 줄의 주인이다. found가 false면 그런 줄이 없다. 줄은 있는데 user가 0이면 주인이 계정을 지운 것이다.
+// iapOwner는 줄의 주인이다. found가 false면 그런 줄이 없다. 줄은 있는데 user가 없음이면 주인이 계정을 지운 것이다.
 type iapOwner struct {
 	found bool
-	user  int64
+	user  userID
 }
 
 // iapPurchaseOwner는 원장에 있는 거래의 주인을 찾는다.
 func iapPurchaseOwner(ctx context.Context, q dbtx, route iap.Route, key string) (iapOwner, error) {
-	var user *int64
+	var user userID
 	err := q.QueryRow(ctx, "SELECT user_id FROM iap_purchases WHERE route=$1 AND transaction_id=$2", string(route), key).Scan(&user)
 	return iapOwnerOf(user, err)
 }
@@ -531,22 +537,19 @@ func iapSubscriptionOwner(ctx context.Context, tx pgx.Tx, route iap.Route, origi
 	if err := iapLockSubscription(ctx, tx, route, originalID); err != nil {
 		return iapOwner{}, err
 	}
-	var user *int64
+	var user userID
 	err := tx.QueryRow(ctx, "SELECT user_id FROM iap_subscriptions WHERE route=$1 AND original_id=$2 FOR UPDATE", string(route), originalID).Scan(&user)
 	return iapOwnerOf(user, err)
 }
 
-func iapOwnerOf(user *int64, err error) (iapOwner, error) {
+func iapOwnerOf(user userID, err error) (iapOwner, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return iapOwner{}, nil
 	}
 	if err != nil {
 		return iapOwner{}, err
 	}
-	if user == nil {
-		return iapOwner{found: true}, nil
-	}
-	return iapOwner{found: true, user: *user}, nil
+	return iapOwner{found: true, user: user}, nil // user가 NULL이면 없음(주인이 계정을 지운 줄)
 }
 
 // iapMarkConfirmed는 스토어 확인을 마쳤다고 남긴다.
@@ -558,7 +561,7 @@ func iapMarkConfirmed(ctx context.Context, q dbtx, route iap.Route, key string) 
 // iapCurrentSubscription은 구독 관리 화면에 보일 구독 하나를 고른다. 지금 유효한 것이 먼저, 그다음 만료가 늦은 것. 없으면 nil이다.
 //
 // 주의: 유예 끝(grace_until)이 NULL이면 `만료 지남 OR NULL`은 NULL이다. coalesce로 false로 만들지 않으면 참·거짓으로 읽다가 실패한다.
-func iapCurrentSubscription(ctx context.Context, q dbtx, user int64, allowSandbox bool) (map[string]any, error) {
+func iapCurrentSubscription(ctx context.Context, q dbtx, user userID, allowSandbox bool) (map[string]any, error) {
 	var route, product, plan, state, period string
 	var expires time.Time
 	var grace *time.Time
@@ -587,15 +590,15 @@ func iapCurrentSubscription(ctx context.Context, q dbtx, user int64, allowSandbo
 	return out, nil
 }
 
-// iapUserByToken은 계정 연결 값의 주인을 찾는다. 없거나 UUID 모양이 아니면 0이다.
-func iapUserByToken(ctx context.Context, q dbtx, token string) (int64, error) {
+// iapUserByToken은 계정 연결 값의 주인을 찾는다. 없거나 UUID 모양이 아니면 없음(userID{})이다.
+func iapUserByToken(ctx context.Context, q dbtx, token string) (userID, error) {
 	if !iapIsUUID(token) {
-		return 0, nil
+		return userID{}, nil
 	}
-	var user int64
+	var user userID
 	err := q.QueryRow(ctx, "SELECT user_id FROM iap_account_tokens WHERE token=$1::uuid", token).Scan(&user)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
+		return userID{}, nil
 	}
 	return user, err
 }
@@ -835,7 +838,7 @@ type iapReservation struct {
 //     남기지 않고, 가장 먼저 끝나는 예약까지 남은 시간(wait)을 준다
 //
 // 부르는 쪽이 유저 줄을 잠근 트랜잭션 안에서 부른다(두 기기가 동시에 잡지 못하게). 시각은 DB 시계다(D23)
-func iapReserve(ctx context.Context, tx pgx.Tx, user int64, target string, units, paid, cap int, hold, keep time.Duration) (r iapReservation, wait time.Duration, err error) {
+func iapReserve(ctx context.Context, tx pgx.Tx, user userID, target string, units, paid, cap int, hold, keep time.Duration) (r iapReservation, wait time.Duration, err error) {
 	// 보관 시간이 지난 의도는 지운다. 남아 있어도 쓰지 않지만 테이블이 쌓이지 않게
 	if _, err = tx.Exec(ctx, "DELETE FROM iap_reservations WHERE user_id=$1 AND keep_until <= now()", user); err != nil {
 		return
@@ -852,7 +855,7 @@ func iapReserve(ctx context.Context, tx pgx.Tx, user int64, target string, units
 }
 
 // iapCheckHold는 그 대상의 산 수량 + 살아 있는 예약 수량 + units가 cap을 넘는지 본다. 넘으면 가장 먼저 끝나는 예약까지 남은 시간을 준다(1초 이상)
-func iapCheckHold(ctx context.Context, tx pgx.Tx, user int64, target string, units, paid, cap int) (wait time.Duration, err error) {
+func iapCheckHold(ctx context.Context, tx pgx.Tx, user userID, target string, units, paid, cap int) (wait time.Duration, err error) {
 	var held int
 	var waitSecs float64
 	if err = tx.QueryRow(ctx, `SELECT coalesce(sum(units),0)::int, coalesce(extract(epoch FROM min(expires_at) - now()),0)::float8
@@ -869,7 +872,7 @@ func iapCheckHold(ctx context.Context, tx pgx.Tx, user int64, target string, uni
 }
 
 // iapReleaseReservation은 이 유저의 결제 의도 하나를 지운다(예약도 함께 풀린다). 없거나 남의 것이거나 UUID 모양이 아니면 아무 일도 하지 않는다.
-func iapReleaseReservation(ctx context.Context, q dbtx, user int64, id string) error {
+func iapReleaseReservation(ctx context.Context, q dbtx, user userID, id string) error {
 	_, err := q.Exec(ctx, "DELETE FROM iap_reservations WHERE user_id=$1 AND id::text=lower($2)", user, id)
 	return err
 }
@@ -889,7 +892,7 @@ const iapIntentLead = 72 * time.Hour
 //     - 수량이 달라도 쓰는 까닭: 모른다고 두면 환불로 간다. 상한을 넘으면 iapSettleCap이 주지 않고 환불한다
 //
 // 스토어와 우리 시계의 차이를 1분 봐준다. purchasedAt이 0이면 시각을 보지 않는다. 지우지는 않는다(쓴 쪽이 iapReleaseReservation으로 지운다)
-func iapIntentTarget(ctx context.Context, q dbtx, user int64, reservation string, units int, purchasedAt time.Time) (id, target string, known bool, err error) {
+func iapIntentTarget(ctx context.Context, q dbtx, user userID, reservation string, units int, purchasedAt time.Time) (id, target string, known bool, err error) {
 	at := iapNullTime(purchasedAt)
 	if reservation != "" {
 		err = q.QueryRow(ctx, `SELECT id::text, target FROM iap_reservations WHERE user_id=$1 AND id::text=lower($2)
@@ -941,15 +944,15 @@ func iapIntentTarget(ctx context.Context, q dbtx, user int64, reservation string
 	return found[0].id, found[0].target, true, nil
 }
 
-// iapTokenOwner는 계정 연결 값을 발급받은 유저다. 모르는 값이면 0이다
-func iapTokenOwner(ctx context.Context, q dbtx, token string) (int64, error) {
+// iapTokenOwner는 계정 연결 값을 발급받은 유저다. 모르는 값이면 없음(userID{})이다
+func iapTokenOwner(ctx context.Context, q dbtx, token string) (userID, error) {
 	if _, err := uuid.Parse(token); err != nil {
-		return 0, nil
+		return userID{}, nil
 	}
-	var user int64
+	var user userID
 	err := q.QueryRow(ctx, "SELECT user_id FROM iap_account_tokens WHERE token=$1::uuid", token).Scan(&user)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil
+		return userID{}, nil
 	}
 	return user, err
 }

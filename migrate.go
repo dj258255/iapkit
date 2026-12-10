@@ -4,6 +4,7 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -49,8 +50,12 @@ func migrationFiles() ([]string, error) {
 
 // Migrate는 키트의 테이블을 만들거나 고친다. 여러 서버가 동시에 불러도 한 번만 적용한다(트랜잭션 잠금).
 // 앱 DB에 사용자 테이블이 먼저 있어야 한다(키트 테이블이 유저를 가리킨다). 기본은 users(id BIGINT PRIMARY KEY)이고,
-// 이름이 다르면 Migrate 전에 SetUsers로 알려 준다.
-func Migrate(ctx context.Context, db *pgxpool.Pool) error {
+// 이름이 다르면 WithUsers로 알려 준다(New에도 같은 값을 준다).
+func Migrate(ctx context.Context, db *pgxpool.Pool, opts ...Option) error {
+	users, err := buildUsers(applyOptions(opts).users)
+	if err != nil {
+		return err
+	}
 	files, err := migrationFiles()
 	if err != nil {
 		return err
@@ -85,8 +90,8 @@ func Migrate(ctx context.Context, db *pgxpool.Pool) error {
 		if err != nil {
 			return err
 		}
-		// 파일 안의 {{users}}는 앱의 사용자 테이블(SetUsers, 기본 users(id))로 바뀐다
-		if _, err = tx.Exec(ctx, strings.ReplaceAll(string(data), "{{users}}", userRef())); err != nil {
+		// 파일 안의 {{users}}는 앱의 사용자 테이블(WithUsers, 기본 users(id))로 바뀐다
+		if _, err = tx.Exec(ctx, renderMigration(string(data), users)); err != nil {
 			return fmt.Errorf("iapkit migration %s: %w", name, err)
 		}
 		if _, err = tx.Exec(ctx, "INSERT INTO iapkit_schema_history(version, name) VALUES ($1,$2)", i+1, name); err != nil {
@@ -94,4 +99,18 @@ func Migrate(ctx context.Context, db *pgxpool.Pool) error {
 		}
 	}
 	return tx.Commit(ctx)
+}
+
+// 마이그레이션 파일은 java/의 스타터도 같은 SQL로 읽는다(파일이 한 벌). 그래서 user_id 칸의 타입에는 자리 표시를 넣지 않고,
+// 파일에는 BIGINT로 적어 둔다. UUID 사용자 테이블일 때만 Go가 user_id 칸 정의의 BIGINT를 UUID로 바꾼다.
+// 기본(BIGINT)이면 {{users}}만 채우므로 예전과 글자 단위로 같다. 어느 줄이 바뀌는지는 시험이 지킨다(users_test.go).
+var userIDColumn = regexp.MustCompile(`(?m)^(\s+user_id\s+)BIGINT\b`)
+
+// renderMigration은 파일 안의 자리 표시({{users}})를 설정으로 채우고, UUID 설정이면 user_id 칸의 타입을 UUID로 바꾼다.
+func renderMigration(sql string, u *usersSQL) string {
+	sql = strings.ReplaceAll(sql, "{{users}}", u.ref)
+	if u.idKind == idUUID {
+		sql = userIDColumn.ReplaceAllString(sql, "${1}UUID")
+	}
+	return sql
 }

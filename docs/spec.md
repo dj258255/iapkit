@@ -1,0 +1,768 @@
+# 서버 규격 (언어와 무관)
+
+서버 구현(Go, Java, 그 밖의 언어)이 지켜야 할 HTTP 경로, 테이블, 동시성, 지급 판정 규칙. 앱 쪽 패키지(Flutter, React Native)는 이 규격만 보고 서버와 맞물린다.
+
+- 기준: `main`의 `22315f3`(2026-12-10). 열린 PR #38(사용자 테이블 설정을 Kit 단위로), #39(Java판 고침), #40(사용자 번호 UUID 지원)이 머지되면 2장, 5장, 11장이 달라질 수 있다. 이 문서는 그 PR들을 반영하지 않았다
+- 원본: Go판. `docs/server.md`, `purchase.go`, `notify.go`, `store.go`, `kit.go`, `rules.go`, `migrate.go`, `iap/`, `migrations/*.sql`
+- 이 문서는 위 파일을 직접 읽고 적었다. 각 절 끝의 "근거"에 파일을 적었다. 실행해서 확인한 것이 아니라 코드를 읽은 결과다
+- Java판(`java/`)과 다른 곳은 [11. 구현 간 차이](#11-구현-간-차이)에 모았다
+- 앱 쪽 규칙은 [`client-spec.md`](client-spec.md)
+
+## 목차
+
+1. 용어
+2. 공통 규약
+3. HTTP 경로
+4. 오류 코드
+5. 테이블
+6. 마이그레이션과 적용 기록
+7. 동시성 규칙
+8. 지급 판정 규칙
+9. 알림 처리와 정기 대조
+10. 고지(알림함) 기록
+11. 구현 간 차이
+12. 확인하지 못한 것
+
+## 1. 용어
+
+| 용어 | 뜻 |
+|---|---|
+| route | 결제 경로. 문자열 `apple`, `google`. DB에 그대로 들어간다 |
+| 구독(subscription) | 권한(entitlement) 이름을 주는 상품. 갱신돼도 같은 줄기를 `original_id`로 묶는다 |
+| 한 번 사는 상품(product) | 수량(units)을 주는 상품 |
+| 대상(target) | 한 번 사는 상품이 붙는 자리. 문자열이고 뜻은 앱이 정한다. 대상이 없는 앱은 빈 문자열 |
+| 상한(cap) | 대상 하나에서 돈 내고 살 수 있는 수량의 최대. 0이면 상한 없음 |
+| 결제 의도, 예약(reservation) | `iap_reservations` 한 줄. 두 가지 일을 한다: 결제 중 예약(`expires_at`까지 수량을 잡음), 결제 의도(`keep_until`까지 "이 유저가 이 대상에 이 수량을 사려 했다"를 기억) |
+| 계정 연결 값(account token) | 유저마다 서버가 발급한 UUID. 스토어에 넘기는 값(애플 `appAccountToken`, 구글 `obfuscatedAccountId`)이고, 돌려받은 값으로 누구의 구매인지 본다 |
+| 증거(proof) | 앱이 서버에 내는 구매 증거. 애플은 스토어가 서명한 거래(JWS), 구글은 구매 토큰 |
+| 확인(confirm) | 스토어에 "지급을 마쳤다"고 알림. 구글은 acknowledge(구독, 소비하지 않는 상품) 또는 consume(소비하는 상품). 애플은 서버가 할 일이 없고 앱이 거래를 끝낸다 |
+| 거래 키(transaction key) | 원장의 `transaction_id`에 넣는 값. [8.5](#85-거래-키) 참고 |
+
+## 2. 공통 규약
+
+### 2.1 요청과 응답
+
+- 본문은 JSON, 응답도 JSON(`Content-Type: application/json`). 알림 수신과 `204`는 본문이 없다
+- 요청 본문은 1 MiB(1<<20)까지. 넘거나 JSON이 아니면 `400 bad_request`
+- 오류 응답: `{"error":{"code":"…","message":"…"}}`. 일부 오류는 맨 위에 칸이 더 붙는다(`iap_target_busy`의 `retryAfter`)
+- `message`는 앱이 정한 문구(`Rules.Messages`)이고 없으면 기본 문구다. 앱은 `code`로 분기한다. `message`로 분기하지 않는다
+- 시각은 UTC RFC 3339, 초 단위(`2026-12-10T01:02:03Z`)
+- 금액 칸은 통화 1단위 = 1000인 정수(`price_milli`). 가격은 서버가 정하지 않는다(스토어가 정한다)
+
+### 2.2 인증
+
+- 앱 경로(`/iap/*`)는 앱의 로그인으로 유저 번호(BIGINT)를 얻는다. 인증 실패 응답은 앱의 인증이 쓴다(키트가 쓰지 않는다). 인증 함수가 없으면 `401 unauthorized`
+- 운영자 경로(`/admin/iap/*`)는 운영자 확인 함수가 `false`이거나 없으면 `404 not_found`(없는 경로처럼)
+- 스토어 알림 경로는 유저 인증이 없다. 애플은 서명, 구글은 OIDC 토큰으로 확인한다([3.7](#37-스토어-알림-수신))
+
+### 2.3 경로가 생기는 조건
+
+- 켜진 스토어(route)가 하나도 없으면 아래 경로가 하나도 없다
+- `POST /iap/notifications/apple`: 애플 스토어가 켜져 있을 때만
+- `POST /iap/notifications/google`: 구글 스토어가 켜져 있고 구글 알림 인증 설정(audience, 서비스 계정 이메일)이 있을 때만
+
+### 2.4 제출 횟수 제한
+
+- 유저당 1분에 30회. `POST /iap/purchases`와 `POST /iap/intent`가 같은 횟수를 쓴다
+- 서버 한 대의 메모리에서만 센다(여러 대면 대수만큼 늘어난다). 초과하면 `429 iap_too_many`
+- 순서: 요청 형식 검사(`400`)를 먼저 하고 그 뒤에 횟수를 센다. 형식이 틀린 요청은 횟수를 쓰지 않는다
+
+### 2.5 DB 오류의 응답
+
+| DB 오류 | 응답 |
+|---|---|
+| SQLSTATE `22xxx`, `23xxx`(데이터 형식, 제약 위반) | `400 bad_request` |
+| 줄 없음(유저 줄 잠금 대상이 없는 유저 등) | `404 not_found` |
+| `55P03`(잠금 대기 시간 초과), `57014`(문장 시간 초과), `40P01`(교착) | `503 iap_busy` |
+| 그 밖 | `500 internal_error` |
+
+근거: `kit.go`(`Rules.fail`), `store.go`(`iapDBBusy`), `purchase.go`(`iapAllow`)
+
+## 3. HTTP 경로
+
+표기: 요청 칸의 `?`는 생략 가능. 응답에 없는 칸은 키 자체를 넣지 않는다(`null`이 아니라 생략). 예외는 각 절에 적었다.
+
+| 메서드 경로 | 인증 | 필수 |
+|---|---|---|
+| `GET /iap/me` | 유저 | 필수 |
+| `POST /iap/intent` | 유저 | 필수 |
+| `POST /iap/intent/release` | 유저 | 필수 |
+| `POST /iap/purchases` | 유저 | 필수 |
+| `GET /iap/purchases` | 유저 | 앱이 구매 내역 화면을 쓰면 |
+| `GET /iap/notices` | 유저 | 앱이 알림함을 쓰면 |
+| `POST /iap/notices/read` | 유저 | 앱이 알림함을 쓰면 |
+| `POST /iap/notifications/apple` | 스토어 | 애플을 켜면 |
+| `POST /iap/notifications/google` | 스토어 | 구글을 켜면 |
+| `GET /admin/iap/stats` 외 운영자 경로 | 운영자 | 선택 |
+
+### 3.1 `GET /iap/me`
+
+지금 상태와 스토어에 넘길 계정 연결 값을 준다. 앱은 결제를 시작하기 전에 부른다.
+
+- 요청: 본문 없음
+- 처리: 트랜잭션에서 유저 줄 잠금 → 계정 연결 값 조회(없으면 생성) → 커밋. 그 뒤 상태를 읽는다
+- 응답 `200`
+
+```json
+{
+  "entitlements": ["pro"],
+  "unitsByTarget": {"2026": 2},
+  "capPerTarget": 3,
+  "subscription": {"route":"apple","productId":"…","planId":"","state":"paid","active":true,
+                   "expiresAt":"…","autoRenew":true,"graceUntil":"…","period":"month"},
+  "accountToken": "uuid",
+  "unreadNotices": 0,
+  "products": [{"route":"apple","productId":"…","kind":"subscription","entitlement":"pro"},
+               {"route":"apple","productId":"…","kind":"product","units":1}],
+  "routes": ["apple","google"],
+  "seller": {"name":"…"}
+}
+```
+
+| 칸 | 규칙 |
+|---|---|
+| `entitlements` | 지금 유효한 구독이 주는 권한 이름. 이름순, 중복 없음, 없으면 `[]`. 유효: 구독 `state='paid'`이고 (`expires_at > now()` 또는 `grace_until > now()`). 시계는 DB 서버 시계. 샌드박스 거래는 서버가 샌드박스를 허용할 때만 센다 |
+| `unitsByTarget` | 대상마다 `kind='product'`, `state='paid'`, `over_cap=false`, `target IS NOT NULL`인 거래의 `units` 합. 상한이 0보다 크면 합을 상한으로 자른다. 산 것이 없는 대상은 키가 없다. 대상 없는 상품은 키가 `""` |
+| `capPerTarget` | 상한. 0이면 상한 없음 |
+| `subscription` | 구독이 없으면 `null`. 있으면 하나만: 유효한 것(`active`)이 먼저, 그다음 `expires_at`이 늦은 것. 칸: `route`, `productId`, `planId`, `state`, `active`, `expiresAt`, `autoRenew`, 유예 중이면 `graceUntil`, 요금제 주기를 알면 `period`(`month`/`year`). `active` = `state='paid'`이고 (`expires_at > now()` 또는 `grace_until > now()`) |
+| `accountToken` | 유저의 계정 연결 값. 여러 개면 가장 먼저 만든 것(`created_at`, `token` 순) |
+| `unreadNotices` | 안 읽은 고지 수. 샌드박스 거래의 고지는 서버가 샌드박스를 허용할 때만 센다 |
+| `products` | 켜진 route의 상품 중 `active=true`인 것. 구독은 `entitlement`, 한 번 사는 상품은 `units`. 정렬: `route`, `kind`, `product_id` |
+| `routes` | 켜진 route 이름, 이름순 |
+| `seller` | 사업자 정보가 설정돼 있을 때만. 칸: `name`, `owner`, `address`, `phone`, `email`, `bizNo`, `saleNo`, `host`(값이 있는 칸만) |
+
+근거: `purchase.go`(`iapMe`, `iapStatus`), `store.go`(`iapEntitlements`, `iapCurrentSubscription`, `iapProductList`, `iapAccountToken`), `history.go`(`iapSeller`)
+
+### 3.2 `POST /iap/intent`
+
+한 번 사는 상품의 결제를 시작하기 직전에 부른다. 결제 의도를 남기고(상한이 있으면 수량을 잡고) 스토어에 넘길 계정 연결 값을 준다.
+
+- 요청: `{"target"?: string, "units"?: int}`
+  - `units`가 0이거나 없으면 1
+  - `400`: `units < 1`, `units > cap`(cap이 0보다 클 때), `target` 검사 실패
+  - `target` 검사: 빈 값은 통과. 빈 값이 아니면 앱이 대상을 쓰는 설정(`TargetRequired`)이어야 하고, 64바이트 이하이며, 앱의 `ValidTarget`이 참이어야 한다. `TargetRequired`인데 `target`이 비어 있어도 `400`
+- 처리(한 트랜잭션): 유저 줄 잠금 → `paid` 계산(그 대상의 `over_cap=false`, `state='paid'` 거래의 `units` 합) → 상한 검사 → 의도 기록 → 계정 연결 값 → 커밋
+  1. `cap > 0`이고 `paid >= cap`: `409 iap_cap_full`(문구 키 `iap_cap_full`)
+  2. `cap > 0`이고 `paid + units > cap`: `409 iap_cap_full`(문구 키 `iap_cap_too_many`)
+  3. `cap > 0` 또는 `target != ""`이면 의도를 기록한다. 아니면 기록하지 않는다(대상도 상한도 없는 앱)
+     - 먼저 이 유저의 `keep_until <= now()`인 줄을 지운다
+     - `cap > 0`이면 살아 있는 예약(`expires_at > now()`)의 수량 합 `held`를 구해 `paid + held + units > cap`이면 기록하지 않고 `409 iap_target_busy`. `retryAfter` = 가장 먼저 끝나는 예약까지 남은 시간(초, 올림, 최소 1). 헤더 `Retry-After`에도 같은 값
+     - 아니면 `iap_reservations`에 한 줄: `expires_at = now() + Hold`, `keep_until = now() + Keep`. `cap <= 0`이면 `Hold`는 0으로 둔다(수량을 잡지 않고 의도만 남김)
+- 응답 `200`: `{"token": 계정 연결 값, "target": 받은 대상, "units": 그 대상에서 이미 산 수량, "reservation"?: uuid, "expiresAt"?: 시각}`
+  - 의도를 기록하지 않았으면 `reservation`, `expiresAt`이 없다
+  - `Hold` 기본 5분(0이하면), `Keep` 기본 8일(0이하면), `Keep`이 `Hold`보다 짧으면 `Hold`
+- 오류: `400 bad_request`, `409 iap_cap_full`, `409 iap_target_busy`, `429 iap_too_many`, `503 iap_busy`, `404 not_found`(유저 줄이 없음)
+
+근거: `purchase.go`(`iapIntent`), `store.go`(`iapReserve`, `iapCheckHold`, `iapTargetPaid`), `rules.go`
+
+### 3.3 `POST /iap/intent/release`
+
+결제를 취소하거나 실패했을 때 의도를 지운다.
+
+- 요청: `{"reservation": uuid}`
+- 처리: 이 유저의 그 번호 줄을 지운다(`lower()`로 견줌). 없거나, 남의 것이거나, UUID 모양이 아니어도 같다
+- 응답: 언제나 `204`(JSON이 아니면 `400`)
+- 결제 대기(구글 현금 결제, 애플 보호자 승인)에는 부르지 않는다. 나중에 끝날 결제의 대상을 찾는 데 쓴다
+
+근거: `purchase.go`(`iapRelease`), `store.go`(`iapReleaseReservation`)
+
+### 3.4 `POST /iap/purchases`
+
+앱이 낸 구매를 스토어에 다시 물어 확인하고 지급한다. 가장 중요한 경로다. 판정 규칙은 [8장](#8-지급-판정-규칙).
+
+- 요청
+
+```json
+{"route":"apple|google", "productId":"…", "proof":"…", "restore":false,
+ "target":"2026", "reservation":"uuid"}
+```
+
+  - `route`, `productId`, `proof`는 필수. `proof`는 16384바이트 이하. `route`가 켜진 스토어가 아니면 `400`
+  - `restore`: 구매 복원이면 `true`. 다른 계정에 있던 구독을 이 계정으로 옮기는 것을 허용한다
+  - `target`, `reservation`: 한 번 사는 상품에만 쓴다. `target` 검사는 3.2와 같고(빈 값 통과), 실패하면 `400`
+- 처리 순서
+
+| 단계 | 내용 | 실패 응답 |
+|---|---|---|
+| 0 | 본문 해석, 형식 검사 | `400 bad_request` |
+| 1 | 제출 횟수 제한 | `429 iap_too_many` |
+| 2 | `iap_products`에서 그 route의 `productId`를 찾는다(더 팔지 않는 `active=false`도 있으면 통과). 없으면 거절. 이 줄의 `kind`가 조회 종류를 정한다 | `422 iap_unknown_product` |
+| 3 | 증거 확인(애플은 서명·인증서 사슬 확인 후 거래 ID를 꺼냄, 구글은 토큰 그대로). 이 단계의 값으로 지급하지 않는다 | 다른 앱의 거래: `422 iap_purchase_rejected`. 그 밖: `422 iap_bad_proof` |
+| 4 | 스토어에 다시 묻는다(트랜잭션 밖). 구독이면 구독 1건의 지금 상태를 한 번 더 묻는다(`current`). 스토어 호출은 15초 제한 | 스토어가 "없음": `404 iap_purchase_not_found`. 그 밖의 실패(통신, 한도 429 포함): `503 iap_store_unavailable` |
+| 5 | 판정([8.1](#81-판정-순서)). 이 요청에 지급해도 되는 거래인지 | 8.1의 표 |
+| 6 | 스토어가 알려 준 상품이 물어본 상품과 `kind`가 다르면 거절. 구글 수량 구매 `quantity > 1`이면 거절 | `422 iap_purchase_rejected` |
+| 7 | 짧은 트랜잭션: 잠금 → 주인 확인 → 원장 → 커밋([8.3](#83-구독-제출), [8.4](#84-한-번-사는-상품-제출)) | 8장 |
+| 8 | 커밋 뒤 스토어 확인(confirm). 실패해도 지급은 유지 | 응답에 영향 없음 |
+| 9 | 넘게 산 거래면 환불 요청(구글만) | 응답에 `autoRefund`로 반영 |
+
+- 응답 `200`: [3.1](#31-get-iapme)의 `entitlements`, `unitsByTarget`, `capPerTarget`, `subscription`에 아래를 더한다
+
+| 칸 | 규칙 |
+|---|---|
+| `status` | `granted`(새로 지급), `already`(전에 지급한 거래), `inactive`(구독이 만료·보류 상태라 권한 없음) |
+| `target` | 한 번 사는 상품이고 대상이 정해졌을 때만 |
+| `overCap` | 상한을 넘게 산 거래면 `true`(주지 않고 환불). 아니면 칸이 없다 |
+| `autoRefund` | `overCap`일 때만. 서버가 스토어에 환불을 요청했으면 `true`(구글). `false`면 사용자가 스토어에 환불을 요청해야 한다(애플) |
+
+- 응답 `202`: `{"status":"pending"}`. 결제가 아직 끝나지 않았다(구글 결제 대기 등). 지급하지 않았다
+- 응답 `409`, `422`, `4xx`, `5xx`: [4장](#4-오류-코드)
+- 같은 거래를 다시 내도 성공(`already`)으로 답한다. 오류를 주면 앱이 거래를 끝내지 못해 계속 다시 낸다
+
+근거: `purchase.go`(`iapSubmit`, `iapStoreError`, `iapRefundOverCap`, `iapOwnerGoneReply`), `iap/check.go`
+
+### 3.5 `GET /iap/purchases`
+
+내 구매 내역. 원장 줄 그대로이고 환불된 줄도 보인다.
+
+- 응답 `200`: `{"purchases":[{…}]}`. 최신순(`purchased_at DESC, id DESC`) 200건. 샌드박스 거래는 서버가 샌드박스를 허용할 때만
+- 한 줄: `route`, `productId`, `kind`, `state`(`paid`/`revoked`), `purchasedAt`, 환불됐으면 `revokedAt`
+  - 한 번 사는 상품(`kind='product'`이고 상품의 `units > 0`)이면 `units`, 대상이 있으면 `target`, 상한을 넘은 거래면 `overCap: true`
+  - 금액을 알면 `currency`와 `priceMilli`(둘 다 있을 때만)
+- 근거: `history.go`(`iapPurchases`)
+
+### 3.6 알림함
+
+`GET /iap/notices`
+
+- 응답 `200`: `{"notices":[{"id":1,"kind":"payment_failed","template":"T7","templateVersion":1,"createdAt":"…","readAt":"…","params":{…}}]}`
+- 최신순(`created_at DESC, id DESC`) 100건. `readAt`은 읽은 것만. 샌드박스 거래의 고지는 서버가 샌드박스를 허용할 때만. 고지의 종류와 `params`는 [10장](#10-고지알림함-기록)
+
+`POST /iap/notices/read`
+
+- 요청: `{"ids":[1,2]}` 또는 `{"all":true}`. `ids`는 500개까지(넘으면 `400`)
+- 처리: 이 유저의 읽지 않은 줄에만 `read_at = now()`. 남의 번호는 조용히 지나친다. 이미 읽은 줄의 시각은 바꾸지 않는다. 둘 다 비면 아무 일도 안 한다
+- 응답 `200`: `{"unread": n}`
+- 근거: `notices.go`(`iapNotices`, `iapNoticesRead`)
+
+### 3.7 스토어 알림 수신
+
+두 경로 모두 스토어가 부른다. 받은 알림은 저장만 하고 처리는 뒤에서 한다([9장](#9-알림-처리와-정기-대조)). 알림 내용으로 상태를 판단하지 않고 "이 거래를 다시 물어보라"는 신호로만 쓴다.
+
+| 상황 | 애플 | 구글 |
+|---|---|---|
+| 인증 | 서명·인증서 사슬을 라이브러리가 확인 | 먼저 `Authorization: Bearer <OIDC 토큰>`을 확인한다(본문을 읽기 전). 토큰이 구글 서명이고, audience가 설정과 같고, 이메일이 확인됐고 설정한 서비스 계정과 같아야 한다. 실패하면 `401 unauthorized` |
+| 다른 앱의 알림 | `200`(받았다고 답하고 버림) | `200` |
+| 본문 형식 오류 | `400 bad_request` | `200`(Pub/Sub이 2xx가 아니면 계속 다시 보내서) |
+| 서명 확인 실패 | `500 iap_notification_unverified` | `500 iap_notification_unverified` |
+| 저장 실패 | 오류 응답(5xx)으로 스토어가 다시 보내게 한다 | 같음 |
+| 정상, 이미 받은 알림 | `200`(5xx를 주면 애플이 재시도를 처음부터 다시 한다) | `200` |
+
+- 알림 ID: 애플 `notificationUUID`, 구글 Pub/Sub `messageId`. `(route, notification_id)`가 유일해서 다시 와도 한 번만 저장한다
+- 연결 확인용 알림(`test`)은 저장하면서 바로 `result='ignored'`로 닫는다
+- 새로 저장한 알림이면 정기 처리를 깨운다(기다리지 않고 처리하려고)
+- 거절한 요청은 종류별(`auth`, `otherApp`, `malformed`, `unverified`)로 센다. 알림 주소는 공개라 늘 틀린 요청이 온다. 경보로 올리지 않는다
+- 근거: `notify.go`(`routeIAPNotify`, `iapNotify`, `iapGooglePushAuth`), `iap/apple.go`·`iap/google.go`(`ParseNotice`)
+
+### 3.8 운영자 경로(선택)
+
+`Kit.Admin`이 참일 때만 열린다. 읽기 위주이고 손으로 권한을 주거나 뺏는 길은 없다. Go판만 구현했다.
+
+| 경로 | 하는 일 |
+|---|---|
+| `GET /admin/iap/stats` | 운영 숫자와 경보 상태 |
+| `GET /admin/iap/users/{id}` | 한 유저의 거래, 구독, 받은 알림(최근 50건), 보낸 고지(최근 100건). 구매 토큰과 거래 ID는 내보내지 않고 줄 번호(`id`)로 가리킨다 |
+| `GET /admin/iap/lookup?order=` | 스토어 주문 번호와 정확히 일치하는 거래(거래 ID, 애플 원 거래 ID, `order_id`)의 줄 번호·유저 번호. 최근 20건. 없으면 `404`. 입력은 256자 이하의 보이는 ASCII만 |
+| `GET /admin/iap/monthly?month=2027-01[&env=sandbox]` | 그 달(UTC)에 산 거래와 환불된 거래를 상품·통화별로 센다 |
+| `POST /admin/iap/purchases/{id}/resync` | 원장의 거래 한 줄을 스토어에 다시 묻고 알림 처리와 같은 함수로 맞춘다. 응답 `{"result": 메모, "purchase": {…}}`. 스토어 조회 실패는 `502 iap_store_unavailable`, 그 route가 꺼져 있으면 `409 iap_store_off`, 줄이 없으면 `404` |
+
+근거: `admin.go`, `history.go`(`iapAdminStats`)
+
+## 4. 오류 코드
+
+"끝냄" = 앱이 스토어 거래를 끝내도 되는가. 앱은 `status`와 `code`로 정한다(`iapShouldFinish`, [client-spec](client-spec.md#7-거래를-끝낼지)). 서버는 앱이 이 규칙대로 움직인다고 보고 상태 코드를 고른다.
+
+### 4.1 `POST /iap/purchases`
+
+| 상태 | 코드 | 끝냄 | 언제 |
+|---|---|---|---|
+| 200 | | 끝냄 | 지급했거나 전에 지급함(`status`), 상한을 넘게 샀지만 접수함(`overCap`) |
+| 202 | | 안 끝냄 | 결제 대기 |
+| 400 | `bad_request` | 안 끝냄 | 형식 오류, 모르는 route |
+| 404 | `iap_purchase_not_found` | 안 끝냄 | 스토어에 아직 없음 |
+| 409 | `iap_purchase_refunded` | 끝냄 | 환불된 거래 |
+| 409 | `iap_other_account` | 끝냄 | 다른 계정의 구매. 구독은 `restore=true`로 다시 내면 옮길 수 있다. 한 번 사는 상품은 결제한 계정을 알면 그 계정에 넣은 뒤 이 코드(문구 키 `iap_granted_owner`) |
+| 409 | `iap_owner_gone` | 끝냄 | 결제한 계정이 탈퇴함. 주지 않고 환불(문구 키 `iap_owner_refunded`, `iap_owner_later`, `iap_owner_apple`) |
+| 409 | `iap_too_old` | 끝냄 | 원장에 없는데 결제한 지 5년에서 하루 모자란 것보다 오래된 한 번 사는 상품 |
+| 422 | `iap_purchase_rejected` | 끝냄 | 다른 앱의 거래, 종류 불일치, 수량 구매(2개 이상) |
+| 422 | `iap_sandbox_not_allowed` | 끝냄 | 샌드박스 거래인데 서버가 허용하지 않음 |
+| 422 | `iap_bad_proof` | 안 끝냄 | 증거를 확인하지 못함 |
+| 422 | `iap_unknown_product` | 안 끝냄 | 상품 테이블에 없음(스토어는 알지만 우리가 모름 포함). 설정 문제라 고친 뒤 다시 낸다 |
+| 422 | `iap_target_missing` | 안 끝냄 | 대상을 모름. 소비하지 않았으니 대상을 붙여 다시 낼 수 있다 |
+| 429 | `iap_too_many` | 안 끝냄 | 1분 30회 초과 |
+| 503 | `iap_store_unavailable` | 안 끝냄 | 스토어 조회 실패, 스토어 한도(429)로 쉬는 중 |
+| 503 | `iap_busy` | 안 끝냄 | 잠금 대기 5초 초과, 문장 10초 초과, 교착 |
+| 401 | `unauthorized` | 안 끝냄 | 로그인 필요 |
+| 404 | `not_found` | 안 끝냄 | 유저 줄이 없음 |
+| 500 | `internal_error` | 안 끝냄 | 그 밖 |
+
+앱의 판정식: 상태 200이면 끝냄. 코드가 `iap_bad_proof`, `iap_target_missing`, `iap_unknown_product`이면 안 끝냄. 그 밖에는 상태가 409 또는 422일 때만 끝냄.
+
+### 4.2 `POST /iap/intent`
+
+| 상태 | 코드 | 뜻 |
+|---|---|---|
+| 409 | `iap_cap_full` | 상한까지 샀거나 남은 수량보다 많이 사려 함. 결제를 시작하지 않는다 |
+| 409 | `iap_target_busy` | 다른 기기가 그 대상을 결제 중. `retryAfter`초 뒤 |
+| 400, 401, 404, 429, 503, 500 | 위 표와 같다 | |
+
+### 4.3 문구 키와 응답 코드
+
+같은 응답 코드에 상황마다 다른 문구를 주려고 문구 키를 따로 둔다. 앱이 `Rules.Messages`로 문구를 바꿀 때 문구 키를 쓴다.
+
+| 문구 키 | 응답 코드 |
+|---|---|
+| `iap_cap_full`, `iap_cap_too_many` | `iap_cap_full` |
+| `iap_target_busy` | `iap_target_busy` |
+| `iap_target_missing` | `iap_target_missing` |
+| `iap_granted_owner` | `iap_other_account` |
+| `iap_owner_refunded`, `iap_owner_later`, `iap_owner_apple` | `iap_owner_gone` |
+| `bad_request`, `unauthorized`, `not_found`, `iap_busy`, `internal_error`, `iap_store_off` | 같은 이름 |
+| `iap_resync_failed` | `iap_store_unavailable`(운영자 다시 묻기 실패) |
+
+기본 문구는 `rules.go`의 `DefaultMessages`(한국어). 구현은 같은 키 묶음을 지원해야 한다.
+
+근거: `purchase.go`, `kit.go`, `rules.go`, 앱 쪽 `flutter/lib/src/kit.dart`(`iapShouldFinish`)
+
+## 5. 테이블
+
+모든 키트 테이블 이름은 `iap_`로 시작한다. 시각은 `TIMESTAMPTZ`(UTC). `route`는 문자열이라 CHECK를 두지 않는다(새 경로가 생겨도 테이블을 안 고친다). 원본은 `migrations/*.sql`(주석에 이유가 있다).
+
+앱의 사용자 테이블을 가리키는 칸(`user_id`)은 `{{users}}`(기본 `users(id)`, `BIGINT`)를 FK로 가리킨다.
+
+### 5.1 `iap_products` 파는 상품
+
+| 칸 | 뜻 |
+|---|---|
+| `route`, `product_id` | 기본 키 |
+| `kind` | `subscription` 또는 `product` |
+| `entitlement` | 구독이 주는 권한 이름. 구독만 |
+| `units` | 한 번 사는 상품이 주는 수량. 한 번 사는 상품만 |
+| `consume` | 구글에서 소비 처리할지(기본 true). true면 같은 상품을 다시 살 수 있다. 구독에는 뜻이 없다 |
+| `active` | false면 새로 팔지 않는다. 이미 산 것은 그대로 인정한다 |
+
+- CHECK: (구독이고 `entitlement`가 있고 `units`가 없음) 또는 (한 번 사는 상품이고 `units > 0`이고 `entitlement`가 없음)
+- 가격 칸은 없다. 상품은 운영자가 넣는다(`Seed`는 없는 줄만 넣는다). `Migrate`는 상품을 넣지 않는다
+
+### 5.2 `iap_plans` 구독 요금제의 결제 주기
+
+- 기본 키 `(route, product_id, plan_id)`, `period`는 `month` 또는 `year`, `(route, product_id)`가 `iap_products`를 가리킨다
+- 애플은 상품 ID가 요금제라 `plan_id`가 빈 값이다. 구글은 base plan ID
+- 줄이 없는 요금제는 주기를 모르는 것: 갱신 예정 고지를 안 보내고 `/iap/me`의 `period`를 넣지 않는다
+
+### 5.3 `iap_account_tokens` 계정 연결 값
+
+| 칸 | 뜻 |
+|---|---|
+| `token` | UUID 기본 키. 서버가 무작위(v4)로 만든다 |
+| `user_id` | `ON DELETE CASCADE`. 계정을 지우면 연결 값도 지워진다 |
+| `created_at` | |
+
+- 계정마다 하나를 쓴다. 여러 개가 남아 있을 수 있다(2026-11-27 전에 대상마다 준 값). 그 값도 그 유저의 값으로 남겨 주인 찾기에 쓰고, 새로 줄 때는 가장 먼저 만든 것을 준다
+- 인덱스: `(user_id, created_at)`
+
+### 5.4 `iap_reservations` 결제 의도와 결제 중 예약
+
+| 칸 | 뜻 |
+|---|---|
+| `id` | UUID 기본 키. 서버가 만든다 |
+| `user_id` | `ON DELETE CASCADE` |
+| `target` | `NOT NULL`, 64자 이하 |
+| `units` | `> 0` |
+| `created_at` | 결제 시각과 견주는 기준 |
+| `expires_at` | 결제 중 예약이 상한을 잡는 마감 |
+| `keep_until` | 결제 의도를 기억하는 마감 |
+
+- 원장이 아니다. 지워도 된다
+- 인덱스: `(user_id, units, created_at)`
+
+### 5.5 `iap_purchases` 거래 원장
+
+거래 1건 1줄. 줄을 지우지 않는다. 환불은 `state`와 `revoked_at`으로 남긴다. 단 [5.9](#59-보관-기간)의 보관 기간이 지난 줄은 지운다.
+
+| 칸 | 뜻 |
+|---|---|
+| `id` | `BIGSERIAL` 기본 키 |
+| `route`, `transaction_id` | **유일(`UNIQUE`)**. 같은 거래를 두 번 제출해도 한 번만 들어간다. 값은 [8.5](#85-거래-키) |
+| `original_id` | 구독 1건을 묶는 값. 애플 원 거래 ID, 구글 구매 토큰 |
+| `user_id` | 주인. `ON DELETE SET NULL`(계정을 지워도 거래는 남긴다) |
+| `account_token` | 스토어가 돌려준 계정 연결 값(UUID 모양일 때만). 없는 구매도 있다 |
+| `target` | 한 번 사는 상품이 붙은 대상. `NULL` = 대상을 모름(주지 않음), `''` = 대상 없는 상품, 그 밖 = 그 대상. 구독은 `NULL` |
+| `over_cap` | 그 대상의 상한을 넘게 산 거래. 한 번 true가 되면 false로 돌리지 않는다 |
+| `refund_requested_at` | 서버가 스토어에 환불을 요청한 시각(구글) |
+| `refund_attempts` | 환불 요청을 시도한 횟수 |
+| `product_id`, `kind` | `kind`는 `subscription` 또는 `product` |
+| `env` | `production` 또는 `sandbox`. 샌드박스도 받되 매출 집계에서 뺀다 |
+| `state` | `paid` 또는 `revoked` |
+| `purchased_at`, `revoked_at` | |
+| `confirmed_at` | 스토어 확인(acknowledge, consume)을 마친 시각. 확인이 필요 없으면(애플, 이미 확인된 거래) 넣을 때 채운다 |
+| `currency`, `price_milli`, `country` | `currency`는 `^[A-Z]{3}$`, `country`는 `^[A-Z]{2}$`(ISO 3166-1 두 글자, 애플 세 글자 `KOR`은 서버가 바꿔 넣는다). 모르면 `NULL`. 지급 판단에 쓰지 않는다 |
+| `order_id` | 찾는 데만 쓰는 칸(005). 구글 한 번 사는 상품의 영수증 번호(GPA.…). 유일 키와 지급 판단은 `transaction_id`가 맡는다 |
+| `created_at`, `updated_at` | |
+
+- 인덱스: `(user_id, kind)`, `(route, original_id)`, `(created_at) WHERE over_cap AND refund_requested_at IS NULL AND state='paid'`, `(created_at) WHERE confirmed_at IS NULL AND state='paid'`, `(order_id) WHERE order_id IS NOT NULL`
+- 넣을 때: "먼저 조회하고 없으면 넣기"를 하지 않는다. `INSERT … ON CONFLICT (route, transaction_id) DO NOTHING`을 하고 들어간 줄 수로 새 거래인지 판단한다. 이미 있던 거래면 `order_id`가 비었을 때 채우고, 금액이 비었을 때(`price_milli IS NULL`) 채운다. 한 번 채운 금액은 바꾸지 않는다
+- 넣는 거래는 `state='paid'`만이다(결제가 끝나지 않은 거래는 원장에 넣지 않는다)
+
+### 5.6 `iap_subscriptions` 구독 1건의 지금 상태
+
+| 칸 | 뜻 |
+|---|---|
+| `route`, `original_id` | **유일**. 구독 1건 |
+| `user_id` | 지금 주인. `ON DELETE SET NULL`. 구매 복원을 누른 계정으로 바뀔 수 있다. 한 번에 한 계정만 가진다 |
+| `product_id`, `plan_id` | `plan_id`는 구글 요금제, 애플은 빈 값(`NOT NULL DEFAULT ''`) |
+| `env` | |
+| `state` | `paid`, `inactive`, `revoked` |
+| `expires_at` | 만료 시각 |
+| `grace_until` | 결제 실패 유예가 끝나는 시각. 유예 중이 아니면 `NULL` |
+| `auto_renew` | false면 해지 예약(만료일까지는 유효) |
+| `latest_transaction_id` | |
+| `created_at`, `updated_at` | `updated_at`은 대조가 "방금 확인했다"를 표시하는 데도 쓴다 |
+
+- 인덱스: `(user_id)`
+- 권한은 저장하지 않는다. `/iap/me`가 이 테이블과 `iap_products`에서 매번 계산한다
+
+### 5.7 `iap_notifications` 받은 알림
+
+| 칸 | 뜻 |
+|---|---|
+| `route`, `notification_id` | **유일**. 같은 알림이 다시 와도 한 번만 |
+| `kind` | 스토어가 준 종류 값 그대로(구글 환불·취소는 `voided/…`로 시작) |
+| `payload` | 원문 |
+| `target_kind`, `target_id`, `original_id`, `order_id` | 다시 물어볼 대상. 받을 때 적어 둔다. 상태는 여기에 없다 |
+| `result` | `received`, `processed`, `ignored`, `failed`. 기본 `received` |
+| `error`, `attempts`, `received_at`, `processed_at` | |
+
+- 인덱스: `(received_at) WHERE result IN ('received','failed')`
+
+### 5.8 `iap_notices` 보낸 고지
+
+- 칸: `id`, `user_id`(`ON DELETE SET NULL`), `kind`, `template`, `template_version`(기본 1), `params`(JSONB), `env`, `dedupe_key`, `created_at`, `read_at`
+- **유일** `(user_id, dedupe_key)`: 같은 일을 두 번 알리지 않는다. `user_id`가 `NULL`인 줄은 서로 부딪히지 않는다(유일 키에서 `NULL`은 서로 다른 값). 주인 없는 줄에는 새 고지를 쓰지 않는다
+- 문구를 저장하지 않는다. 문구 번호와 채울 값(`params`)만 남긴다. `params`에 금액은 두지 않는다
+- 인덱스: `(user_id, created_at DESC)`
+- 종류와 키는 [10장](#10-고지알림함-기록)
+
+### 5.9 보관 기간
+
+- 계정과 연결이 끊긴 줄(`user_id IS NULL`)만 5년 뒤 지운다. 하루에 한 번, 한 번에 테이블마다 1000줄까지
+  - 거래: 결제한 지 5년이고, 환불된 거래는 환불한 지도 5년
+  - 구독: `state <> 'paid'`이고 만료와 마지막 갱신이 5년 전
+  - 고지: 쓴 지 5년
+  - 받은 알림: 받은 지 5년이고 `result <> 'received'`(이 줄은 계정 번호가 없어 계정이 살아 있어도 지운다)
+- 계정이 살아 있는 사람의 거래·구독·고지는 지우지 않는다(산 것의 근거)
+- 지운 거래가 다시 오는 것을 막으려고 제출 경로가 `iap_too_old`를 쓴다([8.4](#84-한-번-사는-상품-제출))
+
+근거: `migrations/001~005`, `store.go`, `retention.go`, `notices.go`
+
+## 6. 마이그레이션과 적용 기록
+
+- 파일: `migrations/<번호>_<설명>.sql`. 번호는 1부터 빈틈없이 이어진다. 이름이 이 모양이 아니거나 번호에 빈틈이 있으면 시작을 거부한다
+- 이미 나간 파일은 내용을 바꾸지 않는다(적용 기록은 번호만 본다)
+- 파일 안의 `{{users}}`는 앱의 사용자 테이블(`table(id)`)로 바꾼다. 기본 `users(id)`. 이름은 소문자·숫자·`_`만, 테이블에는 스키마를 붙일 수 있다(`app.members`). ID 칸은 `BIGINT`여야 한다
+- 적용 기록 테이블
+
+```sql
+CREATE TABLE IF NOT EXISTS iapkit_schema_history (
+  version integer PRIMARY KEY,
+  name text NOT NULL,
+  installed_at timestamptz NOT NULL DEFAULT now()
+);
+```
+
+- 절차: 한 트랜잭션 안에서
+  1. `SELECT pg_advisory_xact_lock(hashtextextended('iapkit.migrate', 0))` (여러 서버가 동시에 불러도 한 번만 적용)
+  2. 적용 기록 테이블이 없으면 만든다
+  3. 파일 수보다 큰 `version`이 기록에 있으면 `iapkit schema has newer migrations; review before starting this server`로 실패한다(옛 서버가 새 DB에서 뜨지 않게)
+  4. 번호 순으로, 기록에 `version`이 없는 파일만 실행하고 `(version, name)`을 기록한다
+  5. 커밋
+- 적용 여부는 번호(`version`)만 본다. 이름은 기록용이다
+- 구현이 달라도 같은 DB를 쓸 수 있으려면 이 기록 모양과 락 키를 따른다
+
+현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸).
+
+근거: `migrate.go`, `users.go`, `migrations/`
+
+## 7. 동시성 규칙
+
+원칙: 상한(대상마다 N칸) 합계는 유저 줄 잠금 위에서만 맞는다. READ COMMITTED에서 상한 개수를 바꾸는 쓰기가 잠금 없이 돌면 두 트랜잭션이 서로의 변경을 못 보고 센다.
+
+### 7.1 잠금 종류
+
+| 이름 | 잡는 법 | 잡는 곳 |
+|---|---|---|
+| 유저 줄 잠금 | `SELECT <id> FROM <users> WHERE <id>=$1 FOR NO KEY UPDATE`. 줄이 없으면 "줄 없음"(404). `FOR UPDATE`가 아니다: 유저 줄을 FK로 가리키는 다른 테이블의 INSERT(FK 확인이 `FOR KEY SHARE`)는 기다리지 않는다 | 제출, 의도, 계정 연결 값 발급, 환불·환불 되돌림 반영, 알림으로 먼저 온 구매 처리, 상한 판정 |
+| 구독 단위 advisory lock A | `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, `$1 = "iap:" + route + ":" + original_id` | 구독 제출, 구독 알림 처리(`iapSyncSubscription`). 줄이 아직 없을 때의 경쟁을 막는다 |
+| 구독 단위 advisory lock B | `SELECT pg_advisory_xact_lock(hashtextextended($1 \|\| '/' \|\| $2, 0))`, `$1 = route`, `$2 = original_id`, 즉 키 문자열은 `route + "/" + original_id` | 구독 줄을 읽고 고치는 함수(`iapSubscriptionOwner`, `iapUpsertSubscription`). `FOR UPDATE`는 없는 줄을 잠그지 못해서 이것을 쓴다 |
+| 정기 처리 락 | 세션 락 `SELECT pg_try_advisory_lock(hashtextextended('iapkit.sweep', 0))`. 못 잡으면 그 회차를 건너뛴다. 끝나면 `pg_advisory_unlock`. 트랜잭션 락이 아니다(한 연결을 쥐고 있어야 한다) | 정기 대조 |
+| 마이그레이션 락 | 트랜잭션 락 `hashtextextended('iapkit.migrate', 0)` | `Migrate` |
+| 거래 줄 | `SELECT … FOR UPDATE` (대상 정하기 `iapSetTarget`) | 대상 채우기 |
+
+키 문자열을 구현마다 다르게 만들면 같은 DB를 쓰는 서버들이 서로를 막지 못한다. A와 B는 서로 다른 키다(문자열이 다르다). 의도한 것인지는 코드에 적혀 있지 않다.
+
+### 7.2 잠금 순서
+
+- 구독 제출: A → 유저 줄 → B (B는 `iapSubscriptionOwner`에서 처음 잡는다)
+- 구독 알림 처리: A → B → (구독 줄 INSERT의 FK 확인이 유저 줄에 `FOR KEY SHARE`)
+- 한 번 사는 상품 제출, 알림으로 먼저 온 구매 처리, 환불·되돌림 반영, 의도: 유저 줄 하나(필요하면 이 안에서 거래 줄 `FOR UPDATE`)
+- 앱의 트랜잭션에 쓰는 `LockUser`: 가장 먼저 잡는다. 앱의 다른 줄을 먼저 잠근 뒤 유저 줄을 잠그면 키트의 트랜잭션과 교착이 날 수 있다
+- 유저 줄 잠금을 쥔 트랜잭션에서 외부 호출(HTTP 등)을 하지 않는다
+- 이유(코드 주석): 구독 단위 잠금을 유저 줄보다 먼저 잡아야 한다. 순서가 엇갈리면 새 구독 직후 제출과 `SUBSCRIBED` 알림이 함께 올 때 교착이 난다
+
+### 7.3 트랜잭션 제한 시간
+
+결제 트랜잭션은 시작하자마자 `set_config(…, true)`(트랜잭션에만 걸림, 연결이 풀로 돌아갈 때 남지 않음)로 아래를 건다.
+
+| 설정 | 값 |
+|---|---|
+| `lock_timeout` | 5초 |
+| `statement_timeout` | 10초 |
+| `idle_in_transaction_session_timeout` | 30초 |
+
+넘으면 PostgreSQL이 문장을 끊고 트랜잭션은 롤백된다. 요청은 `503 iap_busy`.
+
+### 7.4 스토어 호출과 확인의 위치
+
+- 스토어 호출(조회, 환불)은 트랜잭션 밖에서 한다. 트랜잭션은 "주인 확인 → 원장 → 커밋"만 한다
+- 스토어 확인(구글 acknowledge, consume)은 **커밋 뒤**에 한다. 실패해도 지급은 유지하고 `confirmed_at`이 비어 있는 줄을 정기 대조가 다시 확인한다. 구글은 3일 안에 확인하지 않으면 자동 환불한다
+- 확인과 환불 요청은 요청이 끊겨도(클라이언트가 연결을 닫아도) 끝까지 한다. 스토어는 환불했는데 기록이 끊기면 다음 바퀴가 같은 주문을 또 환불하려 하기 때문이다. 스토어 호출마다 자기 제한 시간(15초)을 쓴다
+- 구독을 제출할 때 스토어에서 읽기 시작한 시각을 기억한다. 그 뒤에 알림 처리가 고친 구독 줄(`updated_at`이 읽기 시작보다 뒤)은 이 요청이 읽은 옛 상태로 상태 칸을 덮어쓰지 않고 주인만 바꾼다. 시각은 DB의 `clock_timestamp()`에서 거슬러 잰다(서버와 DB의 시계 차이를 타지 않게)
+
+### 7.5 멱등
+
+- 거래: `(route, transaction_id)` 유일 + `ON CONFLICT DO NOTHING`
+- 알림: `(route, notification_id)` 유일 + `ON CONFLICT DO NOTHING`
+- 고지: `(user_id, dedupe_key)` 유일 + `ON CONFLICT DO NOTHING`
+- 같은 거래를 다른 계정이 동시에 내면 진 쪽은 `ON CONFLICT`로 넣지 못하고, 주인을 다시 봐서 다르면 `409 iap_other_account`
+
+근거: `store.go`(`iapBegin`, `iapLockUser`, `iapLockLine`, `iapLockSubscription`, `iapUpsertSubscription`), `purchase.go`, `notify.go`(`iapSweepLocked`, `iapSyncSubscription`, `iapApplyPurchaseState`, `iapSyncPurchase`), `ledger.go`, `migrate.go`
+
+## 8. 지급 판정 규칙
+
+### 8.1 판정 순서
+
+스토어가 답한 거래(`current`, 구독이면 구독 1건의 지금 상태)를 `Check`로 본다. 앱이 보낸 값이 아니라 스토어의 답만 본다. 위에서부터 처음 걸리는 것이 결과다. 계정은 맨 뒤에 둔다: "다른 계정"은 구매 복원에서 구독을 넘겨받을 수 있는 경우라, 거래가 멀쩡한 것을 확인한 뒤에 판단한다.
+
+| 순서 | 검사 | 걸리면 |
+|---|---|---|
+| 1 | 거래의 앱 ID(애플 번들 ID, 구글 패키지 이름)가 우리 앱과 같은가 | `422 iap_purchase_rejected` |
+| 2 | 상품 ID가 `iap_products`에 있는가(더 팔지 않는 상품 포함) | `422 iap_unknown_product` |
+| 3 | 환경이 `production`이거나 서버가 샌드박스를 허용하는가 | `422 iap_sandbox_not_allowed` |
+| 4 | 환불·취소(`revoked`)가 아닌가 | `409 iap_purchase_refunded`. 알림을 놓쳤을 수 있으니 알림 처리와 같은 길(스토어에 다시 묻고 원장·구독 줄을 고침)로 반영한 뒤 답한다. 반영이 실패해도 409는 그대로 준다 |
+| 5 | 결제가 끝났는가(`paid`) | 아니면 `202 pending`. 이 칸에는 결제 대기와, `inactive`인 한 번 사는 상품도 들어간다 |
+| 6 | 거래의 계정 연결 값이 비었거나 이 유저의 값 중 하나(소문자 비교)인가 | 다르면 "다른 계정"(`wrongAccount`)으로 표시하고 계속 진행. 주인 확인에서 정한다 |
+
+- 계정 연결 값이 빈 거래는 통과한다. 앱을 거치지 않은 구매(오퍼 코드, 스토어에서 직접 한 구독)는 값이 없고, 이때는 제출한 유저에게 붙인다
+- 구독이 `inactive`(만료, 보류)이면 `paid`인 것처럼 바꿔 5번까지 본다. 기록은 하되 응답 `status`가 `inactive`다
+
+### 8.2 "이 앱·이 계정의 거래인가"
+
+- 앱: 1번(앱 ID). 애플 증거는 서명된 거래라 번들 ID가 다르면 증거 확인 단계에서 이미 `iap_purchase_rejected`다
+- 계정: 6번과 주인 확인. 거래의 계정 연결 값은 우리가 유저마다 발급한 UUID와 대조한다. UUID 모양이 아닌 값(다른 앱이 넣은 값 등)은 빈 값처럼 다루며 원장의 `account_token` 칸에 넣지 않는다
+- 샌드박스: 서버 스위치가 꺼져 있으면 거절하고, 켜면 받되 `env='sandbox'`로 남겨 매출에서 뺀다. 스위치를 끄면 전에 준 샌드박스 권한도 `/iap/me`에서 사라진다(읽을 때 거른다)
+
+### 8.3 구독 제출
+
+트랜잭션 안에서 순서대로(7.2의 잠금 순서):
+
+1. 구독 단위 advisory lock A, 유저 줄 잠금
+2. 구독 줄의 주인을 읽는다(B 잠금 + `FOR UPDATE`): `mine`(주인이 이 유저), `taken`(다른 유저가 주인), 없음, 주인 없음(`user_id IS NULL`)
+3. `!mine`이고 (`taken` 또는 `wrongAccount`)이고 `restore=false`: `409 iap_other_account`
+4. `mine`이면 응답 `status`를 `already`로. `!mine && taken`이면 소유자를 바꾼다(로그만 남김)
+5. 고치기 전 줄을 읽고(`FOR UPDATE`) 구독 줄을 넣거나 고친다(스토어의 지금 상태로 덮어쓴다). 상태가 바뀐 순간에만 고지를 쓴다
+6. 새로 지급한 구독이면(`!mine`, `restore=false`, `inactive`가 아님, `paid`) 결제 완료 고지(`purchase_done`)
+7. 구글: 이 구독이 옛 구독을 대신한 것(`linked`)이면 옛 줄기를 `inactive`, `auto_renew=false`로 끝낸다(안 끝내면 한 구매로 두 줄이 권한을 준다)
+8. 제출한 거래가 `paid`이면 원장에 넣는다. 처음 보는 거래이고 `mine`이고 `restore=false`이면 결제 완료 고지(갱신 결제)
+9. `inactive`면 응답 `status`를 `inactive`로
+10. 커밋 → 확인(confirm, 구독은 소비하지 않음)
+
+### 8.4 한 번 사는 상품 제출
+
+트랜잭션 안에서(유저 줄 잠금 후):
+
+1. 원장에서 이 거래(`route`, 거래 키)의 주인을 읽는다
+2. **주인 없는 거래**(줄은 있고 `user_id IS NULL`): 대상(`target`)도 `NULL`이면 한 번도 주지 않은 거래(결제한 계정이 탈퇴). 다시 내도 같은 답과 환불이다(→ 아래 "결제한 계정이 탈퇴"). 대상이 있으면 받은 뒤 탈퇴한 것이라 3으로
+3. 줄이 있는데 주인이 다른 유저(또는 3으로 온 주인 없는 줄): `409 iap_other_account`(한 번 사는 상품은 계정을 옮기지 않는다)
+4. 줄이 없고 결제한 지 오래됨(`purchased_at`이 `now - 5년 + 1일`보다 앞): `409 iap_too_old`. 보관 기간이 지나 지운 거래가 다시 온 경우를 막는다. 지급 기준은 시각이 없으면 오래된 것으로 본다
+5. 줄이 없고 `wrongAccount`(결제한 뒤 제출하기 전에 계정을 바꿈): 거래의 계정 연결 값으로 결제한 계정(`grantee`)을 찾는다
+   - 찾았으면: 결제한 계정에 넣는다(`grantee`). 확인(소비)까지 하고 `409 iap_other_account`(문구 키 `iap_granted_owner`)로 답한다. 그냥 거절하면 앱이 거래를 끝내 돈만 내고 못 받는다
+   - UUID 모양이 아닌 값: 우리가 발급한 값이 아니다. 탈퇴로 보지 않고 남의 값으로 `409 iap_other_account`(환불하지 않는다)
+   - UUID 모양인데 모르는 값: 결제한 계정이 탈퇴해 연결 값 줄도 지워졌다(→ 아래 "결제한 계정이 탈퇴")
+6. 원장에 넣는다(`grantee` 앞으로). 못 넣었으면(그사이 누가 넣음) 주인을 다시 본다. 주인이 `grantee`와 다르면 `409 iap_other_account`. 같은데 그 줄이 `revoked`이면 `409 iap_purchase_refunded`. 아니면 `status = already`
+7. 대상 정하기: [8.6](#86-대상-정하기). `grantee`가 제출한 유저가 아니면 앱이 보낸 `reservation`, `target`은 쓰지 않는다(그 계정의 의도만 본다)
+8. 대상이 정해졌으면(`known`): 상한 판정(8.7). 처음 넣었거나 이번에 대상을 채웠고 `restore=false`이면 고지(줬으면 `purchase_done`, 상한을 넘었으면 `product_over_cap`)
+9. 쓴 결제 의도를 지운다: 앱이 붙인 번호와 맞은 의도는 늘 지운다. 수량으로 찾은 의도는 처음 넣었거나 대상을 채운 거래일 때만(다시 낸 옛 거래가 다른 결제의 의도를 지우지 않게). 앱이 붙인 번호가 맞지 않았으면(결제보다 뒤에 남긴 번호) 두고 지우지 않는다
+10. 커밋. 이어서 커밋 뒤 단계
+
+커밋 뒤:
+- 대상을 모르는 거래(`known=false`)는 확인·소비를 **하지 않는다**. 소비한 뒤 돌려보내면 앱이 거래를 끝내 돈만 받은 것이 된다. 소비하지 않으면 앱이 대상을 붙여 다시 낼 수 있고, 끝내 못 내면 서버가 2일 뒤 환불한다(구글 3일 자동 환불이 받친다). 응답은 `422 iap_target_missing`
+- 그 밖에 스토어가 확인 안 한 `paid` 거래는 확인한다(`consume` = 상품의 `consume`). 성공하면 `confirmed_at`을 채운다
+- 상한을 넘게 산 거래(`over_cap`)는 소비한 뒤 환불을 요청한다(구글만). 응답은 `200`에 `overCap: true`, `autoRefund`
+- `grantee`가 제출한 유저가 아니면 `409 iap_other_account`(`iap_granted_owner`)
+
+결제한 계정이 탈퇴(주인 없는 거래 처리):
+- 주지 않는다. 원장에 주인 없이 남긴다(`user_id NULL`, `target NULL`). 기록 없이 거절하면 iOS는 거래를 끝내 돈만 나가고 남는 것이 없다
+- 커밋 뒤 환불한다. 확인(소비)은 하지 않는다. 구글 환불이 실패해도 정기 대조가 2일 뒤 다시 환불하고, 그것도 안 되면 3일 자동 환불이 받친다
+- 응답 `409 iap_owner_gone`. 문구 키: 환불하는 스토어가 아니면(애플) `iap_owner_apple`, 환불 요청이 성공하면 `iap_owner_refunded`, 실패하면 `iap_owner_later`
+
+### 8.5 거래 키
+
+원장의 `transaction_id`에 넣는 값.
+
+| 거래 | 키 |
+|---|---|
+| 애플(모든 종류) | 거래 ID. 없으면 원 거래 ID |
+| 구글 한 번 사는 상품 | 구매 토큰. 구글은 주문 ID를 유일 키로 쓰지 말라고 한다(프로모션 코드 구매는 주문 ID가 없다). 주문 번호(GPA.…)는 `order_id`에 따로 넣는다(거래 ID와 다를 때만) |
+| 구글 구독 | 주문 ID. 갱신마다 구매 토큰은 그대로이고 주문 ID가 새로 생긴다. 주문 ID가 없으면 구매 토큰 |
+
+구독의 `original_id`: 애플 원 거래 ID, 구글 구매 토큰.
+
+### 8.6 대상 정하기
+
+한 번 사는 상품 거래가 어느 대상의 구매인지(`Rules.TargetRequired`일 때)는 서버에 남긴 결제 의도로 찾는다. 스토어 값에 싣지 않는다(애플은 한 계정의 모든 구매에 같은 `appAccountToken`을 쓰라고 하고, 구글은 이 값을 계정 식별자로 본다).
+
+원장에 넣을 때 `target`: 앱이 대상을 요구하면 `NULL`(모름), 아니면 `''`. 주인 없이 넣는 거래(탈퇴한 계정)는 `NULL`.
+
+찾는 순서:
+
+1. `reservation`: 앱이 결제 직전에 받아 제출에 붙인 번호. 이 유저의 줄이고 `created_at <= 결제 시각 + 1분`일 때만 쓴다(결제보다 먼저 남긴 것). 옛 거래를 지금 번호와 함께 내도 옛 거래가 지금 결제의 의도를 가져가지 않게
+2. 번호가 없거나 맞지 않으면(알림이 먼저 온 경우, 번호를 잃은 경우, 늦게 끝난 결제): 이 유저의 `keep_until > now()`인 줄 중 결제 시각 72시간 전부터 결제 시각 + 1분 사이에 만든 것을 최근 순으로 20개까지 본다
+   - 수량이 같은 것들이 있으면 그 묶음만, 없으면 전부를 한 묶음으로 본다
+   - 묶음의 대상이 모두 같으면 가장 새것을 쓴다
+   - 대상이 다른 의도가 섞여 있으면 **모른다**(두 기기에서 다른 대상을 동시에 결제). 알림이 정한 대상은 뒤에 바꾸지 않으므로 추측하지 않고 앱이 번호나 대상을 붙여 낼 때까지 둔다
+3. 위 둘이 대상을 모르면 앱이 보낸 `target`(앱 밖에서 산 구매 등). 빈 값이면 모른다
+
+정해지면 원장에 적는다: 이미 대상이 있으면(`NULL`이 아니면) 그대로 둔다. 비어 있을 때만 채운다(`filled`). `''`(대상 없는 앱)와 `NULL`(모름)을 구분한다.
+
+### 8.7 상한 넘김
+
+- 상한(`cap > 0`)은 두 겹으로 지킨다
+  - 결제 전: 결제 중 예약(3.2)으로 두 기기가 동시에 상한을 넘게 사지 못하게 막는다
+  - 결제 뒤: 그래도 넘은 거래는 `over_cap`으로 표시해 주지 않고 환불한다. 수량을 셀 때도 상한에서 한 번 더 자른다
+- 판정(유저 줄 잠금 안에서): 그 거래의 대상이 정해졌을 때 `다른 거래의 수량 합 + 이 거래의 수량 > cap`이면 `over_cap = true`. 다른 거래 = 같은 유저, 같은 대상, `kind='product'`, `state='paid'`, `over_cap=false`, 이 거래가 아님, 환경 조건(샌드박스 허용 또는 `production`)
+- 거래를 통째로 넘은 것으로 본다(묶음 상품의 일부만 인정하지 않는다)
+- 한 번 true가 되면 false로 돌리지 않는다(앞선 거래가 나중에 환불돼도 이미 환불을 요청한 거래에 주지 않게)
+- 환불된 거래가 되돌려지면(애플) 상한을 다시 판정한다. 환불된 동안 같은 대상을 또 샀으면 되돌린 거래가 넘은 거래가 된다(`product_over_cap` 고지)
+- `cap = 0`이면 상한이 없다(예약, 넘김 환불을 하지 않는다)
+
+### 8.8 환불(서버가 요청하는 것)
+
+- 구글만 된다(`orders.refund`, 주문 ID 필요). 애플은 개발자가 환불할 수 없다(사용자가 애플에 요청). 고지가 그것을 안내한다
+- 대상: 상한을 넘은 거래, 대상을 끝내 모르는 거래(2일 뒤), 주인 없는 거래(제출 때 이미 시도했으니 기다리지 않음)
+- 이미 요청했으면(`refund_requested_at`이 있으면) 다시 요청하지 않고 성공으로 본다
+- 주문 ID가 없으면(프로모션 코드 등) 요청할 수 없다. `refund_attempts`를 20으로 올려 대조에서 빼고 운영자가 처리한다
+- 24시간 상한: 최근 24시간에 `refund_requested_at`이 있는 줄 수가 상한(기본 20, 환경 변수로 변경, 0이면 환불하지 않고 세기만 함)이면 요청하지 않는다. 세지 못해도 요청하지 않는다. 이때 시도 횟수를 쓰지 않는다
+- 실패하면 시도 횟수를 올리고 정기 대조가 다시 한다. 간격은 `refund_attempts`가 0이면 바로, 아니면 `updated_at`에서 `min(1분 × 2^attempts, 6시간)` 뒤. 20번을 넘으면 그만둔다
+- 스토어가 한도(429)에 걸린 것은 이 거래의 실패가 아니라 시도 횟수를 쓰지 않는다
+
+근거: `purchase.go`, `store.go`, `iap/check.go`, `iap/apple.go`, `iap/google.go`
+
+### 8.9 스토어 거래를 "지급 가능한 상태"로 바꾸는 규칙(어댑터)
+
+스토어의 답을 우리 `state`(`paid`, `pending`, `inactive`, `revoked`)로 줄이는 규칙. 이것이 8.1의 5번과 가족 공유를 정한다.
+
+애플
+
+- 환경: `Production`이 아니면 모두 샌드박스(모르는 값은 매출에서 빠지는 쪽)
+- 기본 `paid`. `revocationDate`가 있으면 `revoked`
+- **가족 공유**: 소모성(`Consumable`)이 아닌 거래는 `inAppOwnershipType`이 `PURCHASED`이거나 비어 있을 때만 본인 것으로 본다. `FAMILY_SHARED`(가족이 산 것을 나눠 받음), `ASSIGNED`(멀티시트), 그 밖의 모르는 값은 `inactive`로 두고 지급하지 않는다. 소모성은 가족 공유가 되지 않아 소유 유형을 보지 않는다(모르는 값 때문에 돈을 낸 사람이 못 받고 재전송만 되풀이되는 일이 없게)
+- 구독 상태: 구독 상태 조회 답의 줄기 중 물어본 원 거래 ID의 것을 고른다. 상태 `Active`, `GracePeriod`만 `paid`, `Revoked`는 `revoked`, 그 밖은 `inactive`. 거래 쪽이 `revoked`이면 `revoked`가 이긴다. 상태가 `paid`여도 소유 유형 검사에 걸리면 `inactive`로 다시 낮춘다
+- `autoRenew`: 갱신 정보의 `autoRenewStatus`가 켜짐일 때. `graceUntil`: 갱신 정보의 유예 만료 시각
+- 확인(confirm)은 서버가 할 일이 없다(앱이 거래를 끝낸다). `acknowledged`는 항상 true
+
+구글
+
+- 구독 상태: `ACTIVE`, `IN_GRACE_PERIOD`, `CANCELED`(해지했지만 기간이 남음)는 `paid`, `PENDING`은 `pending`, 그 밖은 `inactive`. 유예 중이면 `graceUntil` = 만료 시각(구글이 유예 동안 만료 시각을 늘려 준다)
+- 한 번 사는 상품 `purchaseState`: `PURCHASED` → `paid`, `PENDING` → `pending`, `CANCELLED` → `revoked`, 그 밖은 `inactive`. 상품 줄 항목이 정확히 1개여야 한다
+- 테스트 구매(`testPurchase`)는 샌드박스. 그 밖은 운영
+- 소비된 한 번 사는 상품(`CONSUMPTION_STATE_CONSUMED`)은 확인을 마친 것으로 본다(이미 소비한 구매에 확인을 다시 요청하면 구글이 400으로 거절)
+- 수량 구매: `quantity > 1`이면 받지 않는다(1칸 값만 주지 않게). 소비하지 않으므로 구글이 3일 뒤 환불한다
+- 구독 알림에서 구글은 환불 알림(`voided`)을 환불의 근거로 본다([9장](#9-알림-처리와-정기-대조))
+
+## 9. 알림 처리와 정기 대조
+
+### 9.1 알림 한 건 처리
+
+대상: `result IN ('received','failed')`이고 받은 지 30일 안이며 (처리한 적이 없거나 마지막 처리가 `1분 × 2^min(attempts,10)` 전) 인 알림을 오래된 것부터 100건. 처리 결과는 `processed`, `ignored`, `failed`로 남기고 `attempts`를 올린다. 패닉·예외는 `failed`로 남겨 다른 알림을 막지 않게 한다.
+
+| 알림 | 처리 |
+|---|---|
+| 다시 물어볼 거래(`target_id`)가 없음 | `ignored` |
+| 그 route의 스토어가 꺼져 있음 | `failed` |
+| 구글 환불·취소(`kind`가 `voided/`로 시작) | 인증을 통과한 알림이 환불의 근거다. 조회 결과로 판단하지 않는다(구글 구매 조회가 환불을 보장하지 않고 오래된 토큰은 조회되지 않는다). `target_id`와 `order_id`를 거래 키로 환불을 원장에 반영한다. 한 번 사는 상품이 원장에 없으면(제출 전 환불) `failed`로 두고 다시 시도한다. 그래야 늦게 온 제출이 조회만 믿고 열지 못한다. 구독이면 구독 상태도 스토어의 답으로 맞춘다 |
+| 구독 알림 | 구독 1건을 스토어에 다시 묻고 구독 줄을 맞춘 뒤, 최신 거래도 맞춘다 |
+| 그 밖 | 거래를 다시 묻고 원장의 환불 상태를 맞춘다. 한 번 사는 상품이 원장에 없으면(알림이 먼저 옴) 계정 연결 값으로 주인을 찾아 지급한다 |
+
+구독 맞추기: 줄이 있으면 상태만 고치고 주인은 그대로다(주인은 우리 테이블이 정한다. 스토어의 계정 연결 값은 옮긴 뒤에도 옛 값이다). 줄이 없으면 계정 연결 값으로, 없으면 이 구독이 대신한 옛 줄기의 주인으로 주인을 찾아 만들고, 못 찾으면 만들지 않는다("앱이 제출하면 연결됨"). 스토어에 없으면 권한 없음(`inactive`)으로 확정하고(구글은 만료 60일 뒤 더 알려 주지 않는다) `paid`였으면 만료 고지. 결제 대기면 "방금 확인했다"만 남긴다(`updated_at`). 받지 않는 거래(다른 앱, 모르는 상품, 샌드박스 스위치 꺼짐)도 같다(대조가 이 줄만 되풀이하지 않게).
+
+환불 반영(`iapApplyPurchaseState`): 거래의 주인을 읽고 유저 줄을 잠근 뒤(주인이 없으면 잠그지 않음) `paid` → `revoked`로(고지 포함) 또는 `revoked` → `paid`로(애플만) 바꾼다. 구글은 환불 되돌림을 반영하지 않는다: 구글 조회는 "지금 유효한가"만 알려 줘서 환불 알림으로 표시한 줄을 다음 조회가 되살리기 때문이다.
+
+### 9.2 정기 대조
+
+서버가 여러 대여도 정기 처리 락(7.1)을 잡은 한 대만 돈다. 1분마다, 알림이 오면 바로.
+
+1. 스토어 확인을 못 마친 거래: `confirmed_at IS NULL`, `state='paid'`, 만든 지 1분~4일, 대상을 모르는 한 번 사는 상품(`target IS NULL`)은 뺀다. 이미 확인됐으면(소비해야 하는 구글 상품은 소비까지) 기록만, 아니면 확인하고 기록한다
+2. 스토어 목록으로 빠진 알림·환불 메우기(애플 알림 이력, 구글 무효 구매 30일). 6시간마다, 실패하면 15분 뒤(선택)
+3. 밀린 알림 처리(9.1)
+4. 상한을 넘은 거래의 환불 재요청, 대상을 끝내 모르는 거래(2일 뒤, 3일 안)와 주인 없는 거래의 환불(구글만)
+5. 구독 다시 묻기: 유효한데 만료(유예 중이면 유예 끝)가 5분 안이고 마지막 갱신이 10분 전인 것, `inactive`인데 만료 60일 안이고 마지막 갱신이 24시간 전인 것, `paid` 또는 `revoked`인데 만료 전이고 마지막 갱신이 24시간 전인 것(놓친 환불·되돌림을 잡으려고)
+6. 연 구독 갱신 예정 고지(선택, 6시간마다)
+
+실패한 환불 재시도 간격은 8.8, 실패한 알림 재시도 간격은 9.1. 단계마다 마감 시각을 두는 것, 스토어 한도(429)로 쉬기, 경보, 알림 연결 시험은 운영 기능이라 규격의 필수가 아니다(Go판에만 있다).
+
+근거: `notify.go`, `store.go`(`iapPendingNotifications`, `iapUnconfirmedPurchases`, `iapDueSubscriptions`, `iapUngrantedToRefund`)
+
+## 10. 고지(알림함) 기록
+
+고지는 "상태가 바뀐 순간"에 한 번 쓴다. 고칠 줄의 이전 값을 먼저 읽고(`FOR UPDATE`) 새 값과 견준다. 상태를 바꾸는 같은 트랜잭션(또는 같은 SQL 문)에서 쓴다. 주인이 없으면(`user_id` 0) 쓰지 않는다.
+
+| `kind` | `template` | `dedupe_key` | 언제 |
+|---|---|---|---|
+| `purchase_done` | `T3` | `purchase_done:<route>:<거래 키>` | 새로 지급한 구독, 구독의 처음 보는 갱신 거래, 줬을 때의 한 번 사는 상품 |
+| `payment_failed` | `T7` | `payment_failed:<route>:<original_id>:<유예 끝 시각>` | 유예가 새로 시작됨(유예 끝 시각이 전과 다름) |
+| `expired` | `T8` | `expired:<route>:<original_id>:<만료 시각>` | `paid`였는데 `inactive`가 됨. 방금 환불을 알렸거나(하루 안), 같은 권한의 다른 유효한 구독이 있으면 쓰지 않는다 |
+| `cancel_scheduled` | `T10` | `cancel_scheduled:<route>:<original_id>:<만료 시각>` | 자동 갱신이 켜져 있다가 꺼졌고 이용 기간이 남음 |
+| `subscription_refunded` | `T9` | `subscription_refunded:<route>:<original_id>:<거래 번호 또는 만료 시각>` | 구독이 `revoked`가 됨. 거래마다 한 번 |
+| `product_refunded` | `T9` | `product_refunded:<route>:<거래 키>` | 한 번 사는 상품이 `revoked`가 됨. 상한을 넘게 산 거래는 쓰지 않는다(넘김 고지로 알렸다) |
+| `renewal_upcoming` | `T4` | `renewal_upcoming:<route>:<original_id>:<만료 시각>` | 연 구독, 이용 중, 자동 갱신 켜짐, 유예 아님, 만료가 앞으로 N일(기본 14, 2~60) 안. 월 구독과 주기를 모르는 요금제는 안 쓴다 |
+| `product_over_cap` | `T15` | `product_over_cap:<route>:<거래 키>` | 상한을 넘게 사서 주지 않고 환불. `params.autoRefund`는 처음 `false`, 서버가 환불을 요청하면 `true`로 고친다 |
+
+- 시각 표기는 UTC 초 단위 RFC 3339(`2026-12-10T01:02:03Z`). SQL 쪽 표기(`YYYY-MM-DD"T"HH24:MI:SS"Z"`)와 같아야 같은 일이 한 줄로 모인다
+- 환불은 `iapRevokePurchase`가 상태 변경과 같은 SQL 문에서 쓴다. 구독이 하루 안에 같은 구독의 환불을 이미 알렸으면 쓰지 않는다
+- `params`: 공통 `route`, `productId`, `kind`. 구독은 `expiresAt`, 한 번 사는 상품은 `units`와 `target`. 대상을 몰라 주지 않은 거래의 환불 고지에는 `opened: false`. 금액은 두지 않는다
+
+근거: `notices.go`, `store.go`(`iapRevokePurchase`)
+
+## 11. 구현 간 차이
+
+열린 PR #39(Java판: 가족 공유 구독 방어, 환불 주문 ID)가 1번과 5번을 다루는 것으로 제목에 나와 있다. 내용은 읽지 않았다.
+
+Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 아니다(Java 시험도 돌려 보지 않았다). 같은 것: 경로, 요청·응답 JSON, 상태 코드와 오류 코드, 잠금 순서와 키 문자열(A, B, `iapkit.sweep`, `iapkit.migrate`), 트랜잭션 제한 시간, `set_config`, 결제 의도·상한 넘김·탈퇴한 계정·다른 계정이 결제한 거래·대상 모름의 처리, 알림 응답 코드.
+
+| # | 차이 | Go | Java | 영향 |
+|---|---|---|---|---|
+| 1 | 애플 구독의 가족 공유 재확인 | `Subscription`에서 상태를 `paid`로 만든 뒤 소유 유형을 한 번 더 보고 `inactive`로 낮춘다(`iap/apple.go`) | `fromApple`에서만 소유 유형을 본다. `subscription()`이 `appleStatus`로 상태를 다시 정하면서 `Active`이면 `PAID`로 덮어쓴다. 소유 유형 재확인이 없다(`AppleIapStore.java`) | 읽어서 본 것: 가족 공유로 받은 구독이 상태 `Active`이면 Java판은 지급할 수 있다. 시험은 `fromApple`만 본다(`AppleOwnershipTest`). 실행해 확인하지 못했다 |
+| 2 | 구매 내역, 사업자 정보, 운영자 경로 | 있음(`GET /iap/purchases`, `seller`, `/admin/iap/*`) | 없음 | 앱이 구매 내역 화면을 쓰면 Java판으로는 못 쓴다. `GET /iap/me`에 `seller`가 없다 |
+| 3 | 새 알림이 오면 정기 처리를 깨움 | 깨운다 | 깨우지 않는다. 처리는 1분 주기(첫 실행은 켠 지 60초 뒤)를 기다린다 | 알림 처리가 최대 1분 늦다 |
+| 4 | 정기 대조의 범위 | 단계별 마감, 스토어 한도(429) 쉬기, 스토어 목록으로 빠진 알림·환불 메우기, 갱신 예정 고지, 보관 기간 지난 기록 삭제, 경보, 알림 연결 시험, 알림 침묵 감지 | 확인 못 한 거래, 밀린 알림, 환불 재요청, 구독 다시 묻기 4단계만. 나머지 없음 | 빠진 알림을 목록으로 못 메운다. 갱신 예정 고지(`renewal_upcoming`)를 쓰지 않는다. 보관 기간이 지난 기록을 지우지 않는다 |
+| 5 | 환불 재요청의 주문 ID | 대조 때 구매 토큰으로 스토어에 다시 물어 주문 ID를 받는다 | 원장의 `coalesce(order_id, transaction_id)`를 쓴다. `order_id`가 비어 있으면(주문 번호를 못 받은 줄, 005 이전 줄) 구매 토큰을 주문 ID로 쓴다 | 읽어서 본 것: 그런 줄의 환불 요청이 실패를 되풀이할 수 있다(20번에서 그만둠). 실행 안 해 봄 |
+| 6 | 스토어 호출 제한 시간 | 요청마다 15초, 확인·환불은 요청 취소와 떼어 따로 15초 | 요청 단위 제한이 없다(구글 어댑터 연결·읽기 10초, 애플은 라이브러리 기본) | 느린 스토어에서 요청이 오래 걸릴 수 있다 |
+| 7 | 길이 제한의 단위 | `proof` 16384, `target` 64를 바이트로 센다(Go `len`) | 문자 수로 센다(`String.length()`, UTF-16 단위) | 한글 등 여러 바이트 문자가 든 값이 경계에서 다르게 판정된다 |
+| 8 | 요청 JSON 해석 | `encoding/json`. 숫자 칸에 `1.0`은 거절 | Jackson. `1.0`을 받는다(Java README) | 형식이 느슨하다 |
+| 9 | 계정 연결 값의 UUID 판정 | 원장에 넣을 때는 정규식, 주인 찾기·거절 판정(`iapTokenOwner`, `iapSubmit`)은 `uuid.Parse`(중괄호, `urn:uuid:`, 대시 없는 32자리도 받음) | 모두 정규식(대시 있는 36자) | 다른 모양의 UUID를 주는 스토어 값에서 다르게 판정될 수 있다. 스토어가 그런 값을 주는지는 확인 못 함 |
+| 10 | 인증 실패 응답 | 앱의 인증 함수가 응답을 쓴다 | `IapUserResolver`가 비면 키트가 `401 unauthorized`를 쓴다 | 오류 본문 모양이 앱 코드에 달려 있다(Go) |
+| 11 | 경로가 없을 때 | 표준 라이브러리 라우터의 `404`(본문 문자열) | 스프링 `404`(빈 본문) 또는 알림 경로는 빈 `404` | 앱은 상태 코드만 본다 |
+| 12 | 운영 설정 | 환경 변수 `IAP_*` | 스프링 설정 `iapkit.*` | 이름이 다르다 |
+
+### Java판이 README에서 직접 밝힌 것(위 표와 겹치지 않는 것)
+
+- 사용자 줄이 없으면 `lockUser`가 예외를 던지고 `404`(Go는 줄 없음 오류 → `404`로 같은 결과)
+- 정기 대조는 단계별 마감 시각과 한도(429) 쉬기가 없는 순차 처리
+- 지급 이벤트(콜백)는 만들지 않았다(Go도 없다)
+
+## 12. 확인하지 못한 것
+
+- 이 문서의 모든 항목은 코드를 읽어 적었다. Go 시험(DB 필요)과 Java 시험은 이번에 돌리지 않았다
+- 애플·구글 실제 스토어의 응답 모양. 어댑터 규칙은 코드에 적힌 대로 옮겼다
+- 규격의 필수와 선택을 나눈 것(3장 표, 9.2의 2·6번, 운영 기능)은 문서를 쓰는 쪽의 판단이다. 이슈 #21에서 정해야 한다
+- A, B 두 구독 단위 잠금 키가 서로 다른 것이 의도인지: 코드의 주석은 둘의 역할을 각각 적고 있으나 둘이 다르다는 점을 따로 설명하지 않는다
+- Java판이 Go 프로세스와 섞여 같은 DB에서 도는 경우(Java README도 시험하지 않았다고 적었다)

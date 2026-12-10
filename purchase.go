@@ -83,11 +83,11 @@ type iapHit struct {
 }
 
 // iapAllow는 이 유저의 이번 제출을 받아도 되는지 알려 준다.
-func (s *Kit) iapAllow(user int64, now time.Time) bool {
+func (s *Kit) iapAllow(user userID, now time.Time) bool {
 	s.iapMu.Lock()
 	defer s.iapMu.Unlock()
 	if s.iapHits == nil {
-		s.iapHits = map[int64]iapHit{}
+		s.iapHits = map[userID]iapHit{}
 	}
 	// 맵이 커지면 1분이 지난 것만 지운다(전부 비우면 모든 유저의 횟수가 함께 풀린다)
 	if len(s.iapHits) > 10000 {
@@ -143,7 +143,7 @@ func (s *Kit) iapGrantedToOwner() apiError {
 	return apiError{409, "iap_other_account", s.IAPRules.message("iap_granted_owner")}
 }
 
-// 결제한 계정이 탈퇴한 거래(iapSubmit의 grantee == 0). 앱은 409라 거래를 끝낸다. 주지 않고 환불한다
+// 결제한 계정이 탈퇴한 거래(iapSubmit에서 grantee가 없음). 앱은 409라 거래를 끝낸다. 주지 않고 환불한다
 func (s *Kit) iapOwnerGone(how string) apiError {
 	return apiError{409, "iap_owner_gone", s.IAPRules.message("iap_owner_" + how)}
 }
@@ -170,7 +170,7 @@ func (s *Kit) iapMe(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	token, err := iapAccountToken(ctx, tx, user)
+	token, err := s.iapAccountToken(ctx, tx, user)
 	if err != nil {
 		return err
 	}
@@ -216,7 +216,7 @@ func (s *Kit) iapMe(w http.ResponseWriter, r *http.Request) error {
 //   - entitlements: 지금 유효한 구독이 주는 권한 이름 목록(책장 한켠: ["plus"] 또는 [])
 //   - unitsByTarget: 대상마다 산 수량(책장 한켠: {"2026": 2}). 산 것이 없는 대상은 없다. 수량은 capPerTarget을 넘지 않는다
 //   - capPerTarget: 대상 하나의 상한. 0이면 상한이 없다
-func (s *Kit) iapStatus(ctx context.Context, user int64) (map[string]any, error) {
+func (s *Kit) iapStatus(ctx context.Context, user userID) (map[string]any, error) {
 	entitlements, units, err := iapEntitlements(ctx, s.DB, user, s.IAPSandbox, s.IAPRules.Cap)
 	if err != nil {
 		return nil, err
@@ -275,7 +275,7 @@ func (s *Kit) iapIntent(w http.ResponseWriter, r *http.Request) error {
 	}
 	defer tx.Rollback(ctx)
 	// 유저 줄을 잠근다. 두 기기의 요청이 차례로 예약을 본다
-	if err = iapLockUser(ctx, tx, user); err != nil {
+	if err = s.iapLockUser(ctx, tx, user); err != nil {
 		return err
 	}
 	paid, err := iapTargetPaid(ctx, tx, user, target, s.IAPSandbox)
@@ -305,7 +305,7 @@ func (s *Kit) iapIntent(w http.ResponseWriter, r *http.Request) error {
 		}
 		out["reservation"], out["expiresAt"] = res.ID, res.ExpiresAt.UTC().Format(time.RFC3339)
 	}
-	if out["token"], err = iapAccountToken(ctx, tx, user); err != nil {
+	if out["token"], err = s.iapAccountToken(ctx, tx, user); err != nil {
 		return err
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -461,13 +461,13 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 		return iapRefunded
 	case errors.Is(verdict, iap.ErrUnknownProduct):
 		// 스토어에는 있는데 우리 상품 테이블에 없다. 우리 설정 문제라 앱은 거래를 끝내지 않고 다시 낸다(구글은 소비하지 않아 3일 뒤 환불)
-		log.Printf("iap unknown product: route=%s user=%d product=%s", route, user, checked.ProductID)
+		log.Printf("iap unknown product: route=%s user=%s product=%s", route, user, checked.ProductID)
 		return iapUnknownProduct
 	case errors.Is(verdict, iap.ErrNotPaid):
 		writeJSON(w, 202, map[string]any{"status": "pending"})
 		return nil
 	default: // 다른 앱, 모르는 상품
-		log.Printf("iap rejected: route=%s user=%d reason=%v", route, user, verdict)
+		log.Printf("iap rejected: route=%s user=%s reason=%v", route, user, verdict)
 		return iapRejected
 	}
 	// 스토어가 알려 준 상품이 물어본 상품과 종류가 다르면 받지 않는다.
@@ -501,7 +501,7 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	if err = iapLockUser(ctx, tx, user); err != nil {
+	if err = s.iapLockUser(ctx, tx, user); err != nil {
 		return err
 	}
 	status := "granted"
@@ -515,7 +515,7 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 			return e
 		}
 		mine := owner.found && owner.user == user
-		taken := owner.found && owner.user != 0 && owner.user != user
+		taken := owner.found && !owner.user.none() && owner.user != user
 		// 다른 계정의 구독은 "구매 복원"일 때만 이 계정으로 옮긴다. 한 번에 한 계정만 가진다(D8).
 		if !mine && (taken || wrongAccount) && !body.Restore {
 			return iapOtherAccount
@@ -524,7 +524,7 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 			status = "already"
 		}
 		if !mine && taken {
-			log.Printf("iap subscription moved: route=%s from=%d to=%d", route, owner.user, user)
+			log.Printf("iap subscription moved: route=%s from=%s to=%s", route, owner.user, user)
 		}
 		// 고치기 전의 값을 읽어 둔다. 고지는 상태가 바뀐 순간에만 쓴다
 		before, e := iapSubBeforeOf(ctx, tx, route, current.OriginalTransactionID)
@@ -577,7 +577,7 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 		mine := owner.found && owner.user == user
 		// 주인 없는 줄인데 대상도 없으면 한 번도 주지 않은 거래다(결제한 계정이 탈퇴). 다시 내도 같은 답과 환불이다.
 		// 대상이 있으면 받은 뒤 탈퇴한 것이라 아래처럼 거절한다
-		if owner.found && owner.user == 0 {
+		if owner.found && owner.user.none() {
 			var got *string
 			if e = tx.QueryRow(ctx, "SELECT target FROM iap_purchases WHERE route=$1 AND transaction_id=$2", string(route), key).Scan(&got); e != nil {
 				return e
@@ -594,7 +594,7 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 		// 그 뒤 같은 거래가 다시 오면 처음 보는 거래처럼 보인다. 계정 연결 값이 없는 거래는 여기서만 막힌다.
 		// 정상 구매는 결제 직후에 온다(구글은 3일 안에 확인하지 않으면 자동 환불된다)
 		if !owner.found && iapPastRetention(submitted.PurchasedAt, time.Now()) {
-			log.Printf("iap product older than retention refused: route=%s submitter=%d", route, user)
+			log.Printf("iap product older than retention refused: route=%s submitter=%s", route, user)
 			return iapProductTooOld
 		}
 		if !owner.found && wrongAccount {
@@ -603,17 +603,17 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 			if grantee, e = iapTokenOwner(ctx, tx, submitted.AccountToken); e != nil {
 				return e
 			}
-			if _, perr := uuid.Parse(submitted.AccountToken); grantee == 0 && perr != nil {
+			if _, perr := uuid.Parse(submitted.AccountToken); grantee.none() && perr != nil {
 				// UUID 모양이 아니면 우리가 발급한 값이 아니다. 탈퇴로 보지 않고 남의 값으로 거절한다(환불도 하지 않는다)
 				return iapProductNoRestore
 			}
-			if grantee == 0 {
+			if grantee.none() {
 				// 결제한 계정이 탈퇴해 계정 연결 값 줄이 함께 지워졌다. 낸 계정에 주지 않는다(D8: 한 번 사는 상품은 계정을 옮기지 않는다, 2026-11-26 결정).
 				// 주인 없이 원장에 남기고(거래 기록 보존) 커밋 뒤 환불한다. 기록 없이 거절하면 iOS는 거래를 끝내 돈만 나가고 남는 것이 없다.
 				// 소비(확인)는 하지 않는다. 구글 환불이 실패해도 정기 대조가 2일 뒤 다시 환불하고, 그것도 안 되면 3일 자동 환불이 받친다
 				return s.iapOwnerGoneReply(ctx, tx, store, asked.Kind, submitted, key, user, true)
 			}
-			log.Printf("iap product for other account: route=%s submitter=%d owner=%d", route, user, grantee)
+			log.Printf("iap product for other account: route=%s submitter=%s owner=%s", route, user, grantee)
 		}
 		inserted, e := iapRecordPurchase(ctx, tx, grantee, asked.Kind, submitted, targeted)
 		if e != nil {
@@ -658,11 +658,11 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 		}
 		if known {
 			// 예약을 지나쳐 상한을 넘었으면(예약이 끝난 뒤 결제가 끝남 등) 이 거래는 주지 않고 환불한다
-			if overCap, e = iapSettleCap(ctx, tx, grantee, route, key, s.IAPSandbox, s.IAPRules.Cap); e != nil {
+			if overCap, e = s.iapSettleCap(ctx, tx, grantee, route, key, s.IAPSandbox, s.IAPRules.Cap); e != nil {
 				return e
 			}
 			if overCap {
-				log.Printf("iap over cap: route=%s user=%d target=%s", route, user, target)
+				log.Printf("iap over cap: route=%s user=%s target=%s", route, user, target)
 			}
 			// 고지는 대상이 정해진 때 한 번 쓴다: 새로 넣으면서 대상을 안 때, 또는 대상을 몰랐던 거래에 이번에 대상을 채운 때.
 			// 줬으면 결제 완료(T3), 상한을 넘었으면 넘김 고지(주지 않고 환불)
@@ -716,7 +716,7 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 		return s.iapGrantedToOwner()
 	}
 	if targetMissing {
-		log.Printf("iap target missing (not consumed): route=%s user=%d product=%s", route, user, submitted.ProductID)
+		log.Printf("iap target missing (not consumed): route=%s user=%s product=%s", route, user, submitted.ProductID)
 		return s.iapTargetMissing()
 	}
 
@@ -812,16 +812,16 @@ func iapShortKey(key string) string {
 // iapOwnerGoneReply는 결제한 계정이 탈퇴해 주인이 없는 한 번 사는 상품 거래에 답한다. 주지 않는다(D8, 2026-11-26 결정).
 // record면 주인 없이 원장에 넣는다(거래 기록 보존). 기록 없이 거절하면 iOS는 거래를 끝내 돈만 나가고 남는 것이 없다.
 // 커밋한 뒤 환불한다. 소비(확인)는 하지 않는다: 구글 환불이 실패해도 정기 대조가 2일 뒤 다시 하고, 3일 자동 환불이 마지막으로 받친다
-func (s *Kit) iapOwnerGoneReply(ctx context.Context, tx pgx.Tx, store iap.Store, kind iap.Kind, p iap.Purchase, key string, submitter int64, record bool) error {
+func (s *Kit) iapOwnerGoneReply(ctx context.Context, tx pgx.Tx, store iap.Store, kind iap.Kind, p iap.Purchase, key string, submitter userID, record bool) error {
 	if record {
-		if _, err := iapRecordPurchase(ctx, tx, 0, kind, p, s.IAPRules.TargetRequired); err != nil {
+		if _, err := iapRecordPurchase(ctx, tx, userID{}, kind, p, s.IAPRules.TargetRequired); err != nil {
 			return err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	log.Printf("iap owner gone: route=%s submitter=%d", store.Route(), submitter)
+	log.Printf("iap owner gone: route=%s submitter=%s", store.Route(), submitter)
 	if _, ok := store.(iap.Refunder); !ok {
 		return s.iapOwnerGone("apple")
 	}

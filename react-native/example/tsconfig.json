@@ -1,0 +1,11 @@
+{
+  "extends": "@react-native/typescript-config",
+  "compilerOptions": {
+    "noEmit": true,
+    "types": ["react"],
+    // 패키지 원본(../src)이 가져오는 react도 앱의 것 하나만 쓰게 한다
+    "paths": { "react": ["./node_modules/@types/react"] }
+  },
+  "include": ["**/*.ts", "**/*.tsx"],
+  "exclude": ["**/node_modules", "**/Pods", "build", "android", "ios"]
+}

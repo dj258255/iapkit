@@ -4,7 +4,8 @@
 
 - 서버 API, 오류 코드, 테이블: [`docs/server.md`](../docs/server.md)
 - 법·고지 체크리스트: [`docs/LEGAL.md`](../docs/LEGAL.md)
-- 상태: 0.1.0, `private: true`. 핵심 로직은 시험으로 확인했고, 스토어 어댑터는 실기기에서 돌려 본 적이 없다(아래 "확인된 것과 확인 안 된 것")
+- 상태: 0.1.0, `private: true`. 핵심 로직은 시험으로, 어댑터의 타입은 실제 `react-native-iap` 17.6.2로 확인했고, 예제 앱이 Metro 번들과 Android 에뮬레이터 기동까지 간다. 스토어와 실제로 주고받는 동작은 실기기에서 돌려 본 적이 없다(아래 "확인된 것과 확인 안 된 것")
+- 예제 앱: [`example/`](example/README.md)
 
 ## 구성
 
@@ -27,10 +28,12 @@
 ## 설치
 
 - 아직 npm에 올리지 않았다. 저장소에서 폴더째 가져다 쓴다(예: 앱의 `packages/iapkit-react-native`로 복사하거나 `file:` 의존성)
-- 소스가 TypeScript라 Metro 같은 번들러가 `.ts`를 읽어야 한다(`main`은 `src/index.ts`)
+- 소스가 TypeScript라 Metro 같은 번들러가 `.ts`를 읽어야 한다(`main`은 `src/index.ts`). 실제 Metro(RN 0.89)로 android·ios 번들이 만들어지는 것을 `example/`에서 확인했다. 그래서 빌드 산출물(`dist/`)은 두지 않았다
+- `file:` 의존성처럼 앱 폴더 밖에 있는 패키지를 쓰려면 앱의 `metro.config.js`에서 `watchFolders`에 패키지 폴더를 넣어야 한다(안 넣으면 모듈을 못 찾는다). 폴더째 앱 안으로 복사하면 필요 없다. 예: `example/metro.config.js`
 - 필요한 것
   - `react` 18 이상(peer)
-  - `react-native-iap` 14.7 이상(peer, 선택): 기본 어댑터를 쓸 때만
+  - `react-native-iap` 17.6.2 이상(peer, 선택): 기본 어댑터를 쓸 때만. 이 판의 타입으로 맞췄다. 14.x는 필드 이름이 달라(`subscriptionOfferDetailsAndroid`, `subscriptionInfoIOS`) 지원하지 않는다
+  - `react-native-iap` 17.x는 `react-native-nitro-modules`도 필요하다(앱에 설치)
 - 개발
   ```sh
   cd react-native
@@ -156,8 +159,9 @@ Flutter판과 같은 모양이다.
   - `expo-iap`는 같은 개발자가 같은 OpenIAP 기반으로 만든, Expo 중심 라이브러리다. 문서가 Expo 설정 플러그인 중심이고 맨 React Native 지원 여부가 문서에서 확인되지 않아 기본으로 고르지 않았다. 호출 이름이 비슷해(`apple`/`google` 요청 구조, `finishTransaction`) 같은 어댑터에서 모듈만 바꿔 넣을 수 있을 가능성이 있으나 시험하지 않았다
 - 어댑터는 라이브러리를 import하지 않고 모듈을 인자로 받는다(`createReactNativeIapAdapter(RNIap, { platform })`)
   - 타입 검사와 시험이 라이브러리 없이 돈다
-  - `RnIapModule` 타입은 문서를 읽고 적은 것이라 실제 라이브러리 타입과 어긋날 수 있다. 앱에서 타입 오류가 나면 이 인터페이스를 고친다
-- 옵션 `androidAccountField`: 안드로이드 계정 연결 값을 싣는 이름. 문서가 버전마다 다르게 나와 기본값 `both`(두 이름 모두 실음)
+  - `RnIapModule` 타입은 17.6.2의 실제 타입 정의를 보고 적었고, `example/`이 실제 모듈을 넘겨 `tsc`로 대조한다(CI). 다른 판에서 타입 오류가 나면 이 인터페이스를 고친다
+- 옵션 `androidPackageName`: 구독 관리 열기(`deepLinkToSubscriptions`)에 넘길 패키지 이름. 타입 주석이 안드로이드에서 필수라 한다
+- 옵션 `androidAccountField`는 없앴다. 타입으로 `google.obfuscatedAccountId`가 확정돼 그것만 싣는다
 
 ## Flutter판과 다른 점
 
@@ -176,7 +180,7 @@ Flutter판과 같은 모양이다.
 - 취소·오류 이벤트에서 애플 거래를 끝내다 실패해도 뒤 처리를 이어 간다(Flutter판은 오류가 위로 올라가 뒤 처리가 빠진다)
 - 날짜는 `YYYY-MM-DD`로 시작하는 문자열만 읽는다(JavaScript가 `"1"` 같은 것도 날짜로 읽기 때문)
 - `iap_cap_full`/`iap_target_busy` 외의 의도 오류를 다시 던지는 Flutter판의 코드(`rethrow`)는 실제로 닿지 않는 길이라 같은 결과(시작 실패)로만 옮겼다
-- 복원 중 `purchased`로 오는 구매도 복원으로 낸다. Flutter판은 `restored` 이벤트나 복원 중 표시로 가렸고, react-native-iap은 복원을 `purchased`로 주기 때문(문서 v14.7)
+- 복원 중 `purchased`로 오는 구매도 복원으로 낸다. Flutter판은 `restored` 이벤트나 복원 중 표시로 가렸고, react-native-iap은 복원을 `purchased`로 주기 때문(문서 기준. 실기기 확인 전)
 - 구글 `restore`는 라이브러리가 이벤트를 만들지 않아 어댑터가 `getAvailablePurchases` 결과를 `restored` 이벤트로 낸다
 
 ## 시험
@@ -193,7 +197,7 @@ cd react-native && npm test && npx tsc --noEmit
   - 결제 의도(대상·수량, 기본 대상, 상한 도달, 다른 기기 결제 중, 의도 실패, 취소·실패 때 지우기, 결제 대기는 지우지 않기, 기기에 남긴 결제를 앱을 다시 켠 뒤 옛 거래에 붙이기)
   - 로그아웃·계정 전환 중 응답 버리기, 복원(대기, 서버에 내는 중 기다리기, 오류), 버튼 잠금 풀기 타이머(구글 30초, 애플 120초)
   - 요금제 가려내기, 오프라인 만료, 기기 사본, 어댑터의 호출 모양, 훅
-- 어댑터 시험은 가짜 모듈 기준이라 "문서에서 읽은 대로 호출했다"까지만 보인다
+- 어댑터 시험(vitest)은 가짜 모듈 기준이라 "정한 모양으로 호출했다"까지만 보인다. 실제 타입과의 대조는 `example/`의 `tsc`가 한다
 
 ## 확인된 것과 확인 안 된 것
 
@@ -201,21 +205,32 @@ cd react-native && npm test && npx tsc --noEmit
 - 핵심 로직의 규칙: 거래 끝내기 규칙, 다시 내기, 결제 의도, 복원, 잠금 풀기, 권한 사본, 고지, 요금제
 - 서버 API 모양은 `docs/server.md`와 Flutter판 코드를 보고 맞췄다. 실제 서버와 붙여 보지 않았다
 
-확인된 것(문서로)
-- `purchaseToken`: iOS는 JWS, 안드로이드는 구매 토큰(OpenIAP Purchase 타입 문서)
-- 구매 요청의 iOS `appAccountToken`(UUID), 요청 쪽 `andDangerouslyFinishTransactionAutomatically`
-- `finishTransaction({ purchase, isConsumable })`, `getAvailablePurchases(options)`, `getPendingTransactionsIOS()`, `showManageSubscriptionsIOS()`, `deepLinkToSubscriptions({ skuAndroid })`, `purchaseUpdatedListener`/`purchaseErrorListener`(해제는 `remove()`)
-- 구글 구독 요금제 ID와 제안 토큰: `subscriptionOfferDetailsAndroid`(deprecated)의 `basePlanId`, `SubscriptionOffer`의 `basePlanIdAndroid`/`offerTokenAndroid`, 요금 단계 `billingPeriod`(ISO 8601)
+확인된 것(실제 `react-native-iap` 17.6.2 타입으로, `example/`의 `tsc`가 실제 모듈을 어댑터에 넘겨 통과)
+- 구글 구매 요청의 계정 연결 값은 `request.google.obfuscatedAccountId`다. 안드로이드 접미사가 붙은 `obfuscatedAccountIdAndroid`는 구매 결과(`PurchaseAndroid`) 쪽 칸이다. 예전 어댑터는 두 이름을 모두 실었는데, 요청에 없는 이름이라 고쳤다
+- 구독 `offerToken`의 위치: `request.google.subscriptionOffers: [{ sku, offerToken }]`. 맞다
+- 상품 칸: `id`, `displayPrice`, `subscriptionOffers`(제안마다 `basePlanIdAndroid`, `offerTokenAndroid`, `pricingPhasesAndroid.pricingPhaseList[].billingPeriod/formattedPrice`). 예전 필드 `subscriptionOfferDetailsAndroid`는 17.x 타입에 없어 걷어 냈다
+- 애플 구독 주기는 `subscriptionInfoIOS.subscriptionPeriod`가 아니라 `subscriptionPeriodUnitIOS`(`'day'|'week'|'month'|'year'|'empty'`, 소문자)와 `subscriptionPeriodNumberIOS`(문자열)다. 예전 어댑터는 이 값을 못 읽어 애플 구독 주기가 항상 비었다. 고쳤다
+- 끝나지 않은 거래 목록: `getPendingTransactionsIOS(): Promise<PurchaseIOS[]>`(인자 없음). 안드로이드는 `getAvailablePurchases(options)`와 `PurchaseAndroid.isAcknowledgedAndroid`가 타입에 있다
+- 결제창을 닫은 오류 코드: `ErrorCode.UserCancelled = 'user-cancelled'`(문자열 열거형)
+- `purchaseToken`의 뜻: 타입 주석에 "iOS JWS, Android purchaseToken"
+- `finishTransaction({ purchase, isConsumable })`(`isConsumable`은 null도 받음), `purchaseUpdatedListener`/`purchaseErrorListener`는 `remove()`를 가진 구독을 돌려준다, `showManageSubscriptionsIOS()`
+- `deepLinkToSubscriptions({ skuAndroid, packageNameAndroid })`: 두 칸 모두 타입 주석이 "required on Android"라 한다. 예전 어댑터는 `skuAndroid`만 넘겼다. `androidPackageName` 옵션으로 `packageNameAndroid`를 넘길 수 있게 했다
+- 17.x는 `restorePurchases()`(인자 없음)도 있다. 어댑터는 쓰지 않고 `getAvailablePurchases`로 복원한다(둘의 차이는 실기기 확인 필요)
+- 안드로이드는 `finishTransaction`을 부르지 않고 서버가 확인(acknowledge)한다. 17.x 주석은 "Android purchases must be finalized within 3 days or Google auto-refunds"라고 한다. 서버가 확인하는 한 같은 효과지만, 서버가 느리거나 실패하면 이 기한 안에 다시 내야 한다(키트가 다시 낸다)
 
-확인 안 된 것: **어댑터 전체를 실기기에서 돌려 본 적이 없다.** 아래는 문서에서 확정하지 못해 어댑터 주석에 "실기기에서 확인 필요"로 표시한 것
-- 구글 구매 요청에서 계정 연결 값의 이름과 위치(`google.obfuscatedAccountId` 또는 `obfuscatedAccountIdAndroid`). 문서 쪽 설명이 버전마다 다르다
-- 구글 구독의 `subscriptionOffers`(offerToken)를 `google` 안에 두는 위치
-- 구글 제안에서 할인·체험 제안을 가리는 `offerId`: 새 필드(`subscriptionOffers`)에는 칸이 없어 `id`가 요금제 ID와 다르면 제안으로 보는 추정을 썼다
-- 애플 구독 주기를 담는 칸(`subscriptionInfoIOS.subscriptionPeriod`)과 단위 표기
-- `getPendingTransactionsIOS`가 StoreKit 2의 끝나지 않은 거래와 같은 목록인지, 그 거래의 `purchaseToken`이 JWS인지
-- 안드로이드 "확인되지 않은 구매"를 `isAcknowledgedAndroid`로 가리는 것
-- 결제창을 닫은 오류 코드의 값(문서에 `ErrorCode.UserCancelled` 이름만 있다)
-- `alsoPublishToEventListenerIOS`로 복원이 구매 이벤트로 오는지
-- 안드로이드 구독 관리 열기에 상품 ID가 꼭 필요한지
+실제 번들러·기기로 확인된 것(`example/`)
+- Metro(RN 0.89.0)가 `main`이 `.ts`인 패키지를 읽는다. android·ios 번들 모두 만들어진다(단, 앱 밖 폴더 링크는 `watchFolders` 필요)
+- Android 디버그 빌드(`./gradlew assembleDebug`) 성공. 에뮬레이터(Google Play 이미지)에 설치하면 앱이 뜨고 logcat에 크래시가 없다
+- 어댑터의 `isAvailable()`이 에뮬레이터에서 true를 돌려주고, 서버가 없을 때 통신 실패는 오류 처리로 떨어진다
+- 구매 복원 버튼이 실제 `getAvailablePurchases`를 불러 빈 목록을 받는다(상품 조회·결제는 Play 등록이 없어 해 보지 않았다). 자세한 것은 `example/README.md`
+
+확인 안 된 것: **스토어와 실제로 주고받는 동작을 실기기에서 돌려 본 적이 없다.** 타입으로는 모양까지만 확정되고, 아래는 값이 실제로 그렇게 오는지 실기기·실제 스토어가 있어야 안다
+- 구글 기본 요금제(제안 없음)의 `SubscriptionOffer.id` 값. 타입에는 offerId 칸이 없고 `id`만 있다(주석: 안드로이드는 Play 제안의 offerId). 어댑터는 `id`가 비거나 요금제 ID와 같으면 기본 요금제, 아니면 제안으로 보는 추정을 쓴다. 틀리면 할인·체험 제안이 요금제로 잘못 보이거나 그 반대가 된다
+- `getPendingTransactionsIOS`가 StoreKit 2의 끝나지 않은 거래와 같은 목록인지, 그 거래의 `purchaseToken`이 실제로 JWS인지
+- 안드로이드 "확인되지 않은 구매"를 `isAcknowledgedAndroid`로 가리는 것이 맞는지, `getAvailablePurchases`가 확인 안 된 구매를 주는지
+- 결제창을 닫을 때 `purchaseErrorListener`로 실제로 `user-cancelled`가 오는지(iOS, Android 각각)
+- `alsoPublishToEventListenerIOS`로 복원이 구매 이벤트로 오는지, `restorePurchases()`와 어떻게 다른지
+- 안드로이드 구독 관리 열기가 `skuAndroid`와 `packageNameAndroid`로 실제로 열리는지
 - 같은 상품에 끝내지 않은 거래가 있을 때 새 결제가 막히는지, 막힌다면 어떤 오류인지(어댑터는 미리 목록을 보고 `StoreUnfinishedExistsError`를 던진다)
-- 결제 화면, 스토어 샌드박스 결제, 서버와의 통합
+- 앱 시작 때 iOS 끝나지 않은 거래를 라이브러리가 이벤트로도 다시 주는지(겹치면 키트가 한 번만 낸다)
+- 상품 조회 성공 경로(Play에 등록된 앱이 필요), 결제 화면, 스토어 샌드박스 결제, 서버와의 통합, iOS 시뮬레이터·기기 빌드
