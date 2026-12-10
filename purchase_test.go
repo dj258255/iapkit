@@ -33,8 +33,8 @@ type iapEnv struct {
 func newIAPEnv(t *testing.T) *iapEnv {
 	ctx, db := iapTestDB(t)
 	e := &iapEnv{t: t, ctx: ctx, db: db, shelf: iapTestID(t, "shelf"), plus: iapTestID(t, "plus"),
-		apple:  &iap.Fake{R: iap.RouteApple, App: "app.covebook", Purchases: map[string]iap.Purchase{}},
-		google: &iap.FakeRefunder{Fake: &iap.Fake{R: iap.RouteGoogle, App: "app.covebook", Purchases: map[string]iap.Purchase{}}}}
+		apple:  &iap.Fake{R: iap.RouteApple, App: "com.example.app", Purchases: map[string]iap.Purchase{}},
+		google: &iap.FakeRefunder{Fake: &iap.Fake{R: iap.RouteGoogle, App: "com.example.app", Purchases: map[string]iap.Purchase{}}}}
 	for _, route := range []string{"apple", "google"} {
 		if _, err := db.Exec(ctx, `INSERT INTO iap_products(route,product_id,kind,entitlement,units) VALUES
 			($1,$2,'product',NULL,2), ($1,$3,'subscription','plus',NULL)`, route, e.shelf, e.plus); err != nil {
@@ -153,12 +153,12 @@ func errCode(body map[string]any) string {
 }
 
 func (e *iapEnv) shelfPurchase(id, accountToken string) iap.Purchase {
-	return iap.Purchase{Route: iap.RouteGoogle, TransactionID: "GPA." + id, OriginalTransactionID: id, BundleID: "app.covebook", ProductID: e.shelf,
+	return iap.Purchase{Route: iap.RouteGoogle, TransactionID: "GPA." + id, OriginalTransactionID: id, BundleID: "com.example.app", ProductID: e.shelf,
 		AccountToken: accountToken, State: iap.StatePaid, Env: iap.EnvProduction, PurchasedAt: time.Now().UTC()}
 }
 
 func (e *iapEnv) subscription(original, txn, accountToken string, expires time.Time) iap.Purchase {
-	return iap.Purchase{Route: iap.RouteApple, TransactionID: txn, OriginalTransactionID: original, BundleID: "app.covebook", ProductID: e.plus,
+	return iap.Purchase{Route: iap.RouteApple, TransactionID: txn, OriginalTransactionID: original, BundleID: "com.example.app", ProductID: e.plus,
 		AccountToken: accountToken, State: iap.StatePaid, Env: iap.EnvProduction, PurchasedAt: time.Now().UTC(), ExpiresAt: expires, AutoRenew: true, Acknowledged: true}
 }
 

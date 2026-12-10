@@ -52,7 +52,7 @@ func appleWith(f fakeAppleAPI) *Apple { return &Apple{api: f, parseRenewal: f.re
 
 func TestAppleLookup(t *testing.T) {
 	a := &Apple{api: fakeAppleAPI{tx: &api.JWSTransaction{
-		TransactionID: "200", OriginalTransactionId: "100", BundleID: "app.covebook", ProductID: "plus.monthly",
+		TransactionID: "200", OriginalTransactionId: "100", BundleID: "com.example.app", ProductID: "plus.monthly",
 		AppAccountToken: "u-1", Environment: api.Sandbox, PurchaseDate: 1_800_000_000_000, Price: 12990, Currency: "USD", Storefront: "USA",
 	}}}
 	p, err := a.Lookup(context.Background(), Ref{Kind: KindSubscription, ID: "200"})
@@ -204,14 +204,14 @@ func TestAppleSubscription(t *testing.T) {
 func TestAppleParseNotice(t *testing.T) {
 	// 서명 확인을 가짜로 바꿔 알림 내용을 직접 넣는다. 실제 서명 확인은 라이브러리가 한다
 	notice := func(p appstore.SubscriptionNotificationV2DecodedPayload, tx *api.JWSTransaction, verifyErr error) (Notice, error) {
-		a := &Apple{bundleID: "app.covebook", api: fakeAppleAPI{tx: tx},
+		a := &Apple{bundleID: "com.example.app", api: fakeAppleAPI{tx: tx},
 			verifyNotice: func(_ string, into *appstore.SubscriptionNotificationV2DecodedPayload) error {
 				*into = p
 				return verifyErr
 			}}
 		return a.ParseNotice([]byte(`{"signedPayload":"aaa.bbb.ccc"}`))
 	}
-	data := appstore.SubscriptionNotificationV2Data{BundleID: "app.covebook", Environment: "Production", SignedTransactionInfo: "signed"}
+	data := appstore.SubscriptionNotificationV2Data{BundleID: "com.example.app", Environment: "Production", SignedTransactionInfo: "signed"}
 	sub := &api.JWSTransaction{TransactionID: "300", OriginalTransactionId: "100", Type: api.AutoRenewable}
 
 	n, err := notice(appstore.SubscriptionNotificationV2DecodedPayload{NotificationType: "DID_RENEW", Subtype: "BILLING_RECOVERY", NotificationUUID: "u-1", SignedDate: 1_800_000_000_000, Data: data}, sub, nil)
@@ -243,7 +243,7 @@ func TestAppleParseNotice(t *testing.T) {
 	}
 	// 묶음 알림은 summary에 번들 ID가 있다
 	n, err = notice(appstore.SubscriptionNotificationV2DecodedPayload{NotificationType: "RENEWAL_EXTENSION", Subtype: "SUMMARY", NotificationUUID: "u-4",
-		Summary: appstore.SubscriptionNotificationV2Summary{BundleID: "app.covebook", Environment: "Production"}}, nil, nil)
+		Summary: appstore.SubscriptionNotificationV2Summary{BundleID: "com.example.app", Environment: "Production"}}, nil, nil)
 	if err != nil || n.Target != nil || n.Env != EnvProduction {
 		t.Fatalf("묶음 알림: %+v %v", n, err)
 	}
@@ -260,7 +260,7 @@ func TestAppleParseNotice(t *testing.T) {
 		t.Fatal("알림 ID 없이 통과")
 	}
 	// 본문이 틀리면 서명 확인까지 가지 않는다
-	a := &Apple{bundleID: "app.covebook", verifyNotice: func(string, *appstore.SubscriptionNotificationV2DecodedPayload) error {
+	a := &Apple{bundleID: "com.example.app", verifyNotice: func(string, *appstore.SubscriptionNotificationV2DecodedPayload) error {
 		t.Fatal("틀린 본문인데 서명 확인을 부름")
 		return nil
 	}}
@@ -276,23 +276,23 @@ func TestAppleParseNotice(t *testing.T) {
 }
 
 func TestAppleVerify(t *testing.T) {
-	a := &Apple{bundleID: "app.covebook", api: fakeAppleAPI{tx: &api.JWSTransaction{TransactionID: "200", BundleID: "app.covebook"}}}
+	a := &Apple{bundleID: "com.example.app", api: fakeAppleAPI{tx: &api.JWSTransaction{TransactionID: "200", BundleID: "com.example.app"}}}
 	ref, err := a.Verify(KindSubscription, "서명된 거래")
 	if err != nil || ref != (Ref{Kind: KindSubscription, ID: "200"}) {
 		t.Fatalf("정상: %+v %v", ref, err)
 	}
 	// 서명이 틀리면 거래 ID를 돌려주지 않는다
-	a = &Apple{bundleID: "app.covebook", api: fakeAppleAPI{tx: &api.JWSTransaction{TransactionID: "200", BundleID: "app.covebook"}, parseErr: errors.New("bad signature")}}
+	a = &Apple{bundleID: "com.example.app", api: fakeAppleAPI{tx: &api.JWSTransaction{TransactionID: "200", BundleID: "com.example.app"}, parseErr: errors.New("bad signature")}}
 	if ref, err = a.Verify(KindProduct, "위조"); !errors.Is(err, ErrBadProof) || ref.ID != "" {
 		t.Fatalf("서명 실패: %+v %v", ref, err)
 	}
 	// 서명은 맞지만 다른 앱의 거래
-	a = &Apple{bundleID: "app.covebook", api: fakeAppleAPI{tx: &api.JWSTransaction{TransactionID: "200", BundleID: "com.other"}}}
+	a = &Apple{bundleID: "com.example.app", api: fakeAppleAPI{tx: &api.JWSTransaction{TransactionID: "200", BundleID: "com.other"}}}
 	if _, err = a.Verify(KindProduct, "남의 앱"); !errors.Is(err, ErrWrongApp) {
 		t.Fatalf("다른 앱: %v", err)
 	}
 	// 거래 ID가 없는 내용
-	a = &Apple{bundleID: "app.covebook", api: fakeAppleAPI{tx: &api.JWSTransaction{BundleID: "app.covebook"}}}
+	a = &Apple{bundleID: "com.example.app", api: fakeAppleAPI{tx: &api.JWSTransaction{BundleID: "com.example.app"}}}
 	if _, err = a.Verify(KindProduct, "빈 거래"); !errors.Is(err, ErrBadProof) {
 		t.Fatalf("거래 ID 없음: %v", err)
 	}
