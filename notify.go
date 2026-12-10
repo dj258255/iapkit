@@ -700,14 +700,14 @@ func (s *Kit) iapSyncSubscription(ctx context.Context, store iap.Store, original
 		if user, err = iapUserByToken(ctx, tx, cur.AccountToken); err != nil {
 			return "", err
 		}
-		if user == 0 && cur.LinkedID != "" {
+		if user.none() && cur.LinkedID != "" {
 			linked, e := iapSubscriptionOwner(ctx, tx, route, cur.LinkedID)
 			if e != nil {
 				return "", e
 			}
 			user = linked.user
 		}
-		if user == 0 {
+		if user.none() {
 			return "주인을 모르는 구독. 앱이 제출하면 연결됨", tx.Commit(ctx)
 		}
 		if _, err = iapUpsertSubscription(ctx, tx, user, sub); err != nil {
@@ -726,7 +726,7 @@ func (s *Kit) iapSyncSubscription(ctx context.Context, store iap.Store, original
 	}
 	// 가장 최근 거래를 원장에 남긴다(갱신 거래). 주인을 아는 경우에만.
 	key := iapTransactionKey(iap.KindSubscription, cur)
-	if user != 0 && cur.State == iap.StatePaid {
+	if !user.none() && cur.State == iap.StatePaid {
 		inserted, e := iapRecordPurchase(ctx, tx, user, iap.KindSubscription, cur, s.IAPRules.TargetRequired)
 		if e != nil {
 			return "", e
@@ -765,7 +765,7 @@ func (s *Kit) iapApplyPurchaseState(ctx context.Context, route iap.Route, key st
 	}
 	defer tx.Rollback(ctx)
 	// 잠글 유저를 먼저 읽는다. 한 번 사는 상품은 주인이 바뀌지 않는다(D8). 주인이 없는 줄(탈퇴)은 셀 상한이 없어 잠그지 않는다
-	var user *int64
+	var user userID
 	var kind string
 	err = tx.QueryRow(ctx, "SELECT user_id, kind FROM iap_purchases WHERE route=$1 AND transaction_id=$2", string(route), key).Scan(&user, &kind)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -774,20 +774,20 @@ func (s *Kit) iapApplyPurchaseState(ctx context.Context, route iap.Route, key st
 	if err != nil {
 		return false, false, err
 	}
-	if user != nil {
-		if err = s.iapLockUser(ctx, tx, *user); err != nil {
+	if !user.none() {
+		if err = s.iapLockUser(ctx, tx, user); err != nil {
 			return false, false, err
 		}
 	}
 	if changed, err = iapSyncPurchaseState(ctx, tx, route, key, state, revokedAt); err != nil {
 		return false, false, err
 	}
-	if changed && state == iap.StatePaid && kind == string(iap.KindProduct) && user != nil {
-		if overCap, err = s.iapSettleCap(ctx, tx, *user, route, key, s.IAPSandbox, s.IAPRules.Cap); err != nil {
+	if changed && state == iap.StatePaid && kind == string(iap.KindProduct) && !user.none() {
+		if overCap, err = s.iapSettleCap(ctx, tx, user, route, key, s.IAPSandbox, s.IAPRules.Cap); err != nil {
 			return false, false, err
 		}
 		if overCap {
-			if err = iapNoteOverCapRow(ctx, tx, *user, route, key); err != nil {
+			if err = iapNoteOverCapRow(ctx, tx, user, route, key); err != nil {
 				return false, false, err
 			}
 		}
@@ -796,7 +796,7 @@ func (s *Kit) iapApplyPurchaseState(ctx context.Context, route iap.Route, key st
 		return false, false, err
 	}
 	if overCap {
-		log.Printf("iap over cap after refund reversal: route=%s user=%d", route, *user)
+		log.Printf("iap over cap after refund reversal: route=%s user=%s", route, user)
 	}
 	return changed, overCap, nil
 }
@@ -853,7 +853,7 @@ func (s *Kit) iapSyncPurchase(ctx context.Context, store iap.Store, ref iap.Ref)
 	if err != nil {
 		return "", err
 	}
-	if user == 0 {
+	if user.none() {
 		return "주인을 모르는 구매. 앱이 제출하면 연결됨", nil
 	}
 	product, err := iapFindProduct(ctx, s.DB, route, p.ProductID)
@@ -913,7 +913,7 @@ func (s *Kit) iapSyncPurchase(ctx context.Context, store iap.Store, ref iap.Ref)
 		return "대상을 모르는 구매 기록. 앱이 대상과 함께 제출하면 그 대상에 줌", nil
 	}
 	if overCap {
-		log.Printf("iap over cap: route=%s user=%d target=%s", route, user, target)
+		log.Printf("iap over cap: route=%s user=%s target=%s", route, user, target)
 		if s.iapRefundOverCap(ctx, store, key, p.TransactionID) {
 			return fmt.Sprintf("알림으로 새 구매 기록(대상 %q, 상한 넘음: 주지 않고 환불 요청)", target), nil
 		}

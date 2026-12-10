@@ -50,7 +50,7 @@ func TestUsersRejectsBadNames(t *testing.T) {
 		if _, err := k.usersConfig(); err == nil {
 			t.Errorf("%+v: Kit이 틀린 이름을 기본값으로 덮으면 안 된다", u)
 		}
-		if err := k.iapLockUser(context.Background(), nil, 1); err == nil {
+		if err := k.iapLockUser(context.Background(), nil, intUser(1)); err == nil {
 			t.Errorf("%+v: 잠금이 실패해야 한다", u)
 		}
 	}
@@ -92,6 +92,9 @@ func TestMigrationsUsePlaceholder(t *testing.T) {
 			code, _, _ := strings.Cut(line, "--")
 			if strings.Contains(code, "REFERENCES users") || strings.Contains(code, " users(") {
 				t.Errorf("%s: users를 직접 가리킨다: %s", name, strings.TrimSpace(line))
+			}
+			if strings.Contains(code, "user_id") && strings.Contains(strings.ToUpper(code), "BIGINT") {
+				t.Errorf("%s: user_id 칸의 타입을 직접 적었다({{user_id_type}}을 쓴다): %s", name, strings.TrimSpace(line))
 			}
 			seen += strings.Count(code, "{{users}}")
 		}
@@ -199,11 +202,11 @@ func TestMigrateWithOtherUsersTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err = k.iapLockUser(ctx, tx, member); err != nil {
+	if err = k.iapLockUser(ctx, tx, intUser(member)); err != nil {
 		t.Fatalf("유저 줄 잠금: %v", err)
 	}
 	// 계정 연결 값도 그 유저에게 만들어진다(FK가 members로 가므로 없는 유저면 여기서 실패한다)
-	if _, err = k.iapAccountToken(ctx, tx, member); err != nil {
+	if _, err = k.iapAccountToken(ctx, tx, intUser(member)); err != nil {
 		t.Fatalf("계정 연결 값: %v", err)
 	}
 }

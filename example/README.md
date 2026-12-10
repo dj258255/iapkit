@@ -64,5 +64,5 @@ curl -s localhost:8080/spend -H 'X-User: 7' -d '{"amount":60}'
 
 ## 제한
 
-- 사용자 번호는 `BIGINT`만 된다(UUID는 이슈 #6)
+- 예제는 `BIGINT`다. UUID 사용자 테이블은 [`docs/server.md`](../docs/server.md)의 `Users{IDType: "UUID"}`와 `AuthID`
 - 시험은 `app_test.go`. `TEST_DATABASE_URL`이 있어야 돈다

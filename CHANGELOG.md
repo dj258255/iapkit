@@ -14,11 +14,13 @@
 - 서버(Go): 앱의 트랜잭션에서 원장을 읽는 함수 `Kit.LockUser`, `Kit.Units`, `Kit.Entitlements`
 - 서버(Go): 사용자 테이블 설정을 Kit과 `Migrate`가 각자 받는다(`WithUsers`, `Users.Validate`). 한 프로세스에 사용자 테이블이 다른 Kit을 여러 개 만들 수 있다(이슈 #7)
 - **깨지는 변경**: 프로세스 전체 설정 `SetUsers`를 없앴다. 쓰던 앱은 `Migrate(ctx, db, iapkit.WithUsers(u))`, `New(db, stores, rules, sandbox, iapkit.WithUsers(u))`로 바꾼다. `SetUsers`를 안 쓰던 앱은 코드를 바꾸지 않아도 된다(`Migrate`와 `New`에 옵션이 뒤에 붙었을 뿐, 기본값 `users(id)`와 동작은 그대로)
+- 서버(Go): 사용자 번호가 UUID인 앱을 붙일 수 있다(이슈 #6). `Users.IDType: "UUID"`, `Kit.AuthID`. 기본(BIGINT)은 그대로다
+- **깨지는 변경(사용자 번호)**: `Kit.LockUser`, `Kit.Units`, `Kit.Entitlements`의 사용자 번호 인자가 `int64`에서 `any`로 바뀌었다. `int64`를 넘기는 앱은 고칠 것이 없다(그대로 컴파일되고 같은 동작). 함수 값을 `func(…, int64)` 타입 변수에 담는 코드만 영향을 받는다. `Kit.Auth`는 그대로(`int64`)이고 UUID용으로 `Kit.AuthID`가 따로 생겼다
+- DB: 마이그레이션 파일 001, 002의 `user_id BIGINT`를 자리 표시 `{{user_id_type}}`으로 바꿨다. 기본 설정에서 만들어지는 SQL은 글자 단위로 같고(시험이 SHA-256으로 지킨다), 이미 적용된 DB는 바뀌지 않는다. 새 마이그레이션 번호는 없다
 - 문서: "앱의 트랜잭션과 함께 쓰기"(사본을 두지 않기, 잔액 만들기, 잠금 순서)
 - 예제: 코인 쓰기(`POST /spend`)와 동시 요청 시험
 - CI: 네트워크 장애 시험(Toxiproxy)
 - 서버(Java): Spring Boot 스타터 첫 판(`java/`). 같은 테이블, 같은 HTTP 규격. 실제 스토어와 확인 안 됨
-- DB: 없음
 
 ## v0.1.0 (2026-12-10)
 

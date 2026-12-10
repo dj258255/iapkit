@@ -3,24 +3,31 @@ package iapkit
 import (
 	"fmt"
 	"regexp"
+	"strings"
 	"sync"
 )
 
 // Users는 앱의 사용자 테이블이다. 키트 테이블이 이 테이블을 FK로 가리키고, 유저 단위 잠금도 이 테이블의 줄에 건다.
-// 빈 값은 기본값이다: Table은 "users", ID는 "id". ID 칸은 BIGINT이고 기본 키(또는 UNIQUE)여야 한다.
+// 빈 값은 기본값이다: Table은 "users", ID는 "id", IDType은 "BIGINT". ID 칸은 기본 키(또는 UNIQUE)여야 한다.
 // Table에는 스키마를 붙일 수 있다("app.members").
+// IDType은 ID 칸의 타입이다. "BIGINT"(기본) 또는 "UUID"(대소문자 무관). 키트 테이블의 user_id 칸이 이 타입으로 만들어진다.
+// UUID이면 앱은 사용자 번호를 문자열(또는 uuid.UUID)로 넘긴다(AuthID, LockUser, Units, Entitlements).
 //
 // 설정은 Kit과 Migrate가 각자 받는다(WithUsers). 프로세스 전체 설정은 없다.
 // 한 프로세스에서 사용자 테이블이 다른 Kit을 여러 개 만들 수 있다(예: DB가 둘인 서버).
 type Users struct {
-	Table string
-	ID    string
+	Table  string
+	ID     string
+	IDType string
 }
 
 // usersSQL은 Users에서 만든 SQL 조각이다. 만든 뒤 바뀌지 않는다.
 type usersSQL struct {
-	ref  string // 마이그레이션의 FK 대상: users(id)
-	lock string // 유저 줄 잠금 문장
+	ref    string     // 마이그레이션의 FK 대상: users(id)
+	lock   string     // 유저 줄 잠금 문장
+	idKind userIDKind // ID 칸 종류
+	idType string     // 마이그레이션의 user_id 칸 타입: BIGINT 또는 UUID
+	idOut  string     // 운영자 응답에서 user_id를 읽는 식(UUID는 글자로)
 }
 
 // 이름은 SQL에 그대로 들어간다. 작은따옴표·세미콜론이 낄 수 없게 글자를 제한한다(따옴표로 싸야 하는 이름은 받지 않는다)
@@ -37,10 +44,21 @@ func buildUsers(u Users) (*usersSQL, error) {
 	if !userTableIdent.MatchString(u.Table) || !userIdent.MatchString(u.ID) {
 		return nil, fmt.Errorf("iapkit users table %q(%q): use lower-case letters, digits and _ only", u.Table, u.ID)
 	}
-	return &usersSQL{
-		ref:  u.Table + "(" + u.ID + ")",
-		lock: "SELECT " + u.ID + " FROM " + u.Table + " WHERE " + u.ID + "=$1 FOR NO KEY UPDATE",
-	}, nil
+	s := &usersSQL{
+		ref:    u.Table + "(" + u.ID + ")",
+		lock:   "SELECT " + u.ID + " FROM " + u.Table + " WHERE " + u.ID + "=$1 FOR NO KEY UPDATE",
+		idKind: idBigint,
+		idType: "BIGINT",
+		idOut:  "user_id",
+	}
+	switch strings.ToUpper(u.IDType) {
+	case "", "BIGINT":
+	case "UUID":
+		s.idKind, s.idType, s.idOut = idUUID, "UUID", "user_id::text"
+	default:
+		return nil, fmt.Errorf("iapkit users id type %q: use BIGINT or UUID", u.IDType)
+	}
+	return s, nil
 }
 
 // Validate는 이름이 SQL에 안전하게 들어갈 수 있는지 본다. New는 오류를 돌려주지 않으므로,

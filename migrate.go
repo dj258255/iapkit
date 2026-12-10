@@ -100,7 +100,7 @@ func Migrate(ctx context.Context, db *pgxpool.Pool, opts ...Option) error {
 	return tx.Commit(ctx)
 }
 
-// renderMigration은 파일 안의 자리 표시를 설정으로 채운다. 기본 설정이면 예전 파일 내용과 글자 단위로 같은 SQL이 나온다
+// renderMigration은 파일 안의 자리 표시({{users}}, {{user_id_type}})를 설정으로 채운다. 기본 설정이면 예전 파일 내용과 글자 단위로 같은 SQL이 나온다
 func renderMigration(sql string, u *usersSQL) string {
-	return strings.ReplaceAll(sql, "{{users}}", u.ref)
+	return strings.NewReplacer("{{users}}", u.ref, "{{user_id_type}}", u.idType).Replace(sql)
 }
