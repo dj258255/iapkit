@@ -38,17 +38,17 @@ func TestIAPPurchaseHistory(t *testing.T) {
 		t.Fatalf("산 것이 없는데 %v", got)
 	}
 
-	// 어제 산 구글 선반(금액 없음)과 방금 산 애플 구독(금액 있음. 시험용 통화와 값)
-	shelfID, orig, txn := iapTestID(t, "tok"), iapTestID(t, "orig"), iapTestID(t, "txn")
-	shelf := e.shelfPurchase(shelfID, e.shelfToken(token, 2026))
-	shelf.PurchasedAt = time.Now().Add(-24 * time.Hour).UTC().Truncate(time.Second)
-	e.google.Purchases[shelfID] = shelf
+	// 어제 산 구글 한 번 사는 상품(금액 없음)과 방금 산 애플 구독(금액 있음. 시험용 통화와 값)
+	oneTimeID, orig, txn := iapTestID(t, "tok"), iapTestID(t, "orig"), iapTestID(t, "txn")
+	oneTime := e.oneTimePurchase(oneTimeID, e.oneTimeToken(token, 2026))
+	oneTime.PurchasedAt = time.Now().Add(-24 * time.Hour).UTC().Truncate(time.Second)
+	e.google.Purchases[oneTimeID] = oneTime
 	sub := e.subscription(orig, txn, account, time.Now().Add(time.Hour))
 	sub.Currency, sub.PriceMilli = "XTS", 1234
 	e.apple.Purchases[txn] = sub
 	// 어제 산 거래는 지금 남긴 결제 의도보다 앞서 의도로 찾지 않는다. 앱이 보낸 연도로 들어간다
-	if code, body := e.submitYear(token, "google", e.shelf, shelfID, 2026); code != 200 {
-		t.Fatalf("선반 제출 %d %v", code, body)
+	if code, body := e.submitYear(token, "google", e.oneTime, oneTimeID, 2026); code != 200 {
+		t.Fatalf("한 번 사는 상품 제출 %d %v", code, body)
 	}
 	if code, body := e.submit(token, "apple", e.plus, txn, false); code != 200 {
 		t.Fatalf("구독 제출 %d %v", code, body)
@@ -67,14 +67,14 @@ func TestIAPPurchaseHistory(t *testing.T) {
 		t.Fatalf("구독 줄에 연도가 있음: %v", first)
 	}
 	if _, has := first["units"]; has {
-		t.Fatalf("구독 줄에 선반 칸이 있음: %v", first)
+		t.Fatalf("구독 줄에 한 번 사는 상품 칸이 있음: %v", first)
 	}
-	if second["route"] != "google" || second["kind"] != "product" || second["units"] != float64(2) || second["target"] != "2026" || second["purchasedAt"] != shelf.PurchasedAt.Format(time.RFC3339) {
-		t.Fatalf("선반 줄: %v", second)
+	if second["route"] != "google" || second["kind"] != "product" || second["units"] != float64(2) || second["target"] != "2026" || second["purchasedAt"] != oneTime.PurchasedAt.Format(time.RFC3339) {
+		t.Fatalf("한 번 사는 상품 줄: %v", second)
 	}
 	for _, k := range []string{"currency", "priceMilli", "revokedAt"} {
 		if _, has := second[k]; has {
-			t.Fatalf("선반 줄에 %s가 있음: %v", k, second)
+			t.Fatalf("한 번 사는 상품 줄에 %s가 있음: %v", k, second)
 		}
 	}
 	// 남의 내역은 보이지 않는다
@@ -82,7 +82,7 @@ func TestIAPPurchaseHistory(t *testing.T) {
 		t.Fatalf("다른 계정에 내역이 보임: %v", got)
 	}
 	// 환불된 줄은 지워지지 않고 환불됨으로 보인다
-	if _, err := iapRevokePurchase(e.ctx, e.db, iap.RouteGoogle, shelfID, time.Now().UTC()); err != nil {
+	if _, err := iapRevokePurchase(e.ctx, e.db, iap.RouteGoogle, oneTimeID, time.Now().UTC()); err != nil {
 		t.Fatal(err)
 	}
 	got = e.purchases(token)
@@ -96,10 +96,10 @@ func TestIAPPurchaseHistoryHidesSandbox(t *testing.T) {
 	e.srv.IAPSandbox = true
 	token, _ := e.user()
 	id := iapTestID(t, "tok")
-	p := e.shelfPurchase(id, e.shelfToken(token, 2026))
+	p := e.oneTimePurchase(id, e.oneTimeToken(token, 2026))
 	p.Env = iap.EnvSandbox
 	e.google.Purchases[id] = p
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 200 {
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 200 {
 		t.Fatalf("샌드박스 제출 %d %v", code, body)
 	}
 	if got := e.purchases(token); len(got) != 1 {
@@ -195,11 +195,11 @@ func TestIAPVoidedList(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
 	account := e.accountToken(token)
-	shelfID, kept := iapTestID(t, "tok"), iapTestID(t, "kept")
-	for id, year := range map[string]int{shelfID: 2026, kept: 2027} {
-		e.google.Purchases[id] = e.shelfPurchase(id, e.shelfToken(token, year))
-		if code, body := e.submit(token, "google", e.shelf, id, false); code != 200 {
-			t.Fatalf("선반 제출 %d %v", code, body)
+	oneTimeID, kept := iapTestID(t, "tok"), iapTestID(t, "kept")
+	for id, year := range map[string]int{oneTimeID: 2026, kept: 2027} {
+		e.google.Purchases[id] = e.oneTimePurchase(id, e.oneTimeToken(token, year))
+		if code, body := e.submit(token, "google", e.oneTime, id, false); code != 200 {
+			t.Fatalf("한 번 사는 상품 제출 %d %v", code, body)
 		}
 	}
 	// 구글 구독: 구매 토큰이 줄기이고 주문 ID가 거래의 키다
@@ -211,26 +211,26 @@ func TestIAPVoidedList(t *testing.T) {
 		t.Fatalf("구독 제출 %d %v", code, body)
 	}
 	e.sweep()
-	if me := e.me(token); shelvesIn(me, 2026) != 2 || shelvesIn(me, 2027) != 2 || !plusIn(me) {
+	if me := e.me(token); unitsIn(me, 2026) != 2 || unitsIn(me, 2027) != 2 || !plusIn(me) {
 		t.Fatalf("환불 전: %v", me)
 	}
 
-	// 스토어가 선반 하나와 구독을 환불했다. 우리 원장에 없는 구매도 목록에 섞여 있다
+	// 스토어가 한 번 사는 상품 하나와 구독을 환불했다. 우리 원장에 없는 구매도 목록에 섞여 있다
 	revoked := gsub
 	revoked.State = iap.StateRevoked
 	e.google.Purchases[subToken] = revoked
 	voidedAt := time.Now().Add(-time.Hour).UTC().Truncate(time.Second)
-	e.google.VoidedList = []iap.VoidedPurchase{{Token: shelfID, OrderID: iapTestID(t, "GPA-shelf"), VoidedAt: voidedAt}, {Token: subToken, OrderID: order}, {Token: iapTestID(t, "unknown")}}
+	e.google.VoidedList = []iap.VoidedPurchase{{Token: oneTimeID, OrderID: iapTestID(t, "GPA-item"), VoidedAt: voidedAt}, {Token: subToken, OrderID: order}, {Token: iapTestID(t, "unknown")}}
 	e.srv.iapCatchUpAt = nil
 	if res := e.sweep(); res.Voided != 2 {
 		t.Fatalf("반영한 환불: %+v", res)
 	}
-	if me := e.me(token); shelvesIn(me, 2026) != 0 || shelvesIn(me, 2027) != 2 || plusIn(me) {
+	if me := e.me(token); unitsIn(me, 2026) != 0 || unitsIn(me, 2027) != 2 || plusIn(me) {
 		t.Fatalf("환불 뒤: %v", me)
 	}
 	var state string
 	var at time.Time
-	if err := e.db.QueryRow(e.ctx, "SELECT state, revoked_at FROM iap_purchases WHERE route='google' AND transaction_id=$1", shelfID).Scan(&state, &at); err != nil || state != "revoked" || !at.Equal(voidedAt) {
+	if err := e.db.QueryRow(e.ctx, "SELECT state, revoked_at FROM iap_purchases WHERE route='google' AND transaction_id=$1", oneTimeID).Scan(&state, &at); err != nil || state != "revoked" || !at.Equal(voidedAt) {
 		t.Fatalf("원장: %s %v %v", state, at, err)
 	}
 	// 다시 받아도 같은 환불을 또 세지 않는다
@@ -283,7 +283,7 @@ func TestIAPAdminStats(t *testing.T) {
 	}
 	e.srv.iapLogSweep(e.ctx, iapSweepResult{}) // 로그 한 줄이 패닉 없이 나가는지
 
-	// 한 책장에서 3칸을 넘게 산 거래와 연도를 모르는 선반 거래가 숫자에 잡힌다(차이로 본다)
+	// 한 대상에서 3칸을 넘게 산 거래와 연도를 모르는 한 번 사는 상품 거래가 숫자에 잡힌다(차이로 본다)
 	token, _ := e.user()
 	for _, c := range []struct {
 		year int
@@ -292,11 +292,11 @@ func TestIAPAdminStats(t *testing.T) {
 		id := iapTestID(t, "tok")
 		account := e.accountToken(token)
 		if c.year != 0 {
-			account = e.shelfToken(token, c.year)
+			account = e.oneTimeToken(token, c.year)
 		}
-		e.google.Purchases[id] = e.shelfPurchase(id, account)
-		if code, body := e.submit(token, "google", e.shelf, id, false); code != c.code {
-			t.Fatalf("선반 제출 %d %v", code, body)
+		e.google.Purchases[id] = e.oneTimePurchase(id, account)
+		if code, body := e.submit(token, "google", e.oneTime, id, false); code != c.code {
+			t.Fatalf("한 번 사는 상품 제출 %d %v", code, body)
 		}
 	}
 	// 구글의 넘은 거래는 서버가 환불을 요청했다
@@ -306,9 +306,9 @@ func TestIAPAdminStats(t *testing.T) {
 	}
 	// 확인 못 한 가장 오래된 구글 구매의 나이와 샌드박스 구매 수도 값으로 본다(칸만 있고 쿼리가 틀려도 통과하지 않게)
 	oldID := iapTestID(t, "old-unconfirmed")
-	e.google.Purchases[oldID] = e.shelfPurchase(oldID, e.shelfToken(token, 2028))
-	if code, body := e.submit(token, "google", e.shelf, oldID, false); code != 200 {
-		t.Fatalf("선반 제출 %d %v", code, body)
+	e.google.Purchases[oldID] = e.oneTimePurchase(oldID, e.oneTimeToken(token, 2028))
+	if code, body := e.submit(token, "google", e.oneTime, oldID, false); code != 200 {
+		t.Fatalf("한 번 사는 상품 제출 %d %v", code, body)
 	}
 	if _, err := e.db.Exec(e.ctx, "UPDATE iap_purchases SET confirmed_at=NULL, purchased_at=now()-interval '2 hours', env='sandbox' WHERE transaction_id=$1", oldID); err != nil {
 		t.Fatal(err)
@@ -319,10 +319,10 @@ func TestIAPAdminStats(t *testing.T) {
 	// 애플의 넘은 거래는 사용자가 환불을 요청해야 해서 남는다
 	for range 2 {
 		id := iapTestID(t, "apple")
-		p := e.shelfPurchase(id, e.shelfToken(token, 2027))
+		p := e.oneTimePurchase(id, e.oneTimeToken(token, 2027))
 		p.Route, p.TransactionID, p.Acknowledged = iap.RouteApple, id, true
 		e.apple.Purchases[id] = p
-		e.submit(token, "apple", e.shelf, id, false)
+		e.submit(token, "apple", e.oneTime, id, false)
 	}
 	last, err := iapBacklogNow(e.ctx, e.db)
 	if err != nil || last.OverCap != after.OverCap+1 || last.OverCapApple != after.OverCapApple+1 {

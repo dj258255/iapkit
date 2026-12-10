@@ -33,13 +33,13 @@ func TestIAPRefundDailyCap(t *testing.T) {
 	}
 
 	token, _ := e.user()
-	y := e.shelfToken(token, 2027)
-	e.shelfToken(token, 2027)
+	y := e.oneTimeToken(token, 2027)
+	e.oneTimeToken(token, 2027)
 	a, b := iapTestID(t, "g1"), iapTestID(t, "g2")
-	e.google.Purchases[a] = e.shelfPurchase(a, y)
-	e.google.Purchases[b] = e.shelfPurchase(b, y)
-	e.submit(token, "google", e.shelf, a, false)
-	if code, body := e.submit(token, "google", e.shelf, b, false); code != 200 || body["overCap"] != true || body["autoRefund"] != false {
+	e.google.Purchases[a] = e.oneTimePurchase(a, y)
+	e.google.Purchases[b] = e.oneTimePurchase(b, y)
+	e.submit(token, "google", e.oneTime, a, false)
+	if code, body := e.submit(token, "google", e.oneTime, b, false); code != 200 || body["overCap"] != true || body["autoRefund"] != false {
 		t.Fatalf("상한에 닿았는데 환불했다고 답함: %d %v", code, body)
 	}
 	state := func() (attempts int, requested bool) {
@@ -192,12 +192,12 @@ func TestIAPSlowStoreDoesNotBlockOthers(t *testing.T) {
 	token, user := e.user()
 	other, _ := e.user()
 	id := iapTestID(t, "slow")
-	e.google.Purchases[id] = e.shelfPurchase(id, e.shelfToken(token, 2027))
+	e.google.Purchases[id] = e.oneTimePurchase(id, e.oneTimeToken(token, 2027))
 	e.google.Delay = 800 * time.Millisecond
 
 	done := make(chan int, 1)
 	go func() {
-		code, _ := e.submit(token, "google", e.shelf, id, false)
+		code, _ := e.submit(token, "google", e.oneTime, id, false)
 		done <- code
 	}()
 	time.Sleep(200 * time.Millisecond) // 제출이 스토어 조회에서 기다리는 중
@@ -245,11 +245,11 @@ func TestIAPRefundCapMidSweep(t *testing.T) {
 	// 사용자 둘이 각각 상한 넘김 거래를 하나씩 남긴다
 	for _, name := range []string{"ma", "mb"} {
 		token, _ := e.user()
-		y := e.shelfToken(token, 2027)
-		e.shelfToken(token, 2027)
+		y := e.oneTimeToken(token, 2027)
+		e.oneTimeToken(token, 2027)
 		for _, id := range []string{iapTestID(t, name+"1"), iapTestID(t, name+"2")} {
-			e.google.Purchases[id] = e.shelfPurchase(id, y)
-			e.submit(token, "google", e.shelf, id, false)
+			e.google.Purchases[id] = e.oneTimePurchase(id, y)
+			e.submit(token, "google", e.oneTime, id, false)
 		}
 	}
 	before := count()

@@ -98,7 +98,7 @@ func TestGoogleSubscription(t *testing.T) {
 func TestGooglePriceFromOrder(t *testing.T) {
 	prod := &androidpublisher.ProductPurchaseV2{OrderId: "GPA.9", PurchaseCompletionTime: "2026-11-26T03:00:00Z",
 		PurchaseStateContext: &androidpublisher.PurchaseStateContext{PurchaseState: "PURCHASED"},
-		ProductLineItem:      []*androidpublisher.ProductLineItem{{ProductId: "shelf"}}}
+		ProductLineItem:      []*androidpublisher.ProductLineItem{{ProductId: "com.example.item"}}}
 	for _, c := range []struct {
 		name     string
 		total    *androidpublisher.Money
@@ -150,7 +150,7 @@ func TestGoogleProduct(t *testing.T) {
 		return &androidpublisher.ProductPurchaseV2{
 			OrderId: "GPA.2", ObfuscatedExternalAccountId: "u-1", RegionCode: "KR", PurchaseCompletionTime: "2026-11-18T03:00:00Z",
 			PurchaseStateContext: &androidpublisher.PurchaseStateContext{PurchaseState: state},
-			ProductLineItem:      []*androidpublisher.ProductLineItem{{ProductId: "shelf.1"}},
+			ProductLineItem:      []*androidpublisher.ProductLineItem{{ProductId: "com.example.item.1"}},
 		}
 	}
 	for state, want := range map[string]State{"PURCHASED": StatePaid, "PENDING": StatePending, "CANCELLED": StateRevoked, "PURCHASE_STATE_UNSPECIFIED": StateInactive} {
@@ -159,7 +159,7 @@ func TestGoogleProduct(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p.State != want || p.ProductID != "shelf.1" || p.TransactionID != "GPA.2" || p.Env != EnvProduction {
+		if p.State != want || p.ProductID != "com.example.item.1" || p.TransactionID != "GPA.2" || p.Env != EnvProduction {
 			t.Errorf("%s: %+v", state, p)
 		}
 	}
@@ -270,7 +270,7 @@ func TestGoogleParseNotice(t *testing.T) {
 	if *n.Target != (Ref{Kind: KindSubscription, ID: "tok"}) || n.OriginalID != "tok" {
 		t.Fatalf("대상: %+v", n.Target)
 	}
-	n, err = g.ParseNotice(googlePush("m-2", `{"packageName":"com.example.app","oneTimeProductNotification":{"notificationType":1,"purchaseToken":"tok2","sku":"shelf"}}`))
+	n, err = g.ParseNotice(googlePush("m-2", `{"packageName":"com.example.app","oneTimeProductNotification":{"notificationType":1,"purchaseToken":"tok2","sku":"com.example.item"}}`))
 	if err != nil || n.Type != "product/1" || *n.Target != (Ref{Kind: KindProduct, ID: "tok2"}) || n.OriginalID != "" {
 		t.Fatalf("상품 알림: %+v %v", n, err)
 	}
@@ -328,7 +328,7 @@ func TestGoogleErrorsHideToken(t *testing.T) {
 	g := &Google{packageName: "com.example.app", api: fakeGoogleAPI{err: netErr, calls: &calls}}
 	_, lookupErr := g.Lookup(ctx, Ref{Kind: KindSubscription, ID: token})
 	_, productErr := g.Lookup(ctx, Ref{Kind: KindProduct, ID: token})
-	confirmErr := g.Confirm(ctx, Ref{Kind: KindProduct, ID: token}, "shelf", true)
+	confirmErr := g.Confirm(ctx, Ref{Kind: KindProduct, ID: token}, "com.example.item", true)
 	for name, err := range map[string]error{"구독 조회": lookupErr, "상품 조회": productErr, "확인": confirmErr} {
 		if err == nil || strings.Contains(err.Error(), token) {
 			t.Errorf("%s 오류에 토큰이 남음: %v", name, err)
@@ -373,7 +373,7 @@ func TestGoogleSubscriptionDeferredChange(t *testing.T) {
 	}
 }
 
-// 환불은 revoke=true로 부른다. 소비하지 않은 선반을 revoke 없이 환불하면 구매가 남아 다시 살 수 없다
+// 환불은 revoke=true로 부른다. 소비하지 않은 한 번 사는 상품을 revoke 없이 환불하면 구매가 남아 다시 살 수 없다
 func TestGoogleRefundRevokes(t *testing.T) {
 	var got string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

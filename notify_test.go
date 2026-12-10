@@ -210,40 +210,40 @@ func TestIAPNotifyBeforeSubmit(t *testing.T) {
 	sub.Route, sub.Acknowledged = iap.RouteGoogle, false
 	e.google.Purchases[subTok] = sub
 	e.notify("google", subNotice(iapTestID(t, "n1"), subTok, subTok), "Bearer pubsub")
-	// 구글 한 번 사는 상품(2026년 책장)
-	shelfTok := iapTestID(t, "shelftok")
-	e.google.Purchases[shelfTok] = e.shelfPurchase(shelfTok, e.shelfToken(token, 2026))
-	shelfNote := iapTestID(t, "n2")
-	e.notify("google", iap.Notice{ID: shelfNote, Type: "product/1", Target: &iap.Ref{Kind: iap.KindProduct, ID: shelfTok}}, "Bearer pubsub")
+	// 구글 한 번 사는 상품(2026년 대상)
+	oneTimeTok := iapTestID(t, "oneTimetok")
+	e.google.Purchases[oneTimeTok] = e.oneTimePurchase(oneTimeTok, e.oneTimeToken(token, 2026))
+	oneTimeNote := iapTestID(t, "n2")
+	e.notify("google", iap.Notice{ID: oneTimeNote, Type: "product/1", Target: &iap.Ref{Kind: iap.KindProduct, ID: oneTimeTok}}, "Bearer pubsub")
 	// 주인을 모르는 구매(계정 연결 값 없음): 지급하지 않고 스토어 확인도 하지 않는다
 	orphan := iapTestID(t, "orphan")
-	e.google.Purchases[orphan] = e.shelfPurchase(orphan, "")
+	e.google.Purchases[orphan] = e.oneTimePurchase(orphan, "")
 	orphanNote := iapTestID(t, "n3")
 	e.notify("google", iap.Notice{ID: orphanNote, Type: "product/1", Target: &iap.Ref{Kind: iap.KindProduct, ID: orphan}}, "Bearer pubsub")
 	e.sweep()
 	body := e.me(token)
-	if !plusIn(body) || shelvesIn(body, 2026) != 2 {
+	if !plusIn(body) || unitsIn(body, 2026) != 2 {
 		t.Fatalf("알림만으로 지급: %v", body)
 	}
-	if _, note, _ := e.noticeResult("google", shelfNote); !strings.Contains(note, `대상 "2026"`) {
-		t.Fatalf("선반 알림 처리 기록에 연도가 없음: %q", note)
+	if _, note, _ := e.noticeResult("google", oneTimeNote); !strings.Contains(note, `대상 "2026"`) {
+		t.Fatalf("한 번 사는 상품 알림 처리 기록에 연도가 없음: %q", note)
 	}
 	confirmed := map[string]bool{}
 	for _, id := range e.google.Confirmed {
 		confirmed[id] = true
 	}
-	if !confirmed[subTok] || !confirmed[shelfTok] || confirmed[orphan] {
+	if !confirmed[subTok] || !confirmed[oneTimeTok] || confirmed[orphan] {
 		t.Fatalf("스토어 확인: %v", e.google.Confirmed)
 	}
 	if result, note, _ := e.noticeResult("google", orphanNote); result != "processed" || note == "" {
 		t.Fatalf("주인 모르는 구매: %s %q", result, note)
 	}
-	// 나중에 앱이 그 구매를 내면 연결된다. 계정 연결 값이 없으니 앱이 보낸 연도 책장에 준다
-	if code, b := e.submitYear(token, "google", e.shelf, orphan, 2027); code != 200 || shelvesIn(b, 2027) != 2 || shelvesIn(b, 2026) != 2 {
+	// 나중에 앱이 그 구매를 내면 연결된다. 계정 연결 값이 없으니 앱이 보낸 연도 대상에 준다
+	if code, b := e.submitYear(token, "google", e.oneTime, orphan, 2027); code != 200 || unitsIn(b, 2027) != 2 || unitsIn(b, 2026) != 2 {
 		t.Fatalf("나중에 제출: %d %v", code, b)
 	}
 	// 앱이 뒤늦게 같은 구매를 내도 한 번만 센다
-	if code, b := e.submit(token, "google", e.shelf, shelfTok, false); code != 200 || b["status"] != "already" || shelvesIn(b, 2026) != 2 {
+	if code, b := e.submit(token, "google", e.oneTime, oneTimeTok, false); code != 200 || b["status"] != "already" || unitsIn(b, 2026) != 2 {
 		t.Fatalf("알림 뒤 제출: %d %v", code, b)
 	}
 }
@@ -252,7 +252,7 @@ func TestIAPNotifyRefund(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
 	account := e.accountToken(token)
-	shelfAccount := e.shelfToken(token, 2026)
+	oneTimeAccount := e.oneTimeToken(token, 2026)
 	state := func(route, key string) (st string) {
 		if err := e.db.QueryRow(e.ctx, "SELECT state FROM iap_purchases WHERE route=$1 AND transaction_id=$2", route, key).Scan(&st); err != nil {
 			t.Fatal(err)
@@ -260,25 +260,25 @@ func TestIAPNotifyRefund(t *testing.T) {
 		return
 	}
 
-	// 구글 선반 환불: 구글의 환불 알림이 곧 근거다. 조회가 여전히 "결제됨"이라고 답해도 선반이 빠진다. 줄은 남는다
+	// 구글 한 번 사는 상품 환불: 구글의 환불 알림이 곧 근거다. 조회가 여전히 "결제됨"이라고 답해도 한 번 사는 상품이 빠진다. 줄은 남는다
 	tok := iapTestID(t, "tok")
-	e.google.Purchases[tok] = e.shelfPurchase(tok, shelfAccount)
-	e.submit(token, "google", e.shelf, tok, false)
+	e.google.Purchases[tok] = e.oneTimePurchase(tok, oneTimeAccount)
+	e.submit(token, "google", e.oneTime, tok, false)
 	e.notify("google", iap.Notice{ID: iapTestID(t, "r1"), Type: "voided/2", Voided: true, OrderID: "GPA.x", Target: &iap.Ref{Kind: iap.KindProduct, ID: tok}}, "Bearer pubsub")
 	e.sweep()
-	if shelvesIn(e.me(token), 2026) != 0 || state("google", tok) != "revoked" {
-		t.Fatalf("구글 환불 뒤 선반 %v, 원장 %s", e.me(token)["unitsByTarget"], state("google", tok))
+	if unitsIn(e.me(token), 2026) != 0 || state("google", tok) != "revoked" {
+		t.Fatalf("구글 환불 뒤 한 번 사는 상품 %v, 원장 %s", e.me(token)["unitsByTarget"], state("google", tok))
 	}
 	// 그 뒤 같은 구매의 다른 알림이 와도(조회는 계속 "결제됨") 환불 표시가 되살아나지 않는다
 	e.notify("google", iap.Notice{ID: iapTestID(t, "r1b"), Type: "product/1", Target: &iap.Ref{Kind: iap.KindProduct, ID: tok}}, "Bearer pubsub")
 	e.sweep()
-	if shelvesIn(e.me(token), 2026) != 0 || state("google", tok) != "revoked" {
-		t.Fatalf("환불 표시가 되살아남: 선반 %v, 원장 %s", e.me(token)["unitsByTarget"], state("google", tok))
+	if unitsIn(e.me(token), 2026) != 0 || state("google", tok) != "revoked" {
+		t.Fatalf("환불 표시가 되살아남: 한 번 사는 상품 %v, 원장 %s", e.me(token)["unitsByTarget"], state("google", tok))
 	}
 	// 스토어가 그 토큰을 더는 모른다고 답해도 환불은 반영된다
 	gone := iapTestID(t, "gone")
-	e.google.Purchases[gone] = e.shelfPurchase(gone, e.shelfToken(token, 2026))
-	e.submit(token, "google", e.shelf, gone, false)
+	e.google.Purchases[gone] = e.oneTimePurchase(gone, e.oneTimeToken(token, 2026))
+	e.submit(token, "google", e.oneTime, gone, false)
 	delete(e.google.Purchases, gone)
 	e.notify("google", iap.Notice{ID: iapTestID(t, "r1c"), Type: "voided/2", Voided: true, Target: &iap.Ref{Kind: iap.KindProduct, ID: gone}}, "Bearer pubsub")
 	e.sweep()
@@ -288,43 +288,43 @@ func TestIAPNotifyRefund(t *testing.T) {
 
 	// 제출보다 환불 알림이 먼저 오면(앱이 제출하기 전에 환불) 알림을 끝내지 않고 기다렸다가, 제출 뒤 재시도에서 회수한다
 	early := iapTestID(t, "early")
-	e.google.Purchases[early] = e.shelfPurchase(early, e.shelfToken(token, 2027)) // 조회는 계속 "결제됨"
+	e.google.Purchases[early] = e.oneTimePurchase(early, e.oneTimeToken(token, 2027)) // 조회는 계속 "결제됨"
 	earlyID := iapTestID(t, "r1d")
 	e.notify("google", iap.Notice{ID: earlyID, Type: "voided/2", Voided: true, Target: &iap.Ref{Kind: iap.KindProduct, ID: early}}, "Bearer pubsub")
 	e.sweep()
 	if res, note, _ := e.noticeResult("google", earlyID); res != "failed" || !strings.Contains(note, "제출 전 환불") {
 		t.Fatalf("원장에 없는 거래의 환불 알림이 끝남: %s %s", res, note)
 	}
-	if code, body := e.submit(token, "google", e.shelf, early, false); code != 200 {
+	if code, body := e.submit(token, "google", e.oneTime, early, false); code != 200 {
 		t.Fatalf("제출 %d %v", code, body)
 	}
 	if _, err := e.db.Exec(e.ctx, "UPDATE iap_notifications SET processed_at=now()-interval '1 hour' WHERE notification_id=$1", earlyID); err != nil {
 		t.Fatal(err)
 	}
 	e.sweep()
-	if res, _, _ := e.noticeResult("google", earlyID); res != "processed" || state("google", early) != "revoked" || shelvesIn(e.me(token), 2027) != 0 {
-		t.Fatalf("제출 뒤 재시도에서 회수되지 않음: %s, 원장 %s, 선반 %v", res, state("google", early), e.me(token)["unitsByTarget"])
+	if res, _, _ := e.noticeResult("google", earlyID); res != "processed" || state("google", early) != "revoked" || unitsIn(e.me(token), 2027) != 0 {
+		t.Fatalf("제출 뒤 재시도에서 회수되지 않음: %s, 원장 %s, 한 번 사는 상품 %v", res, state("google", early), e.me(token)["unitsByTarget"])
 	}
 
-	// 애플 선반 환불과 환불 되돌림: 애플은 거래마다 환불 여부를 알려 준다
+	// 애플 한 번 사는 상품 환불과 환불 되돌림: 애플은 거래마다 환불 여부를 알려 준다
 	txn := iapTestID(t, "atxn")
-	a := e.shelfPurchase(txn, e.shelfToken(token, 2026))
+	a := e.oneTimePurchase(txn, e.oneTimeToken(token, 2026))
 	a.Route, a.TransactionID, a.Acknowledged = iap.RouteApple, txn, true
 	e.apple.Purchases[txn] = a
-	e.submit(token, "apple", e.shelf, txn, false)
+	e.submit(token, "apple", e.oneTime, txn, false)
 	a.State = iap.StateRevoked
 	e.apple.Purchases[txn] = a
 	e.notify("apple", iap.Notice{ID: iapTestID(t, "r2"), Type: "REFUND", Target: &iap.Ref{Kind: iap.KindProduct, ID: txn}}, "")
 	e.sweep()
-	if shelvesIn(e.me(token), 2026) != 0 || state("apple", txn) != "revoked" {
-		t.Fatalf("애플 환불 뒤 선반 %v", e.me(token)["unitsByTarget"])
+	if unitsIn(e.me(token), 2026) != 0 || state("apple", txn) != "revoked" {
+		t.Fatalf("애플 환불 뒤 한 번 사는 상품 %v", e.me(token)["unitsByTarget"])
 	}
 	a.State = iap.StatePaid
 	e.apple.Purchases[txn] = a
 	e.notify("apple", iap.Notice{ID: iapTestID(t, "r3"), Type: "REFUND_REVERSED", Target: &iap.Ref{Kind: iap.KindProduct, ID: txn}}, "")
 	e.sweep()
-	if shelvesIn(e.me(token), 2026) != 2 || state("apple", txn) != "paid" {
-		t.Fatalf("애플 환불 되돌림 뒤 선반 %v", e.me(token)["unitsByTarget"])
+	if unitsIn(e.me(token), 2026) != 2 || state("apple", txn) != "paid" {
+		t.Fatalf("애플 환불 되돌림 뒤 한 번 사는 상품 %v", e.me(token)["unitsByTarget"])
 	}
 
 	// 구독 환불: 구독 상태가 환불로 바뀌어 권한이 없어진다
@@ -393,9 +393,9 @@ func TestIAPSweepConfirmAndRefresh(t *testing.T) {
 
 	// 스토어 확인을 못 마친 거래: 대조 작업이 다시 시도한다
 	tok := iapTestID(t, "tok")
-	e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2026))
+	e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
 	e.google.ConfirmErr = errors.New("503")
-	e.submit(token, "google", e.shelf, tok, false)
+	e.submit(token, "google", e.oneTime, tok, false)
 	e.google.ConfirmErr = nil
 	var confirmed *time.Time
 	confirmedAt := func() *time.Time {
@@ -489,7 +489,7 @@ func TestIAPNotifySandboxIgnored(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
 	tok := iapTestID(t, "tok")
-	p := e.shelfPurchase(tok, e.shelfToken(token, 2026))
+	p := e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
 	p.Env = iap.EnvSandbox
 	e.google.Purchases[tok] = p
 	id := iapTestID(t, "n")
@@ -574,7 +574,7 @@ func TestIAPSubmitAndNoticeRace(t *testing.T) {
 	}
 }
 
-// 알림이 앱보다 먼저 온 선반 구매: 그 해 예약 하나를 풀고, 3칸을 넘었으면 칸을 주지 않고 환불을 요청한다.
+// 알림이 앱보다 먼저 온 한 번 사는 상품 구매: 그 해 예약 하나를 풀고, 3칸을 넘었으면 칸을 주지 않고 환불을 요청한다.
 // 환불 요청이 실패하면 정기 처리가 다시 시도한다. 애플의 넘은 거래는 다시 시도하지 않는다
 func TestIAPNotifyOverCap(t *testing.T) {
 	e := newIAPEnv(t)
@@ -583,8 +583,8 @@ func TestIAPNotifyOverCap(t *testing.T) {
 	y := res["token"].(string)
 
 	first, second := iapTestID(t, "t1"), iapTestID(t, "t2")
-	e.google.Purchases[first] = e.shelfPurchase(first, y)
-	e.google.Purchases[second] = e.shelfPurchase(second, y)
+	e.google.Purchases[first] = e.oneTimePurchase(first, y)
+	e.google.Purchases[second] = e.oneTimePurchase(second, y)
 	e.notify("google", iap.Notice{ID: iapTestID(t, "n1"), Type: "product/1", Target: &iap.Ref{Kind: iap.KindProduct, ID: first}}, "Bearer pubsub")
 	e.sweep()
 	var held int
@@ -592,7 +592,7 @@ func TestIAPNotifyOverCap(t *testing.T) {
 		t.Fatalf("알림으로 지급하면 예약이 풀려야 함: %d %v", held, err)
 	}
 	// 두 번째(예약이 끝난 뒤 다시 남긴 의도로 산 구매)는 환불 요청이 실패한다
-	e.shelfToken(token, 2026)
+	e.oneTimeToken(token, 2026)
 	e.google.RefundErr = errors.New("구글 장애")
 	n2 := iapTestID(t, "n2")
 	e.notify("google", iap.Notice{ID: n2, Type: "product/1", Target: &iap.Ref{Kind: iap.KindProduct, ID: second}}, "Bearer pubsub")
@@ -602,7 +602,7 @@ func TestIAPNotifyOverCap(t *testing.T) {
 	if _, note, _ := e.noticeResult("google", n2); !strings.Contains(note, "상한 넘음") {
 		t.Fatalf("처리 기록: %q", note)
 	}
-	if body := e.me(token); shelvesIn(body, 2026) != 2 {
+	if body := e.me(token); unitsIn(body, 2026) != 2 {
 		t.Fatalf("넘은 거래는 칸을 주지 않음: %v", body)
 	}
 	if len(e.google.Refunded) != 0 {
@@ -625,12 +625,12 @@ func TestIAPNotifyOverCap(t *testing.T) {
 	}
 
 	// 애플의 넘은 거래는 기록만 하고 다시 시도 목록에 들어가지 않는다
-	ya := e.shelfToken(token, 2027)
+	ya := e.oneTimeToken(token, 2027)
 	for _, id := range []string{iapTestID(t, "a1"), iapTestID(t, "a2")} {
-		p := e.shelfPurchase(id, ya)
+		p := e.oneTimePurchase(id, ya)
 		p.Route, p.TransactionID, p.Acknowledged = iap.RouteApple, id, true
 		e.apple.Purchases[id] = p
-		e.submit(token, "apple", e.shelf, id, false)
+		e.submit(token, "apple", e.oneTime, id, false)
 	}
 	rows, err := iapOverCapToRefund(e.ctx, e.db, []string{"google"}, 50)
 	if err != nil || len(rows) != 0 {
@@ -638,16 +638,16 @@ func TestIAPNotifyOverCap(t *testing.T) {
 	}
 }
 
-// 연도를 모르는 선반: 제출이 일부러 소비하지 않았으니 정기 대조도 소비하지 않는다(구글 3일 자동 환불을 지킨다).
+// 연도를 모르는 한 번 사는 상품: 제출이 일부러 소비하지 않았으니 정기 대조도 소비하지 않는다(구글 3일 자동 환불을 지킨다).
 // 연도와 함께 다시 내면 그때 지급하고 확인한다
-func TestIAPSweepSkipsShelfWithoutYear(t *testing.T) {
+func TestIAPSweepSkipsOneTimeWithoutYear(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
 	tok := iapTestID(t, "tok")
-	// 연도별 값이 아닌 계정 연결 값으로 결제했고 예약도 없다: 서버는 어느 해 책장인지 모른다
-	e.google.Purchases[tok] = e.shelfPurchase(tok, e.accountToken(token))
-	if code, body := e.submit(token, "google", e.shelf, tok, false); code != 422 || errCode(body) != "iap_target_missing" {
-		t.Fatalf("연도 모르는 선반 제출: %d %v", code, body)
+	// 연도별 값이 아닌 계정 연결 값으로 결제했고 예약도 없다: 서버는 어느 해 대상인지 모른다
+	e.google.Purchases[tok] = e.oneTimePurchase(tok, e.accountToken(token))
+	if code, body := e.submit(token, "google", e.oneTime, tok, false); code != 422 || errCode(body) != "iap_target_missing" {
+		t.Fatalf("연도 모르는 한 번 사는 상품 제출: %d %v", code, body)
 	}
 	if _, err := e.db.Exec(e.ctx, "UPDATE iap_purchases SET created_at=now()-interval '5 minutes' WHERE transaction_id=$1", tok); err != nil {
 		t.Fatal(err)
@@ -655,11 +655,11 @@ func TestIAPSweepSkipsShelfWithoutYear(t *testing.T) {
 	e.sweep()
 	for _, id := range e.google.Confirmed {
 		if id == tok {
-			t.Fatal("연도 모르는 선반을 대조 작업이 소비함")
+			t.Fatal("연도 모르는 한 번 사는 상품을 대조 작업이 소비함")
 		}
 	}
 	// 연도를 붙여 다시 내면 지급하고 소비한다
-	if code, _ := e.submitYear(token, "google", e.shelf, tok, 2026); code != 200 {
+	if code, _ := e.submitYear(token, "google", e.oneTime, tok, 2026); code != 200 {
 		t.Fatalf("연도와 다시 제출: %d", code)
 	}
 	found := false
@@ -667,20 +667,20 @@ func TestIAPSweepSkipsShelfWithoutYear(t *testing.T) {
 		found = found || id == tok
 	}
 	if !found {
-		t.Fatal("연도와 다시 낸 선반을 소비하지 않음")
+		t.Fatal("연도와 다시 낸 한 번 사는 상품을 소비하지 않음")
 	}
 }
 
-// 연도를 끝내 모르는 선반은 2일 뒤 대조가 환불한다(구글 3일 자동 환불보다 먼저). 하루 된 것은 기다린다.
-// 주인 없는 선반은 제출 때 환불이 실패했으면 다음 대조가 바로 다시 한다. 둘 다 소비하지 않는다
-func TestIAPSweepRefundsShelfWithoutYear(t *testing.T) {
+// 연도를 끝내 모르는 한 번 사는 상품은 2일 뒤 대조가 환불한다(구글 3일 자동 환불보다 먼저). 하루 된 것은 기다린다.
+// 주인 없는 한 번 사는 상품은 제출 때 환불이 실패했으면 다음 대조가 바로 다시 한다. 둘 다 소비하지 않는다
+func TestIAPSweepRefundsOneTimeWithoutYear(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
 	submitAged := func(name, age string) iap.Purchase {
 		id := iapTestID(t, name)
-		p := e.shelfPurchase(id, e.accountToken(token))
+		p := e.oneTimePurchase(id, e.accountToken(token))
 		e.google.Purchases[id] = p
-		if code, body := e.submit(token, "google", e.shelf, id, false); code != 422 {
+		if code, body := e.submit(token, "google", e.oneTime, id, false); code != 422 {
 			t.Fatalf("%s 제출: %d %v", name, code, body)
 		}
 		if _, err := e.db.Exec(e.ctx, "UPDATE iap_purchases SET created_at=now()-$2::interval WHERE transaction_id=$1", id, age); err != nil {
@@ -693,14 +693,14 @@ func TestIAPSweepRefundsShelfWithoutYear(t *testing.T) {
 	payer, payerID := e.user()
 	other, _ := e.user()
 	goneID := iapTestID(t, "gone")
-	gone := e.shelfPurchase(goneID, e.shelfToken(payer, 2026))
+	gone := e.oneTimePurchase(goneID, e.oneTimeToken(payer, 2026))
 	e.google.Purchases[goneID] = gone
 	if _, err := e.db.Exec(e.ctx, "DELETE FROM users WHERE id=$1", payerID); err != nil {
 		t.Fatal(err)
 	}
 	e.google.RefundErr = errors.New("구글 잠시 실패")
-	if code, body := e.submit(other, "google", e.shelf, goneID, false); code != 409 || !strings.Contains(body["error"].(map[string]any)["message"].(string), "며칠") {
-		t.Fatalf("주인 없는 선반, 환불 실패: %d %v", code, body)
+	if code, body := e.submit(other, "google", e.oneTime, goneID, false); code != 409 || !strings.Contains(body["error"].(map[string]any)["message"].(string), "며칠") {
+		t.Fatalf("주인 없는 한 번 사는 상품, 환불 실패: %d %v", code, body)
 	}
 	e.google.RefundErr = nil
 	// 실패한 환불은 간격(2분부터)이 지나야 다시 한다
@@ -710,17 +710,17 @@ func TestIAPSweepRefundsShelfWithoutYear(t *testing.T) {
 
 	e.sweep()
 	if !iapTestHas(e.google.Refunded, old.TransactionID) {
-		t.Fatal("2일 지난 연도 모르는 선반을 환불하지 않음")
+		t.Fatal("2일 지난 연도 모르는 한 번 사는 상품을 환불하지 않음")
 	}
 	if iapTestHas(e.google.Refunded, young.TransactionID) {
-		t.Fatal("하루 된 선반을 벌써 환불함")
+		t.Fatal("하루 된 한 번 사는 상품을 벌써 환불함")
 	}
 	if !iapTestHas(e.google.Refunded, gone.TransactionID) {
-		t.Fatal("주인 없는 선반의 환불을 다시 하지 않음")
+		t.Fatal("주인 없는 한 번 사는 상품의 환불을 다시 하지 않음")
 	}
 	for _, p := range []iap.Purchase{old, young, gone} {
 		if iapTestHas(e.google.Confirmed, p.OriginalTransactionID) {
-			t.Fatalf("칸 없는 선반을 소비함: %s", p.OriginalTransactionID)
+			t.Fatalf("칸 없는 한 번 사는 상품을 소비함: %s", p.OriginalTransactionID)
 		}
 	}
 	// 한 번 요청했으면 다시 부르지 않는다
@@ -741,7 +741,7 @@ func TestIAPSweepRefundsShelfWithoutYear(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatalf("칸을 열지 않은 선반의 환불 고지에 opened=false가 없음: %v", e.notices(token))
+		t.Fatalf("칸을 열지 않은 한 번 사는 상품의 환불 고지에 opened=false가 없음: %v", e.notices(token))
 	}
 }
 
@@ -806,9 +806,9 @@ func TestIAPNotifyPanicIsolated(t *testing.T) {
 func TestIAPRefundNoOrderIDGivesUp(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
-	y := e.shelfToken(token, 2026)
+	y := e.oneTimeToken(token, 2026)
 	a := iapTestID(t, "a")
-	pa := e.shelfPurchase(a, y)
+	pa := e.oneTimePurchase(a, y)
 	pa.TransactionID = "" // 주문 ID 없음
 	e.google.Purchases[a] = pa
 	e.notify("google", iap.Notice{ID: iapTestID(t, "n1"), Type: "product/1", Target: &iap.Ref{Kind: iap.KindProduct, ID: a}}, "Bearer pubsub")
@@ -841,11 +841,11 @@ func TestIAPNotifyAmbiguousIntentWaitsForApp(t *testing.T) {
 		t.Fatalf("의도: %v %v", tablet, phone)
 	}
 	id := iapTestID(t, "tablet")
-	e.google.Purchases[id] = e.shelfPurchase(id, tablet["token"].(string))
+	e.google.Purchases[id] = e.oneTimePurchase(id, tablet["token"].(string))
 	e.notify("google", iap.Notice{ID: iapTestID(t, "n"), Type: "product/1", Target: &iap.Ref{Kind: iap.KindProduct, ID: id}}, "Bearer pubsub")
 	e.sweep()
 	body := e.me(token)
-	if shelvesIn(body, 2026) != 0 || shelvesIn(body, 2027) != 0 {
+	if unitsIn(body, 2026) != 0 || unitsIn(body, 2027) != 0 {
 		t.Fatalf("알림만으로 추측해 넣음: %v", body)
 	}
 	for _, c := range e.google.Confirmed {
@@ -853,8 +853,8 @@ func TestIAPNotifyAmbiguousIntentWaitsForApp(t *testing.T) {
 			t.Fatal("대상을 모르는데 소비함")
 		}
 	}
-	code, out := e.call("POST", "/iap/purchases", token, map[string]any{"route": "google", "productId": e.shelf, "proof": id, "reservation": tablet["reservation"]})
-	if code != 200 || shelvesIn(out, 2026) != 2 || shelvesIn(out, 2027) != 0 {
+	code, out := e.call("POST", "/iap/purchases", token, map[string]any{"route": "google", "productId": e.oneTime, "proof": id, "reservation": tablet["reservation"]})
+	if code != 200 || unitsIn(out, 2026) != 2 || unitsIn(out, 2027) != 0 {
 		t.Fatalf("번호를 붙여 내면 2026년: %d %v", code, out)
 	}
 }

@@ -26,30 +26,30 @@ func TestIAPRefundReversalRechecksCap(t *testing.T) {
 
 	// 거래 A(2칸)를 사고 환불받는다
 	txnA := iapTestID(t, "A")
-	a := e.shelfPurchase(txnA, e.shelfToken(token, 2026))
+	a := e.oneTimePurchase(txnA, e.oneTimeToken(token, 2026))
 	a.Route, a.TransactionID, a.Acknowledged = iap.RouteApple, txnA, true
 	e.apple.Purchases[txnA] = a
-	if code, body := e.submit(token, "apple", e.shelf, txnA, false); code != 200 {
+	if code, body := e.submit(token, "apple", e.oneTime, txnA, false); code != 200 {
 		t.Fatalf("A 제출 %d %v", code, body)
 	}
 	a.State = iap.StateRevoked
 	e.apple.Purchases[txnA] = a
 	e.notify("apple", iap.Notice{ID: iapTestID(t, "refund"), Type: "REFUND", Target: &iap.Ref{Kind: iap.KindProduct, ID: txnA}}, "")
 	e.sweep()
-	if shelvesIn(e.me(token), 2026) != 0 {
-		t.Fatalf("환불 뒤 선반 %v", e.me(token)["unitsByTarget"])
+	if unitsIn(e.me(token), 2026) != 0 {
+		t.Fatalf("환불 뒤 한 번 사는 상품 %v", e.me(token)["unitsByTarget"])
 	}
 
 	// 환불된 동안 같은 대상에 거래 B(2칸)를 산다. 상한 3칸 안이라 준다
 	txnB := iapTestID(t, "B")
-	b := e.shelfPurchase(txnB, e.shelfToken(token, 2026))
+	b := e.oneTimePurchase(txnB, e.oneTimeToken(token, 2026))
 	b.Route, b.TransactionID, b.Acknowledged = iap.RouteApple, txnB, true
 	e.apple.Purchases[txnB] = b
-	if code, body := e.submit(token, "apple", e.shelf, txnB, false); code != 200 {
+	if code, body := e.submit(token, "apple", e.oneTime, txnB, false); code != 200 {
 		t.Fatalf("B 제출 %d %v", code, body)
 	}
-	if shelvesIn(e.me(token), 2026) != 2 {
-		t.Fatalf("B 뒤 선반 %v", e.me(token)["unitsByTarget"])
+	if unitsIn(e.me(token), 2026) != 2 {
+		t.Fatalf("B 뒤 한 번 사는 상품 %v", e.me(token)["unitsByTarget"])
 	}
 
 	// 애플이 A의 환불을 되돌린다. A가 다시 유효해지면 2+2=4칸 > 3칸이라 A는 넘은 거래다
@@ -63,8 +63,8 @@ func TestIAPRefundReversalRechecksCap(t *testing.T) {
 	if st, over := state(txnB); st != "paid" || over {
 		t.Fatalf("먼저 받은 B는 그대로여야: state=%s over_cap=%v", st, over)
 	}
-	if n := shelvesIn(e.me(token), 2026); n != 2 {
-		t.Fatalf("되돌림 뒤 선반 %v칸 (B의 2칸이어야 함)", n)
+	if n := unitsIn(e.me(token), 2026); n != 2 {
+		t.Fatalf("되돌림 뒤 한 번 사는 상품 %v칸 (B의 2칸이어야 함)", n)
 	}
 	var notices int
 	if err := e.db.QueryRow(e.ctx, "SELECT count(*) FROM iap_notices WHERE kind=$1 AND dedupe_key=$2",
@@ -86,9 +86,9 @@ func TestIAPRevokeWaitsForUserLock(t *testing.T) {
 	e := newIAPEnv(t)
 	token, user := e.user()
 	id := iapTestID(t, "g")
-	p := e.shelfPurchase(id, e.shelfToken(token, 2026))
+	p := e.oneTimePurchase(id, e.oneTimeToken(token, 2026))
 	e.google.Purchases[p.TransactionID] = p
-	if code, body := e.submit(token, "google", e.shelf, p.TransactionID, false); code != 200 {
+	if code, body := e.submit(token, "google", e.oneTime, p.TransactionID, false); code != 200 {
 		t.Fatalf("제출 %d %v", code, body)
 	}
 	key := iapTransactionKey(iap.KindProduct, p)
@@ -199,10 +199,10 @@ func TestIAPConfirmRetryAlreadyConfirmed(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
 	tok := iapTestID(t, "tok")
-	p := e.shelfPurchase(tok, e.shelfToken(token, 2026))
+	p := e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
 	e.google.Purchases[tok] = p
 	e.google.ConfirmErr = errors.New("503")
-	e.submit(token, "google", e.shelf, tok, false)
+	e.submit(token, "google", e.oneTime, tok, false)
 	if _, err := e.db.Exec(e.ctx, "UPDATE iap_purchases SET created_at = now() - interval '2 minutes' WHERE transaction_id=$1", tok); err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestIAPConfirmRetryAlreadyConfirmed(t *testing.T) {
 		}
 		return confirmed
 	}
-	// 선반은 소비하는 상품이다. 확인(acknowledge)만 되고 소비가 안 됐으면 끝난 것이 아니다(다시 살 수 없음). 재시도를 계속한다
+	// 한 번 사는 상품은 소비하는 상품이다. 확인(acknowledge)만 되고 소비가 안 됐으면 끝난 것이 아니다(다시 살 수 없음). 재시도를 계속한다
 	p.Acknowledged = true
 	e.google.Purchases[tok] = p
 	if e.sweep(); confirmedAt() != nil {

@@ -106,7 +106,7 @@ func TestAppleOwnershipType(t *testing.T) {
 	}
 	// 소모성 상품은 소유 유형과 상관없이 지급한다(가족 공유가 안 되는 종류다. 모르는 값 때문에 돈 낸 사람이 못 받으면 안 된다)
 	for _, ownership := range []string{"PURCHASED", "", "SOMETHING_NEW"} {
-		c := &Apple{api: fakeAppleAPI{tx: &api.JWSTransaction{TransactionID: "7", ProductID: "shelf", Type: api.Consumable, Environment: api.Production, InAppOwnershipType: ownership}}}
+		c := &Apple{api: fakeAppleAPI{tx: &api.JWSTransaction{TransactionID: "7", ProductID: "com.example.item", Type: api.Consumable, Environment: api.Production, InAppOwnershipType: ownership}}}
 		if p, err := c.Lookup(ctx, Ref{Kind: KindProduct, ID: "7"}); err != nil || p.State != StatePaid {
 			t.Errorf("소모성 %q: 상태=%s 오류=%v", ownership, p.State, err)
 		}

@@ -30,8 +30,8 @@ func TestIAPAdminUser(t *testing.T) {
 	token, user := e.user()
 	_, other := e.user()
 	tok := iapTestID(t, "secret-purchase-token")
-	e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2026))
-	if code, body := e.submit(token, "google", e.shelf, tok, false); code != 200 {
+	e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
+	if code, body := e.submit(token, "google", e.oneTime, tok, false); code != 200 {
 		t.Fatalf("지급: %d %v", code, body)
 	}
 	path := fmt.Sprintf("/admin/iap/users/%d", user)
@@ -48,7 +48,7 @@ func TestIAPAdminUser(t *testing.T) {
 		t.Fatalf("사용자 조회: %d %v", code, out)
 	}
 	row := purchases[0].(map[string]any)
-	if row["product_id"] != e.shelf || row["state"] != "paid" || row["route"] != "google" || row["id"].(float64) <= 0 {
+	if row["product_id"] != e.oneTime || row["state"] != "paid" || row["route"] != "google" || row["id"].(float64) <= 0 {
 		t.Fatalf("거래 줄: %v", row)
 	}
 	if strings.Contains(raw, tok) {
@@ -83,8 +83,8 @@ func TestIAPAdminLookup(t *testing.T) {
 	e := newIAPEnv(t)
 	token, user := e.user()
 	tok := iapTestID(t, "lookup-token")
-	e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2026))
-	if code, body := e.submit(token, "google", e.shelf, tok, false); code != 200 {
+	e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
+	if code, body := e.submit(token, "google", e.oneTime, tok, false); code != 200 {
 		t.Fatalf("지급: %d %v", code, body)
 	}
 	order := tok // 구글 한 번 사는 상품은 구매 토큰이 거래 ID로 저장된다
@@ -102,7 +102,7 @@ func TestIAPAdminLookup(t *testing.T) {
 		t.Fatalf("찾음: %d %v", code, out)
 	}
 	m := ms[0].(map[string]any)
-	if m["userId"].(float64) != float64(user) || m["linked"] != true || m["route"] != "google" || m["productId"] != e.shelf || m["state"] != "paid" || m["purchaseId"].(float64) <= 0 {
+	if m["userId"].(float64) != float64(user) || m["linked"] != true || m["route"] != "google" || m["productId"] != e.oneTime || m["state"] != "paid" || m["purchaseId"].(float64) <= 0 {
 		t.Fatalf("찾은 줄: %v", m)
 	}
 	if strings.Contains(raw, order) {
@@ -131,7 +131,7 @@ func TestIAPAdminLookup(t *testing.T) {
 	if code, _, _ = e.admin("GET", "/admin/iap/lookup?order=GPA."+tok, "test-admin-token"); code != 404 {
 		t.Fatalf("비운 뒤: %d", code)
 	}
-	if code, body := e.submit(token, "google", e.shelf, tok, false); code != 200 {
+	if code, body := e.submit(token, "google", e.oneTime, tok, false); code != 200 {
 		t.Fatalf("다시 제출: %d %v", code, body)
 	}
 	if code, _, _ = e.admin("GET", "/admin/iap/lookup?order=GPA."+tok, "test-admin-token"); code != 200 {
@@ -169,8 +169,8 @@ func TestIAPAdminResync(t *testing.T) {
 	e := newIAPEnv(t)
 	token, user := e.user()
 	tok := iapTestID(t, "resync")
-	e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2026))
-	e.submit(token, "google", e.shelf, tok, false)
+	e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
+	e.submit(token, "google", e.oneTime, tok, false)
 	var id int64
 	if err := e.db.QueryRow(e.ctx, "SELECT id FROM iap_purchases WHERE user_id=$1 AND transaction_id=$2", user, tok).Scan(&id); err != nil {
 		t.Fatal(err)
