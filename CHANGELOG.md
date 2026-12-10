@@ -11,6 +11,7 @@
 
 ## 다음 판(아직 태그 없음)
 
+- 문서: `SECURITY.md`, `CONTRIBUTING.md` 추가. Java 시험 `ShelfTest`를 `TargetTest`로 바꾸고 시험 상품 ID를 `com.example.item.*`로(동작 그대로)
 - CI: 규격 사례(`conformance/`)를 Go판과 Java판 예제 서버에 똑같이 돌리는 작업(이슈 #50, #23). 코드와 DB는 그대로다
 
 ## v0.3.0 (2026-12-10)

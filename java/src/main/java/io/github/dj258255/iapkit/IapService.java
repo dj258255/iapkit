@@ -427,6 +427,7 @@ public class IapService {
         s.graceUntil = current.graceUntil;
         s.autoRenew = current.autoRenew;
         s.latestTxnId = current.transactionId;
+        IapSync.copyEdge(s, current);
         s.readAgo = Duration.ofNanos(System.nanoTime() - lookupStart);
         ledger.upsertSubscription(user, s);
         notices.subscriptionChange(user, before, s, Instant.now());
