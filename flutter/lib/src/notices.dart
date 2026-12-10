@@ -44,7 +44,7 @@ class IapNotice {
 }
 
 /// 창으로 한 번 띄우는 종류: 이용이 끊기거나(실패, 만료), 돈이 돌아가거나(환불, 넘김) 할 일이 있는 것
-const iapImportantNotices = {'payment_failed', 'expired', 'subscription_refunded', 'product_refunded', 'product_over_cap'};
+const iapImportantNotices = {'payment_failed', 'billing_retry', 'expired', 'subscription_refunded', 'product_refunded', 'product_over_cap'};
 
 /// 알림함을 받지 못했다(통신 오류, 서버 오류). 이때는 아무것도 띄우지 않고 다음에 다시 본다.
 /// 기기 기준으로 대신 띄우면 다음 실행에 같은 일이 알림함에서 안 읽음으로 다시 떠 두 번 보인다

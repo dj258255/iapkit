@@ -6,7 +6,7 @@ import { IapApiError, IapSignedOut, type IapKit } from './kit';
 import { int, isRecord, parseDate, str, type Json } from './util';
 
 /** 창으로 한 번 띄우는 종류: 이용이 끊기거나(실패, 만료), 돈이 돌아가거나(환불, 넘김) 할 일이 있는 것 */
-export const iapImportantNotices: ReadonlySet<string> = new Set(['payment_failed', 'expired', 'subscription_refunded', 'product_refunded', 'product_over_cap']);
+export const iapImportantNotices: ReadonlySet<string> = new Set(['payment_failed', 'billing_retry', 'expired', 'subscription_refunded', 'product_refunded', 'product_over_cap']);
 
 /** 고지 한 건(서버 iap_notices 한 줄). 서버는 종류와 문구에 넣을 값(params)만 준다 */
 export interface IapNotice {
