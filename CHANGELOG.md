@@ -9,6 +9,12 @@
 - DB 마이그레이션이 든 판은 "DB" 줄에 번호를 적는다. 받는 쪽은 배포 때 `Migrate`가 그 번호를 적용한다는 뜻이다
 - 이미 나간 마이그레이션 파일은 내용을 바꾸지 않는다(적용 기록은 번호만 본다)
 
+## v0.4.4 (2026-12-11)
+
+- 앱(Flutter, React Native): 지금 산 결제의 제출 결과가 `already`로 와도 `granted`로 알린다. 결제 직후 스토어 알림(구글 RTDN, 애플 `SUBSCRIBED`)이 앱 제출보다 먼저 서버에 닿으면 서버가 구독 줄을 먼저 만들어 제출에 `already`로 답하는데, `granted`를 보고 결제 완료를 알리는 화면이 새 결제를 건너뛰었다(실기기 시험). 조건은 셋 다: 이번 실행에서 사기 시작한 상품, 복원이 아님, 스토어가 준 거래 시각이 10분 안(시각을 모르면 앞의 둘만). 복원과 앱을 켤 때 다시 낸 옛 거래는 그대로 `already`
+- 앱(React Native): `StoreTransaction.purchasedAt`(거래 시각, 밀리초, 없어도 됨)을 더했다. `react-native-iap` 어댑터는 `transactionDate`로 채운다. 직접 만든 어댑터는 안 채워도 된다
+- 서버·DB·API는 그대로
+
 ## v0.4.3 (2026-12-10)
 
 - 앱(Flutter, React Native): 서버가 `iap_target_busy`(이 대상의 결제가 이미 진행 중)를 주면 `retryLater`가 아니라 `pending`으로 알린다. 실패가 아니라 앞 결제를 기다리는 상태라 화면이 오류처럼 보이지 않게

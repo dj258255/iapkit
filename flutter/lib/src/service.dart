@@ -90,6 +90,9 @@ class IapService extends ChangeNotifier {
   Future<List<GooglePlayPurchaseDetails>> Function()? pastPurchasesForTest;
   @visibleForTesting
   List<Duration>? retryDelaysForTest;
+  /// 시험에서 "지금 이 상품을 사는 중"으로 둔다(buy()는 스토어 플러그인을 부른다)
+  @visibleForTesting
+  set buyingForTest(String? productId) => _buying = productId;
   bool get _android => androidForTest ?? Platform.isAndroid;
 
   /// 결제·복원이 진행 중인지(버튼을 잠근다. 연타와 결제 중 계정 전환을 막는다)
@@ -663,6 +666,9 @@ class IapService extends ChangeNotifier {
         return (IapResult.granted, true, IapKit.text('over_cap'));
       }
       return switch (res['status']) {
+        // 지금 산 결제인데 already: 스토어 알림이 앱 제출보다 먼저 서버에 닿아 줄을 만들어 둔 것이다(지급은 같다).
+        // 화면은 granted를 보고 결제 완료를 알리므로 새 결제로 돌려준다. 복원, 앱을 켤 때 다시 낸 옛 거래는 그대로 already
+        'already' when current && !restore && _justBought(d) => (IapResult.granted, true, null),
         'already' => (IapResult.already, true, restore ? IapKit.text('restored') : null),
         'inactive' => (IapResult.inactive, true, IapKit.text('expired')),
         _ => (IapResult.granted, true, restore ? IapKit.text('restored') : null),
@@ -673,6 +679,15 @@ class IapService extends ChangeNotifier {
     } catch (_) {
       return (IapResult.retryLater, false, IapKit.text('submit_failed'));
     }
+  }
+
+  /// 방금 결제한 거래인지. 스토어가 준 거래 시각(밀리초)이 10분 안이면 그렇다. 시각을 모르면 지금 산 상품이라는 것만 믿는다.
+  /// 이미 구독 중인 상품을 다시 사려 할 때 스토어가 옛 거래를 돌려주는 경우를 새 결제로 보지 않으려는 것
+  static const _freshPurchase = Duration(minutes: 10);
+  bool _justBought(PurchaseDetails d) {
+    final at = int.tryParse(d.transactionDate ?? '');
+    if (at == null) return true;
+    return DateTime.now().difference(DateTime.fromMillisecondsSinceEpoch(at)).abs() < _freshPurchase;
   }
 
   void _busy(bool v) {

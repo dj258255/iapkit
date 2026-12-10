@@ -233,6 +233,35 @@ void main() {
       }
     });
 
+    test('지금 산 결제가 already로 와도(스토어 알림이 먼저 서버에 닿음) 새 결제로 알린다. 옛 거래와 사지 않은 상품은 already 그대로', () async {
+      serve((_) => {'status': 'already', 'entitlements': ['pro']});
+      final now = DateTime.now().millisecondsSinceEpoch;
+      PurchaseDetails at(int? ms) => PurchaseDetails(
+            productID: 'pro',
+            verificationData: PurchaseVerificationData(localVerificationData: '', serverVerificationData: 'proof-1', source: 'test'),
+            transactionDate: ms?.toString(),
+            status: PurchaseStatus.purchased,
+          );
+      // 방금 결제한 거래: granted, 복원 문구 없음
+      iap.buyingForTest = 'pro';
+      await iap.handleForTest(at(now - 5000));
+      expect((iap.lastResult, iap.lastMessage), (IapResult.granted, null));
+      // 거래 시각을 모르면 지금 산 상품이라는 것만 믿는다
+      iap.reset();
+      iap.buyingForTest = 'pro';
+      await iap.handleForTest(at(null));
+      expect(iap.lastResult, IapResult.granted);
+      // 이미 구독 중인 상품을 다시 사려 해 스토어가 옛 거래를 돌려준 경우
+      iap.reset();
+      iap.buyingForTest = 'pro';
+      await iap.handleForTest(at(now - const Duration(hours: 1).inMilliseconds));
+      expect(iap.lastResult, IapResult.already);
+      // 사는 중이 아닌데 온 거래(앱을 켤 때 다시 낸 것)
+      iap.reset();
+      await iap.handleForTest(at(now - 5000));
+      expect(iap.lastResult, IapResult.already);
+    });
+
     test('끝난 구독의 구매: 권한을 켜지 않고 끝났다고 알린다', () async {
       serve((_) => {'status': 'inactive', 'entitlements': <String>[]});
       await iap.handleForTest(bought(PurchaseStatus.restored));

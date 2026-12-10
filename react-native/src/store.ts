@@ -31,6 +31,8 @@ export interface StoreTransaction {
   productId: string;
   /** 서버에 내는 구매 증거: 애플은 StoreKit 2의 서명된 거래(JWS), 구글은 구매 토큰 */
   proof: string;
+  /** 스토어가 준 거래 시각(밀리초). 모르면 비운다. 방금 결제한 거래인지 가릴 때만 쓴다 */
+  purchasedAt?: number | null;
   /** 앱이 스토어 거래를 끝내야 하는지(애플). 구글은 서버가 확인한다 */
   needsFinish?: boolean;
   /** 어댑터가 거래를 끝낼 때 다시 쓰는 원본 */
