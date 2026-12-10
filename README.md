@@ -22,6 +22,7 @@
 | `/` (Go 모듈) | 서버 쪽. PostgreSQL + pgx |
 | `/flutter` | 앱 쪽 Flutter 패키지 `iap_kit` |
 | `/react-native` | 앱 쪽 React Native 패키지. 실기기에서 확인 안 됨 |
+| `/java` | 서버 쪽 Java(Spring Boot)판. 초기 판. 실제 스토어와 확인 안 됨(`java/README.md`) |
 | `/docs` | 붙이는 법(`docs/server.md`), 법규 메모(`docs/LEGAL.md`) |
 | `/example` | 붙여 본 가장 작은 서버. 가짜 스토어로 구매 제출부터 권한 조회까지(`example/README.md`) |
 
