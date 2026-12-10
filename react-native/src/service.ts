@@ -215,6 +215,7 @@ export class IapService extends Observable<IapServiceSnapshot> {
     this.epoch++;
     // 앞 계정의 refresh가 아직 돌고 있어도 새 계정의 refresh가 돌 수 있게 푼다. 앞 계정의 응답은 세대가 달라 버린다
     this.loading = false;
+    this.refreshAgain = false;
     this.synced = false;
     this.details = {};
     this.plans = [];
@@ -253,6 +254,7 @@ export class IapService extends Observable<IapServiceSnapshot> {
     let sent = 0;
     let left = 0;
     let queried = false;
+    const wasUnsent = this.unsent; // 시작할 때 제출 실패가 남아 있었는지(끝에서 상태를 다시 읽을지 정한다)
     this.submitting++; // 내는 동안 복원과 잠금 타이머가 기다린다
     try {
       const unfinished = await this.store.getUnfinished();
@@ -271,7 +273,13 @@ export class IapService extends Observable<IapServiceSnapshot> {
       this.submitting--;
     }
     // 스토어를 끝까지 보았고 남은 것이 없으면 다 냈다
-    if (queried && left === 0 && epoch === this.epoch && this.submitting === 0) this.clearRetry();
+    if (queried && left === 0 && epoch === this.epoch && this.submitting === 0) {
+      this.clearRetry();
+      // 제출이 실패했던 구매를 우리가 내지 않고 끝났다면, 서버가 스토어 알림(RTDN)으로 먼저 받아 확인·지급을 끝냈을 수 있다
+      // (스토어에서 이미 확인됨이라 목록에 없다). 이때 EntitlementStore는 옛 상태라, 앱을 다시 켜기 전까지 권한이 안 보인다.
+      // 낸 것이 있으면(sent > 0) 그 응답을 apply했으니 다시 읽지 않는다. 낸 것이 없는 경우로 좁힌다
+      if (wasUnsent && sent === 0) void this.refreshAfterAcked();
+    }
     return { sent, left };
   }
 
@@ -304,6 +312,17 @@ export class IapService extends Observable<IapServiceSnapshot> {
     } finally {
       this.inflight.delete(key);
     }
+  }
+
+  /** 이미 도는 refresh가 있으면 그 응답은 서버가 지급을 끝내기 전의 것일 수 있다: 끝난 뒤 한 번 더 읽도록 표시만 하고 돌아온다 */
+  private refreshAgain = false;
+
+  private async refreshAfterAcked(): Promise<void> {
+    if (this.loading) {
+      this.refreshAgain = true;
+      return;
+    }
+    await this.refresh();
   }
 
   /** 서버에서 내 상태와 상품 목록을 받고, 스토어에서 그 상품의 가격을 받는다 */
@@ -343,6 +362,10 @@ export class IapService extends Observable<IapServiceSnapshot> {
       if (epoch === this.epoch) {
         this.loading = false;
         this.notify();
+        if (this.refreshAgain) {
+          this.refreshAgain = false;
+          void this.refresh();
+        }
       }
     }
   }

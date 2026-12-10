@@ -295,6 +295,18 @@ void main() {
             isAcknowledged: false,
             purchaseState: PurchaseStateWrapper.purchased,
           )).single;
+      GooglePlayPurchaseDetails acked() => GooglePlayPurchaseDetails.fromPurchase(const PurchaseWrapper(
+            orderId: 'GPA.1',
+            packageName: 'x',
+            purchaseTime: 0,
+            purchaseToken: 'token-1',
+            signature: '',
+            products: ['coins'],
+            isAutoRenewing: false,
+            originalJson: '{}',
+            isAcknowledged: true,
+            purchaseState: PurchaseStateWrapper.purchased,
+          )).single;
       setUp(() {
         online = false;
         iap.androidForTest = true;
@@ -342,6 +354,43 @@ void main() {
         await iap.handleForTest(bought(PurchaseStatus.purchased, id: 'coins'));
         await Future<void>.delayed(const Duration(milliseconds: 300));
         expect((sent.length, iap.unsentForTest), (3, true));
+      });
+
+      test('제출 실패 뒤 스토어에는 이미 확인된 구매만 남음: 다시 내지 않고 /iap/me를 다시 읽어 권한이 반영된다', () async {
+        iap.retryDelaysForTest = const []; // 백오프 없이 onResume만 본다
+        var meReads = 0;
+        var notified = 0;
+        IapKit.configure(
+          enabled: true,
+          storage: IapKit.storage,
+          api: (method, path, [body]) async {
+            if (!online) throw Exception('network');
+            if ('$method $path' == 'GET /iap/me') {
+              meReads++;
+              return {'entitlements': ['pro'], 'products': []};
+            }
+            sent.add(body);
+            return {'status': 'granted', 'entitlements': ['pro']};
+          },
+        );
+        EntitlementStore.instance.apply({'entitlements': <String>[], 'products': []}, save: false);
+        await iap.handleForTest(bought(PurchaseStatus.purchased, id: 'coins'));
+        expect((iap.unsentForTest, sent.length), (true, 0));
+        // 통신이 끊긴 동안 서버가 스토어 알림으로 먼저 확인·지급을 끝냈다: 스토어에는 확인된 구매만 남는다
+        iap.pastPurchasesForTest = () async => [acked()];
+        online = true;
+        void onChange() => notified++;
+        EntitlementStore.instance.addListener(onChange);
+        addTearDown(() => EntitlementStore.instance.removeListener(onChange));
+        iap.resumeForTest();
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(sent, isEmpty, reason: '확인된 구매는 다시 내지 않는다');
+        expect((iap.unsentForTest, meReads), (false, 1));
+        expect(EntitlementStore.instance.has('pro'), isTrue);
+        expect(notified, greaterThan(0), reason: '화면이 다시 그려지도록 알린다');
+        iap.resumeForTest(); // 제출 실패가 없으니 일반 재제출(1분 제한 안)이라 다시 읽지 않는다
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(meReads, 1);
       });
 
       test('로그아웃하면 다시 내지 않는다', () async {
