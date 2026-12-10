@@ -20,13 +20,13 @@ func TestIAPNotifyRejectsQuantity(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
 	tok := iapTestID(t, "tok")
-	p := e.shelfPurchase(tok, e.shelfToken(token, 2026))
+	p := e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
 	p.Quantity = 2
 	e.google.Purchases[tok] = p
 	note := iapTestID(t, "n")
 	e.notify("google", iap.Notice{ID: note, Type: "product/1", Target: &iap.Ref{Kind: iap.KindProduct, ID: tok}}, "Bearer pubsub")
 	e.sweep()
-	if n := shelvesIn(e.me(token), 2026); n != 0 {
+	if n := unitsIn(e.me(token), 2026); n != 0 {
 		t.Fatalf("수량 구매에 칸을 줌: %v", n)
 	}
 	if res, msg, _ := e.noticeResult("google", note); res != "processed" || !strings.Contains(msg, "수량") {
@@ -307,21 +307,21 @@ func TestIAPStoreCallsOutsideTransaction(t *testing.T) {
 	account := e.accountToken(token)
 
 	// 구글: 2칸 + 2칸(상한 3칸 초과) → 조회, 확인(소비), 환불
-	y := e.shelfToken(token, 2026)
-	e.shelfToken(token, 2026)
+	y := e.oneTimeToken(token, 2026)
+	e.oneTimeToken(token, 2026)
 	a, b := iapTestID(t, "g1"), iapTestID(t, "g2")
-	e.google.Purchases[a] = e.shelfPurchase(a, y)
-	e.google.Purchases[b] = e.shelfPurchase(b, y)
-	e.submit(token, "google", e.shelf, a, false)
-	if code, body := e.submit(token, "google", e.shelf, b, false); code != 200 || body["overCap"] != true {
+	e.google.Purchases[a] = e.oneTimePurchase(a, y)
+	e.google.Purchases[b] = e.oneTimePurchase(b, y)
+	e.submit(token, "google", e.oneTime, a, false)
+	if code, body := e.submit(token, "google", e.oneTime, b, false); code != 200 || body["overCap"] != true {
 		t.Fatalf("넘은 구매: %d %v", code, body)
 	}
 
 	// 확인을 못 마친 거래를 대조가 다시 확인한다
 	c := iapTestID(t, "g3")
-	e.google.Purchases[c] = e.shelfPurchase(c, e.shelfToken(token, 2027))
+	e.google.Purchases[c] = e.oneTimePurchase(c, e.oneTimeToken(token, 2027))
 	e.google.ConfirmErr = errors.New("503")
-	e.submit(token, "google", e.shelf, c, false)
+	e.submit(token, "google", e.oneTime, c, false)
 	e.google.ConfirmErr = nil
 	if _, err := e.db.Exec(e.ctx, "UPDATE iap_purchases SET created_at=now()-interval '5 minutes' WHERE transaction_id=$1", c); err != nil {
 		t.Fatal(err)
@@ -364,7 +364,7 @@ func TestIAPSlowStoreKeepsPoolFree(t *testing.T) {
 	for i := 0; i < n; i++ {
 		token, _ := e.user()
 		id := iapTestID(t, "slow") + "-" + string(rune('a'+i%26)) + strings.Repeat("x", i/26)
-		p := e.shelfPurchase(id, e.shelfToken(token, 2027))
+		p := e.oneTimePurchase(id, e.oneTimeToken(token, 2027))
 		p.Acknowledged = true // 확인 호출이 없게 한다(Fake의 Confirmed 기록은 잠금이 없다)
 		e.google.Purchases[id] = p
 		reqs = append(reqs, req{token, id})
@@ -374,7 +374,7 @@ func TestIAPSlowStoreKeepsPoolFree(t *testing.T) {
 	begin := time.Now()
 	for _, r := range reqs {
 		go func() {
-			code, _ := e.submit(r.token, "google", e.shelf, r.id, false)
+			code, _ := e.submit(r.token, "google", e.oneTime, r.id, false)
 			codes <- code
 		}()
 	}

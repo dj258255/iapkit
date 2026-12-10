@@ -17,9 +17,9 @@ func TestIAPSweepSkipsRestingStore(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
 	tok := iapTestID(t, "tok")
-	e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2026))
+	e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
 	e.google.ConfirmErr = errors.New("503")
-	e.submit(token, "google", e.shelf, tok, false)
+	e.submit(token, "google", e.oneTime, tok, false)
 	e.google.ConfirmErr = nil
 	if _, err := e.db.Exec(e.ctx, "UPDATE iap_purchases SET created_at=now()-interval '5 minutes' WHERE transaction_id=$1", tok); err != nil {
 		t.Fatal(err)
@@ -60,8 +60,8 @@ func TestIAPSweepSlowStoreDoesNotStarveLaterStages(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		tok := iapTestID(t, "slow")
 		toks = append(toks, tok)
-		e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2020+i))
-		e.submit(token, "google", e.shelf, tok, false)
+		e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2020+i))
+		e.submit(token, "google", e.oneTime, tok, false)
 	}
 	e.google.ConfirmErr = nil
 	if _, err := e.db.Exec(e.ctx, "UPDATE iap_purchases SET created_at=now()-interval '5 minutes' WHERE transaction_id = ANY($1)", toks); err != nil {
@@ -174,14 +174,14 @@ func TestIAPBeginTimeouts(t *testing.T) {
 func TestIAPRefundSurvivesStageDeadline(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
-	y := e.shelfToken(token, 2027)
-	e.shelfToken(token, 2027)
+	y := e.oneTimeToken(token, 2027)
+	e.oneTimeToken(token, 2027)
 	a, b := iapTestID(t, "g1"), iapTestID(t, "g2")
-	e.google.Purchases[a] = e.shelfPurchase(a, y)
-	e.google.Purchases[b] = e.shelfPurchase(b, y)
-	e.submit(token, "google", e.shelf, a, false)
+	e.google.Purchases[a] = e.oneTimePurchase(a, y)
+	e.google.Purchases[b] = e.oneTimePurchase(b, y)
+	e.submit(token, "google", e.oneTime, a, false)
 	e.google.RefundErr = errors.New("구글 장애")
-	if code, body := e.submit(token, "google", e.shelf, b, false); code != 200 || body["overCap"] != true || body["autoRefund"] != false {
+	if code, body := e.submit(token, "google", e.oneTime, b, false); code != 200 || body["overCap"] != true || body["autoRefund"] != false {
 		t.Fatalf("상한 넘긴 구매가 환불 대기로 남지 않음: %d %v", code, body)
 	}
 	e.google.RefundErr = nil
@@ -207,14 +207,14 @@ func TestIAPRateLimitKeepsAttempts(t *testing.T) {
 	account := e.accountToken(token)
 
 	// 환불을 기다리는 상한 넘김 구매(첫 요청은 구글 장애로 실패, 시도 1번)
-	y := e.shelfToken(token, 2027)
-	e.shelfToken(token, 2027)
+	y := e.oneTimeToken(token, 2027)
+	e.oneTimeToken(token, 2027)
 	a, b := iapTestID(t, "g1"), iapTestID(t, "g2")
-	e.google.Purchases[a] = e.shelfPurchase(a, y)
-	e.google.Purchases[b] = e.shelfPurchase(b, y)
-	e.submit(token, "google", e.shelf, a, false)
+	e.google.Purchases[a] = e.oneTimePurchase(a, y)
+	e.google.Purchases[b] = e.oneTimePurchase(b, y)
+	e.submit(token, "google", e.oneTime, a, false)
 	e.google.RefundErr = errors.New("구글 장애")
-	e.submit(token, "google", e.shelf, b, false)
+	e.submit(token, "google", e.oneTime, b, false)
 	e.google.RefundErr = nil
 	if _, err := e.db.Exec(e.ctx, "UPDATE iap_purchases SET updated_at=now()-interval '1 hour' WHERE transaction_id=$1", b); err != nil {
 		t.Fatal(err)
@@ -310,9 +310,9 @@ func TestIAPConfirmSurvivesStageDeadline(t *testing.T) {
 		t.Fatal(err)
 	}
 	tok := iapTestID(t, "tok")
-	e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2026))
+	e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
 	e.google.ConfirmErr = errors.New("503")
-	e.submit(token, "google", e.shelf, tok, false)
+	e.submit(token, "google", e.oneTime, tok, false)
 	e.google.ConfirmErr = nil
 	if _, err := e.db.Exec(e.ctx, "UPDATE iap_purchases SET created_at=now()-interval '5 minutes' WHERE transaction_id=$1", tok); err != nil {
 		t.Fatal(err)
@@ -333,8 +333,8 @@ func TestIAPCatchUpAfterRest(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
 	id := iapTestID(t, "tok")
-	e.google.Purchases[id] = e.shelfPurchase(id, e.shelfToken(token, 2026))
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 200 {
+	e.google.Purchases[id] = e.oneTimePurchase(id, e.oneTimeToken(token, 2026))
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 200 {
 		t.Fatalf("제출 %d %v", code, body)
 	}
 	e.google.VoidedList = []iap.VoidedPurchase{{Token: id, OrderID: "GPA." + id, VoidedAt: time.Now().Add(-time.Hour)}}
@@ -355,8 +355,8 @@ func TestIAPListRestDoesNotBlockSubmit(t *testing.T) {
 	token, _ := e.user()
 	e.google.ListRestUntil = time.Now().Add(time.Hour)
 	id := iapTestID(t, "tok")
-	e.google.Purchases[id] = e.shelfPurchase(id, e.shelfToken(token, 2026))
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 200 || shelvesIn(body, 2026) != 2 {
+	e.google.Purchases[id] = e.oneTimePurchase(id, e.oneTimeToken(token, 2026))
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 200 || unitsIn(body, 2026) != 2 {
 		t.Fatalf("목록이 쉬는 동안 제출이 막힘: %d %v", code, body)
 	}
 }
@@ -366,8 +366,8 @@ func TestIAPRefundPurchaseSurvivesStageDeadline(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
 	id := iapTestID(t, "tok")
-	e.google.Purchases[id] = e.shelfPurchase(id, e.shelfToken(token, 2026))
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 200 {
+	e.google.Purchases[id] = e.oneTimePurchase(id, e.oneTimeToken(token, 2026))
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 200 {
 		t.Fatalf("제출 %d %v", code, body)
 	}
 	e.google.Delay = 500 * time.Millisecond

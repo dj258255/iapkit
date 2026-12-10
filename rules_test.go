@@ -32,8 +32,8 @@ func TestIAPRulesWithoutTarget(t *testing.T) {
 	buy := func(target string) (int, map[string]any) {
 		t.Helper()
 		id := iapTestID(t, "tok")
-		e.google.Purchases[id] = e.shelfPurchase(id, acct)
-		return e.call("POST", "/iap/purchases", token, map[string]any{"route": "google", "productId": e.shelf, "proof": id, "target": target})
+		e.google.Purchases[id] = e.oneTimePurchase(id, acct)
+		return e.call("POST", "/iap/purchases", token, map[string]any{"route": "google", "productId": e.oneTime, "proof": id, "target": target})
 	}
 	for i, want := range []float64{2, 4, 6} {
 		code, body = buy("")
@@ -47,13 +47,13 @@ func TestIAPRulesWithoutTarget(t *testing.T) {
 	}
 	// 결제 의도 없이 산 거래도 대상 없는 상품으로 받는다(대상을 모르는 거래가 생기지 않는다)
 	id := iapTestID(t, "plain")
-	e.google.Purchases[id] = e.shelfPurchase(id, e.accountToken(token))
-	if code, body = e.submit(token, "google", e.shelf, id, false); code != 200 || body["target"] != "" {
+	e.google.Purchases[id] = e.oneTimePurchase(id, e.accountToken(token))
+	if code, body = e.submit(token, "google", e.oneTime, id, false); code != 200 || body["target"] != "" {
 		t.Fatalf("결제 의도 없이 산 거래: %d %v", code, body)
 	}
 
 	// 상한 3: 2 + 2는 넘는다. 계정 하나가 대상 하나('')다
-	e.srv.IAPRules = Rules{Cap: 3, Hold: covebookIAPRules.Hold}
+	e.srv.IAPRules = Rules{Cap: 3, Hold: testRules.Hold}
 	other, _ := e.user()
 	code, body = e.call("POST", "/iap/intent", other, map[string]any{"units": 2})
 	if code != 200 || body["reservation"] == nil {

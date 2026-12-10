@@ -30,9 +30,9 @@ func TestLedgerUnitsFollowGrantAndRefund(t *testing.T) {
 	if n := units(); n != 0 {
 		t.Fatalf("사기 전 수량 %d", n)
 	}
-	p := e.shelfPurchase(iapTestID(t, "ledger"), e.shelfToken(token, 2026))
+	p := e.oneTimePurchase(iapTestID(t, "ledger"), e.oneTimeToken(token, 2026))
 	e.google.Purchases[p.TransactionID] = p
-	if code, body := e.submit(token, "google", e.shelf, p.TransactionID, false); code != 200 {
+	if code, body := e.submit(token, "google", e.oneTime, p.TransactionID, false); code != 200 {
 		t.Fatalf("제출 %d %v", code, body)
 	}
 	if n := units(); n != 2 {
@@ -60,9 +60,9 @@ func TestLedgerUnitsFollowGrantAndRefund(t *testing.T) {
 func TestLedgerLockHoldsBackRefund(t *testing.T) {
 	e := newIAPEnv(t)
 	token, user := e.user()
-	p := e.shelfPurchase(iapTestID(t, "ledgerlock"), e.shelfToken(token, 2026))
+	p := e.oneTimePurchase(iapTestID(t, "ledgerlock"), e.oneTimeToken(token, 2026))
 	e.google.Purchases[p.TransactionID] = p
-	if code, body := e.submit(token, "google", e.shelf, p.TransactionID, false); code != 200 {
+	if code, body := e.submit(token, "google", e.oneTime, p.TransactionID, false); code != 200 {
 		t.Fatalf("제출 %d %v", code, body)
 	}
 	app, err := e.db.Begin(e.ctx)

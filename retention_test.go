@@ -6,7 +6,7 @@ import (
 )
 
 // 보관 기간이 지난 기록 지우기: 탈퇴로 연결이 끊긴 줄만, 5년이 지난 것만 지운다. 살아 있는 계정의 줄은 오래돼도 남는다.
-// 지운 선반 거래가 다른 계정으로 다시 제출돼도 선반을 주지 않는다.
+// 지운 한 번 사는 상품 거래가 다른 계정으로 다시 제출돼도 한 번 사는 상품을 주지 않는다.
 func TestIAPPurgeOldRecords(t *testing.T) {
 	e := newIAPEnv(t)
 	// 테이블에 다른 시험이 남긴 오래된 줄이 없게 이 시험이 만든 줄만 센다
@@ -14,8 +14,8 @@ func TestIAPPurgeOldRecords(t *testing.T) {
 	live, liveID := e.user()
 	buy := func(token, tok string) {
 		t.Helper()
-		e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2026))
-		if code, body := e.submit(token, "google", e.shelf, tok, false); code != 200 || body["status"] != "granted" {
+		e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
+		if code, body := e.submit(token, "google", e.oneTime, tok, false); code != 200 || body["status"] != "granted" {
 			t.Fatalf("구매: %d %v", code, body)
 		}
 	}
@@ -107,22 +107,22 @@ func TestIAPPurgeOldRecords(t *testing.T) {
 			t.Fatalf("%s: 남음=%v, 기대=%v", name, !c.want, c.want)
 		}
 	}
-	// 살아 있는 계정의 선반은 그대로다
-	if code, body := e.call("GET", "/iap/me", live, nil); code != 200 || shelvesIn(body, 2026) != 2 {
-		t.Fatalf("살아 있는 계정의 선반: %d %v", code, body)
+	// 살아 있는 계정의 한 번 사는 상품은 그대로다
+	if code, body := e.call("GET", "/iap/me", live, nil); code != 200 || unitsIn(body, 2026) != 2 {
+		t.Fatalf("살아 있는 계정의 한 번 사는 상품: %d %v", code, body)
 	}
-	// 지운 거래를 다른 계정이 다시 제출해도 선반을 주지 않는다(계정 연결 값이 지워진 계정의 것)
+	// 지운 거래를 다른 계정이 다시 제출해도 한 번 사는 상품을 주지 않는다(계정 연결 값이 지워진 계정의 것)
 	thief, _ := e.user()
-	code, body := e.submit(thief, "google", e.shelf, oldGone, false)
-	if shelvesIn(body, 2026) != 0 || body["status"] == "granted" {
-		t.Fatalf("지운 거래로 선반을 줌: %d %v", code, body)
+	code, body := e.submit(thief, "google", e.oneTime, oldGone, false)
+	if unitsIn(body, 2026) != 0 || body["status"] == "granted" {
+		t.Fatalf("지운 거래로 한 번 사는 상품을 줌: %d %v", code, body)
 	}
 	// 계정 연결 값이 없는 거래는 검증을 그대로 통과한다. 지워진 뒤 다시 와도 보관 기간보다 오래돼 주지 않는다
 	bare := iapTestID(t, "bare-old")
-	p := e.shelfPurchase(bare, "")
+	p := e.oneTimePurchase(bare, "")
 	p.PurchasedAt = time.Now().UTC().AddDate(-5, 0, -2)
 	e.google.Purchases[bare] = p
-	if code, body = e.submitYear(thief, "google", e.shelf, bare, 2026); code != 409 || errCode(body) != "iap_too_old" {
+	if code, body = e.submitYear(thief, "google", e.oneTime, bare, 2026); code != 409 || errCode(body) != "iap_too_old" {
 		t.Fatalf("연결 값 없는 오래된 거래: %d %v", code, body)
 	}
 	if has("iap_purchases", "transaction_id", bare) {
@@ -134,11 +134,11 @@ func TestIAPPurgeOldRecords(t *testing.T) {
 		t.Fatal("보관 기간 경계가 틀림")
 	}
 	recent := iapTestID(t, "bare-recent")
-	e.google.Purchases[recent] = e.shelfPurchase(recent, "")
-	if code, body = e.submitYear(thief, "google", e.shelf, recent, 2027); code != 200 || body["status"] != "granted" {
+	e.google.Purchases[recent] = e.oneTimePurchase(recent, "")
+	if code, body = e.submitYear(thief, "google", e.oneTime, recent, 2027); code != 200 || body["status"] != "granted" {
 		t.Fatalf("연결 값 없는 최근 거래: %d %v", code, body)
 	}
-	if code, body = e.call("GET", "/iap/me", thief, nil); code != 200 || shelvesIn(body, 2026) != 0 {
-		t.Fatalf("다시 제출한 계정의 선반: %d %v", code, body)
+	if code, body = e.call("GET", "/iap/me", thief, nil); code != 200 || unitsIn(body, 2026) != 0 {
+		t.Fatalf("다시 제출한 계정의 한 번 사는 상품: %d %v", code, body)
 	}
 }

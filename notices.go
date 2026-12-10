@@ -72,7 +72,7 @@ func iapNotePurchaseDone(ctx context.Context, q dbtx, user userID, kind iap.Kind
 	return iapWriteNotice(ctx, q, user, noticePurchaseDone, p.Env, "purchase_done:"+string(p.Route)+":"+iapTransactionKey(kind, p), params)
 }
 
-// iapGrant는 한 번 사는 상품 하나가 어느 대상에 얼마를 줬는지다(책장 한켠: 어느 해 책장에 몇 칸).
+// iapGrant는 한 번 사는 상품 하나가 어느 대상에 얼마를 줬는지다(예: 어느 연도에 몇 칸).
 type iapGrant struct {
 	Units   int    // 상품이 주는 수량
 	Target  string // 받은 대상. 대상이 없는 앱은 빈 값

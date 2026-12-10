@@ -32,7 +32,7 @@ type Kind string
 
 const (
 	KindSubscription Kind = "subscription"
-	KindProduct      Kind = "product" // 한 번 사는 상품 (책장 한켠: 추가 선반)
+	KindProduct      Kind = "product" // 한 번 사는 상품 (예: 코인 묶음, 광고 제거)
 )
 
 // State는 지급 판단에 쓰는 거래 상태다. 구독 만료는 여기 없다. ExpiresAt과 서버 시계로 따로 본다(ADR-0002 D23).

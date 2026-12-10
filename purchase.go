@@ -64,7 +64,7 @@ func StoresFromEnv() map[iap.Route]iap.Store {
 
 // SandboxFromEnv는 샌드박스 스위치(IAP_ALLOW_SANDBOX=1)다. 샌드박스(TestFlight, 심사, 시험 계정) 거래에도 지급한다.
 // 기본은 꺼짐이다. 켜 두면 실제로 결제하지 않은 사람이 운영 권한을 받는다(조사 종합 6-1장, 이슈 #31).
-// 책장 한켠은 운영에서도 계속 켠다(2026-11-26 결정, 이슈 #31: TestFlight 참가자에게도 선반을 준다). 샌드박스 거래는 env로 따로 남아 매출에서 빠진다. 끄면 전에 준 샌드박스 권한도 함께 사라진다.
+// 앱에 따라 운영에서도 계속 켠다(이슈 #31: TestFlight 참가자에게도 한 번 사는 상품을 준다). 샌드박스 거래는 env로 따로 남아 매출에서 빠진다. 끄면 전에 준 샌드박스 권한도 함께 사라진다.
 func SandboxFromEnv() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("IAP_ALLOW_SANDBOX"))) {
 	case "1", "true", "on", "yes":
@@ -213,8 +213,8 @@ func (s *Kit) iapMe(w http.ResponseWriter, r *http.Request) error {
 }
 
 // iapStatus는 지금 가진 것을 테이블에서 계산한다. 따로 저장한 값이 없다(D5).
-//   - entitlements: 지금 유효한 구독이 주는 권한 이름 목록(책장 한켠: ["plus"] 또는 [])
-//   - unitsByTarget: 대상마다 산 수량(책장 한켠: {"2026": 2}). 산 것이 없는 대상은 없다. 수량은 capPerTarget을 넘지 않는다
+//   - entitlements: 지금 유효한 구독이 주는 권한 이름 목록(예: ["plus"] 또는 [])
+//   - unitsByTarget: 대상마다 산 수량(예: {"2026": 2}). 산 것이 없는 대상은 없다. 수량은 capPerTarget을 넘지 않는다
 //   - capPerTarget: 대상 하나의 상한. 0이면 상한이 없다
 func (s *Kit) iapStatus(ctx context.Context, user userID) (map[string]any, error) {
 	entitlements, units, err := iapEntitlements(ctx, s.DB, user, s.IAPSandbox, s.IAPRules.Cap)

@@ -148,16 +148,16 @@ func TestAuthKindMismatch(t *testing.T) {
 }
 
 // 한 번 사는 상품: 계정 연결 값 → 제출 → 지급 → 같은 거래 다시 제출 → 환불 회수 → 되돌림
-func TestUUIDShelfSubmitGrantRefund(t *testing.T) {
+func TestUUIDOneTimeSubmitGrantRefund(t *testing.T) {
 	e := newUUIDEnv(t)
 	token, id := e.uuidUser()
-	account := e.shelfToken(token, 2026)
+	account := e.oneTimeToken(token, 2026)
 	tok := iapTestID(t, "tok")
-	p := e.shelfPurchase(tok, account)
+	p := e.oneTimePurchase(tok, account)
 	e.google.Purchases[tok] = p
 
-	code, body := e.submit(token, "google", e.shelf, tok, false)
-	if code != 200 || body["status"] != "granted" || shelvesIn(body, 2026) != 2 {
+	code, body := e.submit(token, "google", e.oneTime, tok, false)
+	if code != 200 || body["status"] != "granted" || unitsIn(body, 2026) != 2 {
 		t.Fatalf("지급: %d %v", code, body)
 	}
 	var owner string
@@ -165,12 +165,12 @@ func TestUUIDShelfSubmitGrantRefund(t *testing.T) {
 		t.Fatalf("원장의 주인 %q(기대 %q): %v", owner, id, err)
 	}
 	// 같은 거래를 다시 내면 더 주지 않는다(중복 제출)
-	if code, body = e.submit(token, "google", e.shelf, tok, false); code != 200 || body["status"] != "already" || shelvesIn(body, 2026) != 2 {
+	if code, body = e.submit(token, "google", e.oneTime, tok, false); code != 200 || body["status"] != "already" || unitsIn(body, 2026) != 2 {
 		t.Fatalf("다시 제출: %d %v", code, body)
 	}
 	// 다른 UUID 유저는 가져가지 못한다
 	thief, _ := e.uuidUser()
-	if code, body = e.submit(thief, "google", e.shelf, tok, true); code != 409 || errCode(body) != "iap_other_account" {
+	if code, body = e.submit(thief, "google", e.oneTime, tok, true); code != 409 || errCode(body) != "iap_other_account" {
 		t.Fatalf("남의 구매: %d %v", code, body)
 	}
 	// 앱 쪽 API: 문자열, uuid.UUID 둘 다 받고 종류가 틀리면 오류
@@ -211,29 +211,29 @@ func TestUUIDShelfSubmitGrantRefund(t *testing.T) {
 	if changed, _, err := e.srv.iapApplyPurchaseState(e.ctx, iap.RouteGoogle, key, iap.StateRevoked, time.Now().UTC()); err != nil || !changed {
 		t.Fatalf("환불 반영: %v %v", changed, err)
 	}
-	if shelvesIn(e.me(token), 2026) != 0 {
+	if unitsIn(e.me(token), 2026) != 0 {
 		t.Fatalf("환불 뒤 칸: %v", e.me(token)["unitsByTarget"])
 	}
 	// 구글은 환불 표시를 되살리지 않는다(기존 규칙). 애플은 거래마다 환불 여부를 알려 주므로 환불과 되돌림이 모두 반영된다
 	txn := iapTestID(t, "atxn")
-	ap := e.shelfPurchase(txn, e.shelfToken(token, 2026))
+	ap := e.oneTimePurchase(txn, e.oneTimeToken(token, 2026))
 	ap.Route, ap.TransactionID, ap.Acknowledged = iap.RouteApple, txn, true
 	e.apple.Purchases[txn] = ap
-	if code, body := e.submit(token, "apple", e.shelf, txn, false); code != 200 || shelvesIn(body, 2026) != 2 {
+	if code, body := e.submit(token, "apple", e.oneTime, txn, false); code != 200 || unitsIn(body, 2026) != 2 {
 		t.Fatalf("애플 지급: %d %v", code, body)
 	}
 	ap.State = iap.StateRevoked
 	e.apple.Purchases[txn] = ap
 	e.notify("apple", iap.Notice{ID: iapTestID(t, "r2"), Type: "REFUND", Target: &iap.Ref{Kind: iap.KindProduct, ID: txn}}, "")
 	e.sweep()
-	if shelvesIn(e.me(token), 2026) != 0 {
+	if unitsIn(e.me(token), 2026) != 0 {
 		t.Fatalf("애플 환불 뒤 칸: %v", e.me(token)["unitsByTarget"])
 	}
 	ap.State = iap.StatePaid
 	e.apple.Purchases[txn] = ap
 	e.notify("apple", iap.Notice{ID: iapTestID(t, "r3"), Type: "REFUND_REVERSED", Target: &iap.Ref{Kind: iap.KindProduct, ID: txn}}, "")
 	e.sweep()
-	if shelvesIn(e.me(token), 2026) != 2 {
+	if unitsIn(e.me(token), 2026) != 2 {
 		t.Fatalf("애플 환불 되돌림 뒤 칸: %v", e.me(token)["unitsByTarget"])
 	}
 	// 구독 환불
@@ -258,12 +258,12 @@ func TestUUIDOverCap(t *testing.T) {
 	token, _ := e.uuidUser()
 	for i := 0; i < 2; i++ {
 		tok := iapTestID(t, fmt.Sprintf("cap%d", i))
-		e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2026))
-		code, body := e.submit(token, "google", e.shelf, tok, false)
+		e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
+		code, body := e.submit(token, "google", e.oneTime, tok, false)
 		if code != 200 {
 			t.Fatalf("%d번째: %d %v", i, code, body)
 		}
-		if i == 1 && (body["overCap"] != true || shelvesIn(body, 2026) != 2) {
+		if i == 1 && (body["overCap"] != true || unitsIn(body, 2026) != 2) {
 			t.Fatalf("상한(3칸)을 넘은 둘째 거래(2칸씩)가 그대로 지급됨: %v", body)
 		}
 	}
@@ -330,13 +330,13 @@ func TestUUIDNotifyRefund(t *testing.T) {
 	e := newUUIDEnv(t)
 	token, _ := e.uuidUser()
 	tok := iapTestID(t, "tok")
-	e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2026))
-	if code, body := e.submit(token, "google", e.shelf, tok, false); code != 200 {
+	e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
+	if code, body := e.submit(token, "google", e.oneTime, tok, false); code != 200 {
 		t.Fatalf("지급: %d %v", code, body)
 	}
 	e.notify("google", iap.Notice{ID: iapTestID(t, "r"), Type: "voided/2", Voided: true, OrderID: "GPA.x", Target: &iap.Ref{Kind: iap.KindProduct, ID: tok}}, "Bearer pubsub")
 	e.sweep()
-	if shelvesIn(e.me(token), 2026) != 0 {
+	if unitsIn(e.me(token), 2026) != 0 {
 		t.Fatalf("환불 알림 뒤 칸: %v", e.me(token)["unitsByTarget"])
 	}
 	// 환불 고지가 그 유저에게 쓰였다(user_id가 UUID로 들어감)
@@ -354,7 +354,7 @@ func TestUUIDOwnerGone(t *testing.T) {
 		payer, payerID := e.uuidUser()
 		other, _ := e.uuidUser()
 		id := iapTestID(t, "gone-"+route)
-		p := e.shelfPurchase(id, e.shelfToken(payer, 2026))
+		p := e.oneTimePurchase(id, e.oneTimeToken(payer, 2026))
 		if route == "google" {
 			e.google.Purchases[id] = p
 		} else {
@@ -364,9 +364,9 @@ func TestUUIDOwnerGone(t *testing.T) {
 		if _, err := e.db.Exec(e.ctx, "DELETE FROM users WHERE id=$1", payerID); err != nil {
 			t.Fatal(err)
 		}
-		code, body := e.submit(other, route, e.shelf, id, false)
+		code, body := e.submit(other, route, e.oneTime, id, false)
 		if code != 409 || errCode(body) != "iap_owner_gone" {
-			t.Fatalf("%s 주인 없는 선반: %d %v", route, code, body)
+			t.Fatalf("%s 주인 없는 한 번 사는 상품: %d %v", route, code, body)
 		}
 		var owner *string
 		var requested bool
@@ -379,11 +379,11 @@ func TestUUIDOwnerGone(t *testing.T) {
 		if requested != (route == "google") || iapTestHas(e.google.Refunded, p.TransactionID) != (route == "google") {
 			t.Fatalf("%s 환불 요청 %v, 구글 환불 %v", route, requested, e.google.Refunded)
 		}
-		if _, me := e.call("GET", "/iap/me", other, nil); shelvesIn(me, 2026) != 0 {
+		if _, me := e.call("GET", "/iap/me", other, nil); unitsIn(me, 2026) != 0 {
 			t.Fatalf("%s 낸 계정에 칸이 생김: %v", route, me)
 		}
 		before := len(e.google.Refunded)
-		if code, body := e.submit(other, route, e.shelf, id, false); code != 409 || errCode(body) != "iap_owner_gone" || len(e.google.Refunded) != before {
+		if code, body := e.submit(other, route, e.oneTime, id, false); code != 409 || errCode(body) != "iap_owner_gone" || len(e.google.Refunded) != before {
 			t.Fatalf("%s 다시 제출: %d %v 환불 %d→%d", route, code, body, before, len(e.google.Refunded))
 		}
 	}
@@ -411,8 +411,8 @@ func TestUUIDAdmin(t *testing.T) {
 	t.Setenv("ADMIN_TOKEN", "test-admin-token")
 	token, id := e.uuidUser()
 	tok := iapTestID(t, "tok")
-	e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2026))
-	if code, body := e.submit(token, "google", e.shelf, tok, false); code != 200 {
+	e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
+	if code, body := e.submit(token, "google", e.oneTime, tok, false); code != 200 {
 		t.Fatalf("지급: %d %v", code, body)
 	}
 	code, out, raw := e.admin("GET", "/admin/iap/users/"+id, "test-admin-token")
@@ -457,8 +457,8 @@ func TestUUIDIntentAndLists(t *testing.T) {
 	}
 	e.release(token, body)
 	tok := iapTestID(t, "tok")
-	e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2026))
-	if code, body = e.submit(token, "google", e.shelf, tok, false); code != 200 {
+	e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
+	if code, body = e.submit(token, "google", e.oneTime, tok, false); code != 200 {
 		t.Fatalf("지급: %d %v", code, body)
 	}
 	if code, body = e.call("GET", "/iap/purchases", token, nil); code != 200 {

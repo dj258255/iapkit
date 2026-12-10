@@ -164,7 +164,7 @@ func (s *Kit) user(w http.ResponseWriter, r *http.Request) (userID, error) {
 // adminOK는 운영자 요청인지다.
 func (s *Kit) adminOK(r *http.Request) bool { return s.Admin != nil && s.Admin(r) }
 
-// --- HTTP 도우미. 오류 응답 모양은 {"error":{"code","message"}}다(책장 한켠 서버와 같다).
+// --- HTTP 도우미. 오류 응답 모양은 {"error":{"code","message"}}다.
 
 type apiError struct {
 	status        int

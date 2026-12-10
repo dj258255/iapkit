@@ -19,15 +19,15 @@ import (
 
 // 구매 검증 API 시험. 실제 PostgreSQL과 가짜 스토어(iap.Fake)를 쓴다.
 type iapEnv struct {
-	srv    *Kit
-	t      *testing.T
-	ctx    context.Context
-	db     *pgxpool.Pool
-	h      http.Handler
-	apple  *iap.Fake
-	google *iap.FakeRefunder // 구글은 개발자가 환불할 수 있다
-	shelf  string            // 선반 상품 ID (칸 2개. 시험에서 3칸 넘김을 보려고 1칸·3칸이 아니라 2칸으로 둔다)
-	plus   string            // 구독 상품 ID
+	srv     *Kit
+	t       *testing.T
+	ctx     context.Context
+	db      *pgxpool.Pool
+	h       http.Handler
+	apple   *iap.Fake
+	google  *iap.FakeRefunder // 구글은 개발자가 환불할 수 있다
+	oneTime string            // 한 번 사는 상품 ID (칸 2개. 시험에서 3칸 넘김을 보려고 1칸·3칸이 아니라 2칸으로 둔다)
+	plus    string            // 구독 상품 ID
 }
 
 func newIAPEnv(t *testing.T) *iapEnv {
@@ -37,12 +37,12 @@ func newIAPEnv(t *testing.T) *iapEnv {
 
 // newIAPEnvOn은 이미 Migrate가 끝난 DB 위에 시험 환경을 만든다. opts는 Kit에도 준다(사용자 테이블 설정)
 func newIAPEnvOn(t *testing.T, ctx context.Context, db *pgxpool.Pool, opts ...Option) *iapEnv {
-	e := &iapEnv{t: t, ctx: ctx, db: db, shelf: iapTestID(t, "shelf"), plus: iapTestID(t, "plus"),
+	e := &iapEnv{t: t, ctx: ctx, db: db, oneTime: iapTestID(t, "com.example.item"), plus: iapTestID(t, "plus"),
 		apple:  &iap.Fake{R: iap.RouteApple, App: "com.example.app", Purchases: map[string]iap.Purchase{}},
 		google: &iap.FakeRefunder{Fake: &iap.Fake{R: iap.RouteGoogle, App: "com.example.app", Purchases: map[string]iap.Purchase{}}}}
 	for _, route := range []string{"apple", "google"} {
 		if _, err := db.Exec(ctx, `INSERT INTO iap_products(route,product_id,kind,entitlement,units) VALUES
-			($1,$2,'product',NULL,2), ($1,$3,'subscription','plus',NULL)`, route, e.shelf, e.plus); err != nil {
+			($1,$2,'product',NULL,2), ($1,$3,'subscription','plus',NULL)`, route, e.oneTime, e.plus); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -97,9 +97,9 @@ func (e *iapEnv) accountToken(token string) string {
 	return body["accountToken"].(string)
 }
 
-// shelfToken은 그 해 책장의 선반을 사려는 결제 의도를 남기고, 스토어에 넘길 계정 연결 값을 받는다.
-// 상한을 잡는 예약은 바로 끝낸다(의도만 남는다). 다음 shelfToken 전에 제출해야 그 해로 들어간다(가장 새 의도가 쓰인다)
-func (e *iapEnv) shelfToken(token string, year int) string {
+// oneTimeToken은 그 해 대상의 한 번 사는 상품을 사려는 결제 의도를 남기고, 스토어에 넘길 계정 연결 값을 받는다.
+// 상한을 잡는 예약은 바로 끝낸다(의도만 남는다). 다음 oneTimeToken 전에 제출해야 그 해로 들어간다(가장 새 의도가 쓰인다)
+func (e *iapEnv) oneTimeToken(token string, year int) string {
 	e.t.Helper()
 	code, body := e.call("POST", "/iap/intent", token, map[string]any{"target": iapY(year)})
 	if code != 200 {
@@ -143,8 +143,8 @@ func plusIn(body map[string]any) bool {
 	return false
 }
 
-// shelvesIn은 응답의 unitsByTarget에서 그 해 칸 수를 꺼낸다. 없으면 0이다.
-func shelvesIn(body map[string]any, year int) float64 {
+// unitsIn은 응답의 unitsByTarget에서 그 해 칸 수를 꺼낸다. 없으면 0이다.
+func unitsIn(body map[string]any, year int) float64 {
 	m, _ := body["unitsByTarget"].(map[string]any)
 	n, _ := m[strconv.Itoa(year)].(float64)
 	return n
@@ -157,8 +157,8 @@ func errCode(body map[string]any) string {
 	return ""
 }
 
-func (e *iapEnv) shelfPurchase(id, accountToken string) iap.Purchase {
-	return iap.Purchase{Route: iap.RouteGoogle, TransactionID: "GPA." + id, OriginalTransactionID: id, BundleID: "com.example.app", ProductID: e.shelf,
+func (e *iapEnv) oneTimePurchase(id, accountToken string) iap.Purchase {
+	return iap.Purchase{Route: iap.RouteGoogle, TransactionID: "GPA." + id, OriginalTransactionID: id, BundleID: "com.example.app", ProductID: e.oneTime,
 		AccountToken: accountToken, State: iap.StatePaid, Env: iap.EnvProduction, PurchasedAt: time.Now().UTC()}
 }
 
@@ -208,9 +208,9 @@ func TestIAPMe(t *testing.T) {
 			t.Fatal("상품 목록에 가격이 있음")
 		}
 		switch p["productId"] {
-		case e.shelf:
+		case e.oneTime:
 			if p["kind"] != "product" || p["units"] != float64(2) {
-				t.Fatalf("선반 상품: %v", p)
+				t.Fatalf("한 번 사는 상품: %v", p)
 			}
 			mine++
 		case e.plus:
@@ -225,30 +225,30 @@ func TestIAPMe(t *testing.T) {
 	}
 }
 
-func TestIAPShelfPurchase(t *testing.T) {
+func TestIAPOneTimePurchase(t *testing.T) {
 	e := newIAPEnv(t)
 	token, user := e.user()
-	account := e.shelfToken(token, 2026)
+	account := e.oneTimeToken(token, 2026)
 	id := iapTestID(t, "tok")
 
 	// 스토어에 없는 구매
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 404 || errCode(body) != "iap_purchase_not_found" {
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 404 || errCode(body) != "iap_purchase_not_found" {
 		t.Fatalf("없는 구매: %d %v", code, body)
 	}
 	// 스토어 장애: 지급하지 않고 503. 원장에 아무것도 남지 않는다
-	e.google.Purchases[id] = e.shelfPurchase(id, account)
+	e.google.Purchases[id] = e.oneTimePurchase(id, account)
 	e.google.Err = errors.New("timeout")
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 503 || errCode(body) != "iap_store_unavailable" {
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 503 || errCode(body) != "iap_store_unavailable" {
 		t.Fatalf("스토어 장애: %d %v", code, body)
 	}
-	if _, shelves, _ := iapEntitlements(e.ctx, e.db, intUser(user), false, 3); len(shelves) != 0 {
+	if _, byTarget, _ := iapEntitlements(e.ctx, e.db, intUser(user), false, 3); len(byTarget) != 0 {
 		t.Fatal("스토어 장애인데 지급됨")
 	}
 	e.google.Err = nil
 
 	// 정상 지급. 커밋 뒤 스토어 확인이 불리고 기록된다
-	code, body := e.submit(token, "google", e.shelf, id, false)
-	if code != 200 || body["status"] != "granted" || shelvesIn(body, 2026) != 2 {
+	code, body := e.submit(token, "google", e.oneTime, id, false)
+	if code != 200 || body["status"] != "granted" || unitsIn(body, 2026) != 2 {
 		t.Fatalf("지급: %d %v", code, body)
 	}
 	if len(e.google.Confirmed) != 1 || e.google.Confirmed[0] != id {
@@ -259,33 +259,33 @@ func TestIAPShelfPurchase(t *testing.T) {
 		t.Fatalf("확인 시각이 안 남음: %v %v", confirmed, err)
 	}
 	// 같은 구매를 다시 내면 성공으로 답하고 더 주지 않는다
-	if code, body = e.submit(token, "google", e.shelf, id, false); code != 200 || body["status"] != "already" || shelvesIn(body, 2026) != 2 {
+	if code, body = e.submit(token, "google", e.oneTime, id, false); code != 200 || body["status"] != "already" || unitsIn(body, 2026) != 2 {
 		t.Fatalf("다시 제출: %d %v", code, body)
 	}
 	// 다른 유저가 같은 구매를 내면 거절. 한 번 사는 상품은 복원으로도 옮기지 않는다
 	thief, _ := e.user()
 	e.accountToken(thief)
 	for _, restore := range []bool{false, true} {
-		if code, body = e.submit(thief, "google", e.shelf, id, restore); code != 409 || errCode(body) != "iap_other_account" {
+		if code, body = e.submit(thief, "google", e.oneTime, id, restore); code != 409 || errCode(body) != "iap_other_account" {
 			t.Fatalf("남의 구매(restore=%v): %d %v", restore, code, body)
 		}
 	}
 	// 계정 연결 값이 남의 것인 새 구매도 거절
 	id2 := iapTestID(t, "tok2")
-	e.google.Purchases[id2] = e.shelfPurchase(id2, account)
-	if code, body = e.submit(thief, "google", e.shelf, id2, false); code != 409 {
+	e.google.Purchases[id2] = e.oneTimePurchase(id2, account)
+	if code, body = e.submit(thief, "google", e.oneTime, id2, false); code != 409 {
 		t.Fatalf("남의 값: %d %v", code, body)
 	}
 	// 계정 연결 값이 UUID 모양이 아닌 구매: 요청이 실패하지 않고, 남의 값으로 보아 거절한다
 	odd := iapTestID(t, "odd")
-	e.google.Purchases[odd] = e.shelfPurchase(odd, "uuid가-아닌-값")
-	if code, body = e.submit(thief, "google", e.shelf, odd, false); code != 409 || errCode(body) != "iap_other_account" {
+	e.google.Purchases[odd] = e.oneTimePurchase(odd, "uuid가-아닌-값")
+	if code, body = e.submit(thief, "google", e.oneTime, odd, false); code != 409 || errCode(body) != "iap_other_account" {
 		t.Fatalf("UUID가 아닌 값: %d %v", code, body)
 	}
-	// 계정 연결 값이 빈 구매(앱 밖 구매)는 낸 사람에게, 앱이 보낸 연도 책장에 준다
+	// 계정 연결 값이 빈 구매(앱 밖 구매)는 낸 사람에게, 앱이 보낸 연도 대상에 준다
 	id3 := iapTestID(t, "tok3")
-	e.google.Purchases[id3] = e.shelfPurchase(id3, "")
-	if code, body = e.submitYear(thief, "google", e.shelf, id3, 2026); code != 200 || shelvesIn(body, 2026) != 2 {
+	e.google.Purchases[id3] = e.oneTimePurchase(id3, "")
+	if code, body = e.submitYear(thief, "google", e.oneTime, id3, 2026); code != 200 || unitsIn(body, 2026) != 2 {
 		t.Fatalf("빈 값: %d %v", code, body)
 	}
 }
@@ -293,10 +293,10 @@ func TestIAPShelfPurchase(t *testing.T) {
 func TestIAPRejections(t *testing.T) {
 	e := newIAPEnv(t)
 	token, user := e.user()
-	account := e.shelfToken(token, 2026)
+	account := e.oneTimeToken(token, 2026)
 	put := func(change func(*iap.Purchase)) string {
 		id := iapTestID(t, "tok")
-		p := e.shelfPurchase(id, account)
+		p := e.oneTimePurchase(id, account)
 		change(&p)
 		e.google.Purchases[id] = p
 		return id
@@ -311,13 +311,13 @@ func TestIAPRejections(t *testing.T) {
 		{"스토어가 알려 준 상품이 우리 것이 아님(우리 설정 문제라 끝내지 않게 따로 답함)", func(p *iap.Purchase) { p.ProductID = "모르는 상품" }, 422, "iap_unknown_product"},
 		{"환불됨", func(p *iap.Purchase) { p.State = iap.StateRevoked }, 409, "iap_purchase_refunded"},
 	} {
-		if code, body := e.submit(token, "google", e.shelf, put(c.change), false); code != c.code || errCode(body) != c.err {
+		if code, body := e.submit(token, "google", e.oneTime, put(c.change), false); code != c.code || errCode(body) != c.err {
 			t.Errorf("%s: %d %v", c.name, code, body)
 		}
 	}
 	// 결제 대기: 202, 지급도 스토어 확인도 없다
 	before := len(e.google.Confirmed)
-	if code, body := e.submit(token, "google", e.shelf, put(func(p *iap.Purchase) { p.State = iap.StatePending }), false); code != 202 || body["status"] != "pending" {
+	if code, body := e.submit(token, "google", e.oneTime, put(func(p *iap.Purchase) { p.State = iap.StatePending }), false); code != 202 || body["status"] != "pending" {
 		t.Fatalf("결제 대기: %d %v", code, body)
 	}
 	if len(e.google.Confirmed) != before {
@@ -327,22 +327,22 @@ func TestIAPRejections(t *testing.T) {
 	if code, body := e.submit(token, "google", "없는 상품", "x", false); code != 422 || errCode(body) != "iap_unknown_product" {
 		t.Fatalf("없는 상품: %d %v", code, body)
 	}
-	// 스토어가 알려 준 상품의 종류가 물어본 것과 다름(선반으로 물었는데 구독이 옴)
-	if code, _ := e.submit(token, "google", e.shelf, put(func(p *iap.Purchase) { p.ProductID = e.plus }), false); code != 422 {
+	// 스토어가 알려 준 상품의 종류가 물어본 것과 다름(한 번 사는 상품으로 물었는데 구독이 옴)
+	if code, _ := e.submit(token, "google", e.oneTime, put(func(p *iap.Purchase) { p.ProductID = e.plus }), false); code != 422 {
 		t.Fatalf("종류가 다름: %d", code)
 	}
 	// 틀린 요청
-	for _, b := range []map[string]any{{"route": "toss", "productId": e.shelf, "proof": "x"}, {"route": "google", "productId": e.shelf}, {"route": "google", "proof": "x"},
-		{"route": "google", "productId": e.shelf, "id": "x"}} { // 옛 모양(id)은 받지 않는다
+	for _, b := range []map[string]any{{"route": "toss", "productId": e.oneTime, "proof": "x"}, {"route": "google", "productId": e.oneTime}, {"route": "google", "proof": "x"},
+		{"route": "google", "productId": e.oneTime, "id": "x"}} { // 옛 모양(id)은 받지 않는다
 		if code, _ := e.call("POST", "/iap/purchases", token, b); code != 400 {
 			t.Errorf("틀린 요청 %v: %d", b, code)
 		}
 	}
-	if code, _ := e.submit("", "google", e.shelf, "x", false); code != 401 {
+	if code, _ := e.submit("", "google", e.oneTime, "x", false); code != 401 {
 		t.Fatalf("로그인 없이 %d", code)
 	}
-	if plus, shelves, _ := iapEntitlements(e.ctx, e.db, intUser(user), false, 3); len(plus) > 0 || len(shelves) != 0 {
-		t.Fatalf("거절뿐인데 지급됨: %v %v", plus, shelves)
+	if plus, byTarget, _ := iapEntitlements(e.ctx, e.db, intUser(user), false, 3); len(plus) > 0 || len(byTarget) != 0 {
+		t.Fatalf("거절뿐인데 지급됨: %v %v", plus, byTarget)
 	}
 }
 
@@ -350,10 +350,10 @@ func TestIAPConfirmRetry(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
 	id := iapTestID(t, "tok")
-	e.google.Purchases[id] = e.shelfPurchase(id, e.shelfToken(token, 2026))
+	e.google.Purchases[id] = e.oneTimePurchase(id, e.oneTimeToken(token, 2026))
 	// 스토어 확인이 실패해도 지급은 된다. 확인 시각은 비어 있다
 	e.google.ConfirmErr = errors.New("503")
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 200 || shelvesIn(body, 2026) != 2 {
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 200 || unitsIn(body, 2026) != 2 {
 		t.Fatalf("확인 실패 시 지급: %d %v", code, body)
 	}
 	var confirmed *time.Time
@@ -363,7 +363,7 @@ func TestIAPConfirmRetry(t *testing.T) {
 	}
 	// 다시 제출하면 확인을 다시 시도한다
 	e.google.ConfirmErr = nil
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 200 || body["status"] != "already" {
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 200 || body["status"] != "already" {
 		t.Fatalf("다시 제출: %d %v", code, body)
 	}
 	if err := e.db.QueryRow(e.ctx, q, id).Scan(&confirmed); err != nil || confirmed == nil {
@@ -371,11 +371,11 @@ func TestIAPConfirmRetry(t *testing.T) {
 	}
 	// 이미 확인된 구매는 스토어 확인을 부르지 않는다
 	id2 := iapTestID(t, "tok2")
-	p := e.shelfPurchase(id2, "")
+	p := e.oneTimePurchase(id2, "")
 	p.Acknowledged = true
 	e.google.Purchases[id2] = p
 	before := len(e.google.Confirmed)
-	if code, _ := e.submitYear(token, "google", e.shelf, id2, 2026); code != 200 || len(e.google.Confirmed) != before {
+	if code, _ := e.submitYear(token, "google", e.oneTime, id2, 2026); code != 200 || len(e.google.Confirmed) != before {
 		t.Fatalf("이미 확인된 구매: %d %v", code, e.google.Confirmed)
 	}
 }
@@ -469,7 +469,7 @@ func TestIAPConcurrentSubmit(t *testing.T) {
 	e := newIAPEnv(t)
 	token, user := e.user()
 	id := iapTestID(t, "tok")
-	p := e.shelfPurchase(id, e.shelfToken(token, 2026))
+	p := e.oneTimePurchase(id, e.oneTimeToken(token, 2026))
 	p.Acknowledged = true // 가짜 스토어의 확인 기록은 동시 쓰기에 안전하지 않아 여기서는 부르지 않게 한다
 	e.google.Purchases[id] = p
 	statuses := make(chan string, 12)
@@ -478,7 +478,7 @@ func TestIAPConcurrentSubmit(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			code, body := e.submit(token, "google", e.shelf, id, false)
+			code, body := e.submit(token, "google", e.oneTime, id, false)
 			if code != 200 {
 				t.Errorf("동시 제출 %d %v", code, body)
 			}
@@ -493,8 +493,8 @@ func TestIAPConcurrentSubmit(t *testing.T) {
 			granted++
 		}
 	}
-	if _, shelves, _ := iapEntitlements(e.ctx, e.db, intUser(user), false, 3); granted != 1 || shelves["2026"] != 2 {
-		t.Fatalf("granted %d번, 선반 %v (1번, 2026년 2칸이어야 함)", granted, shelves)
+	if _, byTarget, _ := iapEntitlements(e.ctx, e.db, intUser(user), false, 3); granted != 1 || byTarget["2026"] != 2 {
+		t.Fatalf("granted %d번, 한 번 사는 상품 %v (1번, 2026년 2칸이어야 함)", granted, byTarget)
 	}
 }
 
@@ -524,19 +524,19 @@ func TestIAPSandboxSwitch(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
 	id := iapTestID(t, "tok")
-	p := e.shelfPurchase(id, e.shelfToken(token, 2026))
+	p := e.oneTimePurchase(id, e.oneTimeToken(token, 2026))
 	p.Env = iap.EnvSandbox
 	e.google.Purchases[id] = p
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 422 || errCode(body) != "iap_sandbox_not_allowed" {
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 422 || errCode(body) != "iap_sandbox_not_allowed" {
 		t.Fatalf("스위치 꺼짐: %d %v", code, body)
 	}
 	e.srv.IAPSandbox = true
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 200 || shelvesIn(body, 2026) != 2 {
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 200 || unitsIn(body, 2026) != 2 {
 		t.Fatalf("스위치 켜짐: %d %v", code, body)
 	}
 	e.srv.IAPSandbox = false
-	if _, body := e.call("GET", "/iap/me", token, nil); shelvesIn(body, 2026) != 0 {
-		t.Fatalf("스위치를 껐는데 샌드박스 선반이 남음: %v", body)
+	if _, body := e.call("GET", "/iap/me", token, nil); unitsIn(body, 2026) != 0 {
+		t.Fatalf("스위치를 껐는데 샌드박스 한 번 사는 상품이 남음: %v", body)
 	}
 }
 
@@ -547,13 +547,13 @@ func TestIAPSubmitLimit(t *testing.T) {
 	other, _ := e.user()
 	last := 0
 	for range iapSubmitLimit + 1 {
-		last, _ = e.submit(token, "google", e.shelf, "없는 토큰", false)
+		last, _ = e.submit(token, "google", e.oneTime, "없는 토큰", false)
 	}
 	if last != 429 {
 		t.Fatalf("한도를 넘겼는데 %d", last)
 	}
 	// 다른 유저는 영향받지 않는다
-	if code, _ := e.submit(other, "google", e.shelf, "없는 토큰", false); code != 404 {
+	if code, _ := e.submit(other, "google", e.oneTime, "없는 토큰", false); code != 404 {
 		t.Fatalf("다른 유저: %d", code)
 	}
 	// 1분이 지나면 다시 받는다
@@ -562,34 +562,34 @@ func TestIAPSubmitLimit(t *testing.T) {
 	}
 }
 
-// 추가 선반은 연도 책장마다 따로 열고, 한 책장에서 돈을 내고 여는 칸은 3칸까지다(D1).
-// shelfProduct는 칸 수가 n인 선반 상품을 하나 더 만든다(두 경로 모두).
-func (e *iapEnv) shelfProduct(n int) string {
+// 추가 한 번 사는 상품은 연도 대상마다 따로 열고, 한 대상에서 돈을 내고 여는 칸은 3칸까지다(D1).
+// oneTimeProduct는 칸 수가 n인 한 번 사는 상품을 하나 더 만든다(두 경로 모두).
+func (e *iapEnv) oneTimeProduct(n int) string {
 	e.t.Helper()
-	id := iapTestID(e.t, "shelf"+strconv.Itoa(n))
+	id := iapTestID(e.t, "com.example.item"+strconv.Itoa(n))
 	if _, err := e.db.Exec(e.ctx, `INSERT INTO iap_products(route,product_id,kind,units) VALUES('apple',$1,'product',$2),('google',$1,'product',$2)`, id, n); err != nil {
 		e.t.Fatal(err)
 	}
 	return id
 }
 
-func TestIAPShelfYears(t *testing.T) {
+func TestIAPOneTimeYears(t *testing.T) {
 	e := newIAPEnv(t)
 	token, user := e.user()
 
-	// 연도 토큰: 로그인 필요, 책장 테이블과 같은 연도 범위, 같은 해에는 같은 값
+	// 연도 토큰: 로그인 필요, 앱 규칙의 연도 범위, 같은 해에는 같은 값
 	if code, _ := e.call("POST", "/iap/intent", "", map[string]any{"target": iapY(2026)}); code != 401 {
 		t.Fatalf("로그인 없이 %d", code)
 	}
-	// 대상은 앱 규칙(covebookShelfYear)이 본다. 숫자로 보낸 연도(2026)는 문자열이 아니라 받지 않는다
+	// 대상은 앱 규칙이 본다. 숫자로 보낸 연도(2026)는 문자열이 아니라 받지 않는다
 	for _, y := range []any{"1999", "10000", "", "02026", 2026} {
 		if code, _ := e.call("POST", "/iap/intent", token, map[string]any{"target": y}); code != 400 {
 			t.Errorf("연도 %v: %d", y, code)
 		}
 	}
 	// 계정 연결 값은 해와 상관없이 계정마다 하나다(D7). 해는 결제 의도로 찾는다
-	y2026 := e.shelfToken(token, 2026)
-	if len(y2026) != 36 || e.shelfToken(token, 2027) != y2026 || e.accountToken(token) != y2026 {
+	y2026 := e.oneTimeToken(token, 2026)
+	if len(y2026) != 36 || e.oneTimeToken(token, 2027) != y2026 || e.accountToken(token) != y2026 {
 		t.Fatal("계정 연결 값이 계정마다 하나가 아님")
 	}
 	if _, err := e.db.Exec(e.ctx, "DELETE FROM iap_reservations WHERE user_id=$1", user); err != nil {
@@ -601,15 +601,15 @@ func TestIAPShelfYears(t *testing.T) {
 		t.Helper()
 		account := y2026
 		if intentYear != 0 {
-			account = e.shelfToken(token, intentYear)
+			account = e.oneTimeToken(token, intentYear)
 		}
 		id := iapTestID(t, "tok")
-		e.google.Purchases[id] = e.shelfPurchase(id, account)
-		return e.submitYear(token, "google", e.shelf, id, year)
+		e.google.Purchases[id] = e.oneTimePurchase(id, account)
+		return e.submitYear(token, "google", e.oneTime, id, year)
 	}
-	// 2026년 책장에 2칸
+	// 2026년 대상에 2칸
 	code, body := buy(2026, 0)
-	if code != 200 || body["target"] != "2026" || shelvesIn(body, 2026) != 2 || body["overCap"] != nil {
+	if code != 200 || body["target"] != "2026" || unitsIn(body, 2026) != 2 || body["overCap"] != nil {
 		t.Fatalf("2026년 첫 구매: %d %v", code, body)
 	}
 	if _, body = e.call("POST", "/iap/intent", token, map[string]any{"target": iapY(2026)}); body["units"] != float64(2) {
@@ -618,11 +618,11 @@ func TestIAPShelfYears(t *testing.T) {
 	e.release(token, body)
 	// 앱이 다른 연도를 보내도 결제 의도가 정한다
 	code, body = buy(2026, 2030)
-	if code != 200 || body["target"] != "2026" || shelvesIn(body, 2030) != 0 {
+	if code != 200 || body["target"] != "2026" || unitsIn(body, 2030) != 0 {
 		t.Fatalf("결제 의도와 다른 연도: %d %v", code, body)
 	}
 	// 2칸 + 2칸 = 4칸: 넘은 거래는 통째로 칸을 주지 않고 환불한다(구글은 서버가 요청)
-	if shelvesIn(body, 2026) != 2 || body["overCap"] != true || body["autoRefund"] != true {
+	if unitsIn(body, 2026) != 2 || body["overCap"] != true || body["autoRefund"] != true {
 		t.Fatalf("3칸 넘김: %v", body)
 	}
 	if paid, _ := iapTargetPaid(e.ctx, e.db, intUser(user), "2026", false); paid != 2 {
@@ -638,28 +638,28 @@ func TestIAPShelfYears(t *testing.T) {
 		}
 	}
 	// 1칸을 더 사서 3칸을 채우면 다 연 해가 된다
-	one := e.shelfProduct(1)
+	one := e.oneTimeProduct(1)
 	oneID := iapTestID(t, "one")
-	p1 := e.shelfPurchase(oneID, e.shelfToken(token, 2026))
+	p1 := e.oneTimePurchase(oneID, e.oneTimeToken(token, 2026))
 	p1.ProductID = one
 	e.google.Purchases[oneID] = p1
-	if code, body = e.submitYear(token, "google", one, oneID, 0); code != 200 || shelvesIn(body, 2026) != 3 || body["overCap"] != nil {
+	if code, body = e.submitYear(token, "google", one, oneID, 0); code != 200 || unitsIn(body, 2026) != 3 || body["overCap"] != nil {
 		t.Fatalf("1칸 더: %d %v", code, body)
 	}
 	if code, body = e.call("POST", "/iap/intent", token, map[string]any{"target": iapY(2026)}); code != 409 || errCode(body) != "iap_cap_full" {
 		t.Fatalf("다 연 해: %d %v", code, body)
 	}
-	// 다른 해 책장은 따로
+	// 다른 해 대상은 따로
 	code, body = buy(2027, 0)
-	if code != 200 || shelvesIn(body, 2027) != 2 || shelvesIn(body, 2026) != 3 {
+	if code != 200 || unitsIn(body, 2027) != 2 || unitsIn(body, 2026) != 3 {
 		t.Fatalf("2027년: %d %v", code, body)
 	}
 
-	// 연도를 모르는 선반 거래(결제 의도도 없고 연도도 안 보냄): 계정 연결 값이 있든 없든 기록은 하고 칸은 주지 않는다
+	// 연도를 모르는 한 번 사는 상품 거래(결제 의도도 없고 연도도 안 보냄): 계정 연결 값이 있든 없든 기록은 하고 칸은 주지 않는다
 	for _, account := range []string{e.accountToken(token), ""} {
 		id := iapTestID(t, "noyear")
-		e.google.Purchases[id] = e.shelfPurchase(id, account)
-		if code, body = e.submit(token, "google", e.shelf, id, false); code != 422 || errCode(body) != "iap_target_missing" {
+		e.google.Purchases[id] = e.oneTimePurchase(id, account)
+		if code, body = e.submit(token, "google", e.oneTime, id, false); code != 422 || errCode(body) != "iap_target_missing" {
 			t.Fatalf("연도 모름(%q): %d %v", account, code, body)
 		}
 		var year *string
@@ -671,7 +671,7 @@ func TestIAPShelfYears(t *testing.T) {
 			t.Fatalf("연도 모르는 거래를 소비함(%q)", account)
 		}
 		// 같은 거래를 연도와 함께 다시 내면 그 해에 준다
-		if code, body = e.submitYear(token, "google", e.shelf, id, 2028); code != 200 || body["status"] != "already" || body["target"] != "2028" {
+		if code, body = e.submitYear(token, "google", e.oneTime, id, 2028); code != 200 || body["status"] != "already" || body["target"] != "2028" {
 			t.Fatalf("연도와 다시 제출(%q): %d %v", account, code, body)
 		}
 		if !iapTestHas(e.google.Confirmed, id) {
@@ -679,17 +679,17 @@ func TestIAPShelfYears(t *testing.T) {
 		}
 	}
 	// 2028년: 2칸 + 2칸이라 뒤의 것은 넘은 거래
-	if code, body = e.call("GET", "/iap/me", token, nil); shelvesIn(body, 2028) != 2 || shelvesIn(body, 2026) != 3 || shelvesIn(body, 2027) != 2 {
+	if code, body = e.call("GET", "/iap/me", token, nil); unitsIn(body, 2028) != 2 || unitsIn(body, 2026) != 3 || unitsIn(body, 2027) != 2 {
 		t.Fatalf("/iap/me: %v", body)
 	}
 	// 틀린 연도는 받지 않는다
-	if code, _ = e.submitYear(token, "google", e.shelf, "x", 1999); code != 400 {
+	if code, _ = e.submitYear(token, "google", e.oneTime, "x", 1999); code != 400 {
 		t.Fatalf("틀린 연도: %d", code)
 	}
 }
 
-// 결제 중 예약: 한 기기가 결제하는 동안 다른 기기가 그 해 책장에 3칸을 넘게 사지 못하게 막는다(D1)
-func TestIAPShelfReservationAPI(t *testing.T) {
+// 결제 중 예약: 한 기기가 결제하는 동안 다른 기기가 그 해 대상에 3칸을 넘게 사지 못하게 막는다(D1)
+func TestIAPOneTimeReservationAPI(t *testing.T) {
 	e := newIAPEnv(t)
 	token, user := e.user()
 	other, _ := e.user()
@@ -715,7 +715,7 @@ func TestIAPShelfReservationAPI(t *testing.T) {
 	if retry, _ := phone["retryAfter"].(float64); code != 409 || errCode(phone) != "iap_target_busy" || retry < 250 || retry > 300 {
 		t.Fatalf("다른 기기 결제 중: %d %v", code, phone)
 	}
-	// 다른 해 책장은 상관없다
+	// 다른 해 대상은 상관없다
 	if code, body := reserve(token, 2027, 3); code != 200 {
 		t.Fatalf("다른 해: %d %v", code, body)
 	} else {
@@ -745,8 +745,8 @@ func TestIAPShelfReservationAPI(t *testing.T) {
 	}
 	// 결제를 마치고 제출하면 그 예약이 풀린다
 	id := iapTestID(t, "tok")
-	e.google.Purchases[id] = e.shelfPurchase(id, tablet["token"].(string))
-	if code, body := e.call("POST", "/iap/purchases", token, map[string]any{"route": "google", "productId": e.shelf, "proof": id, "reservation": tablet["reservation"]}); code != 200 {
+	e.google.Purchases[id] = e.oneTimePurchase(id, tablet["token"].(string))
+	if code, body := e.call("POST", "/iap/purchases", token, map[string]any{"route": "google", "productId": e.oneTime, "proof": id, "reservation": tablet["reservation"]}); code != 200 {
 		t.Fatalf("제출: %d %v", code, body)
 	}
 	if held() != 0 {
@@ -758,11 +758,11 @@ func TestIAPShelfReservationAPI(t *testing.T) {
 		t.Fatalf("예약: %d %v", code, phone)
 	}
 	id2 := iapTestID(t, "tok2")
-	one := e.shelfProduct(1)
-	p := e.shelfPurchase(id2, phone["token"].(string))
+	one := e.oneTimeProduct(1)
+	p := e.oneTimePurchase(id2, phone["token"].(string))
 	p.ProductID = one
 	e.google.Purchases[id2] = p
-	if code, body := e.submit(token, "google", one, id2, false); code != 200 || shelvesIn(body, 2026) != 3 {
+	if code, body := e.submit(token, "google", one, id2, false); code != 200 || unitsIn(body, 2026) != 3 {
 		t.Fatalf("번호 없이 제출: %d %v", code, body)
 	}
 	if held() != 0 {
@@ -772,11 +772,11 @@ func TestIAPShelfReservationAPI(t *testing.T) {
 
 // 예약을 지나쳐 3칸을 넘은 거래: 칸을 주지 않고 환불한다. 구글은 서버가 요청하고, 애플은 사용자가 요청해야 한다
 // 계정 연결 값은 해마다 같다. 앱이 붙인 결제 의도 번호의 연도로 칸을 연다
-func TestIAPShelfYearFromReservation(t *testing.T) {
+func TestIAPOneTimeYearFromReservation(t *testing.T) {
 	e := newIAPEnv(t)
 	token, user := e.user()
 	other, _ := e.user()
-	one, three := e.shelfProduct(1), e.shelfProduct(3)
+	one, three := e.oneTimeProduct(1), e.oneTimeProduct(3)
 	reserve := func(tok string, year, n int) map[string]any {
 		t.Helper()
 		code, body := e.call("POST", "/iap/intent", tok, map[string]any{"target": iapY(year), "units": n})
@@ -791,7 +791,7 @@ func TestIAPShelfYearFromReservation(t *testing.T) {
 		t.Helper()
 		if id == "" {
 			id = iapTestID(t, "a")
-			p := e.shelfPurchase(id, first)
+			p := e.oneTimePurchase(id, first)
 			p.Route, p.TransactionID, p.ProductID, p.Acknowledged = iap.RouteApple, id, product, true
 			e.apple.Purchases[id] = p
 		}
@@ -813,7 +813,7 @@ func TestIAPShelfYearFromReservation(t *testing.T) {
 	// 2026년 1칸: 값과 예약이 같은 해
 	r := reserve(token, 2026, 1)
 	first = r["token"].(string)
-	if body, _ := buy(one, "", r["reservation"]); body["target"] != "2026" || shelvesIn(body, 2026) != 1 {
+	if body, _ := buy(one, "", r["reservation"]); body["target"] != "2026" || unitsIn(body, 2026) != 1 {
 		t.Fatalf("2026년: %v", body)
 	}
 	// 바로 2027년 1칸. 계정 연결 값은 같고 의도 번호로 2027년
@@ -822,7 +822,7 @@ func TestIAPShelfYearFromReservation(t *testing.T) {
 		t.Fatal("계정 연결 값은 해마다 같아야 함")
 	}
 	body, moved := buy(one, "", r["reservation"])
-	if body["target"] != "2027" || shelvesIn(body, 2027) != 1 || shelvesIn(body, 2026) != 1 {
+	if body["target"] != "2027" || unitsIn(body, 2027) != 1 || unitsIn(body, 2026) != 1 {
 		t.Fatalf("예약 연도가 먼저여야 함: %v", body)
 	}
 	// 결제 완료 고지(T3)에도 예약의 연도가 적힌다
@@ -832,7 +832,7 @@ func TestIAPShelfYearFromReservation(t *testing.T) {
 	}
 	// 3칸 묶음도. 2026년(1칸 있음)으로 셌다면 3칸을 넘어 칸을 못 받았을 거래
 	r = reserve(token, 2028, 3)
-	if body, _ = buy(three, "", r["reservation"]); body["target"] != "2028" || shelvesIn(body, 2028) != 3 || body["overCap"] == true || shelvesIn(body, 2026) != 1 {
+	if body, _ = buy(three, "", r["reservation"]); body["target"] != "2028" || unitsIn(body, 2028) != 3 || body["overCap"] == true || unitsIn(body, 2026) != 1 {
 		t.Fatalf("3칸 묶음: %v", body)
 	}
 	// 결제창에서 5분을 넘겨 예약이 끝났어도 지워지기 전이면 그 연도
@@ -846,7 +846,7 @@ func TestIAPShelfYearFromReservation(t *testing.T) {
 	// 남의 의도 번호는 쓰지 않는다. 내 의도가 남아 있지 않으면 연도를 모른다(기록만 하고 422)
 	r = reserve(other, 2030, 1)
 	id := iapTestID(t, "a")
-	p := e.shelfPurchase(id, first)
+	p := e.oneTimePurchase(id, first)
 	p.Route, p.TransactionID, p.ProductID, p.Acknowledged = iap.RouteApple, id, one, true
 	e.apple.Purchases[id] = p
 	if code, body := e.call("POST", "/iap/purchases", token, map[string]any{"route": "apple", "productId": one, "proof": id, "reservation": r["reservation"]}); code != 422 || errCode(body) != "iap_target_missing" {
@@ -854,7 +854,7 @@ func TestIAPShelfYearFromReservation(t *testing.T) {
 	}
 	// 이미 넣은 거래를 다른 해 예약과 다시 내도 연도는 그대로. 예약은 풀린다
 	r = reserve(token, 2031, 1)
-	if body, _ = buy(one, moved, r["reservation"]); body["status"] != "already" || body["target"] != "2027" || shelvesIn(body, 2031) != 0 {
+	if body, _ = buy(one, moved, r["reservation"]); body["status"] != "already" || body["target"] != "2027" || unitsIn(body, 2031) != 0 {
 		t.Fatalf("다시 낸 거래: %v", body)
 	}
 	if held() != 0 {
@@ -874,18 +874,18 @@ func TestIAPOverCapRefund(t *testing.T) {
 		return
 	}
 	// 결제마다 의도를 남긴다(앱은 결제를 시작할 때마다 POST /iap/intent를 부른다)
-	y := e.shelfToken(token, 2026)
-	e.shelfToken(token, 2026)
+	y := e.oneTimeToken(token, 2026)
+	e.oneTimeToken(token, 2026)
 
 	// 구글: 2칸 + 2칸
 	first, second := iapTestID(t, "g1"), iapTestID(t, "g2")
-	e.google.Purchases[first] = e.shelfPurchase(first, y)
-	e.google.Purchases[second] = e.shelfPurchase(second, y)
-	if code, body := e.submit(token, "google", e.shelf, first, false); code != 200 || body["overCap"] != nil {
+	e.google.Purchases[first] = e.oneTimePurchase(first, y)
+	e.google.Purchases[second] = e.oneTimePurchase(second, y)
+	if code, body := e.submit(token, "google", e.oneTime, first, false); code != 200 || body["overCap"] != nil {
 		t.Fatalf("첫 구매: %d %v", code, body)
 	}
-	code, body := e.submit(token, "google", e.shelf, second, false)
-	if code != 200 || body["overCap"] != true || body["autoRefund"] != true || shelvesIn(body, 2026) != 2 {
+	code, body := e.submit(token, "google", e.oneTime, second, false)
+	if code != 200 || body["overCap"] != true || body["autoRefund"] != true || unitsIn(body, 2026) != 2 {
 		t.Fatalf("넘은 구매: %d %v", code, body)
 	}
 	if len(e.google.Refunded) != 1 || e.google.Refunded[0] != "GPA."+second {
@@ -899,26 +899,26 @@ func TestIAPOverCapRefund(t *testing.T) {
 		t.Fatalf("환불 기록: %v %d", ok, n)
 	}
 	// 같은 거래를 다시 내도 환불을 또 요청하지 않는다
-	if code, body = e.submit(token, "google", e.shelf, second, false); code != 200 || body["autoRefund"] != true || len(e.google.Refunded) != 1 {
+	if code, body = e.submit(token, "google", e.oneTime, second, false); code != 200 || body["autoRefund"] != true || len(e.google.Refunded) != 1 {
 		t.Fatalf("다시 제출: %d %v %v", code, body, e.google.Refunded)
 	}
 	// 앞선 거래가 환불돼도 넘은 거래에 칸을 주지 않는다(이미 환불을 요청했다)
 	if _, err := iapRevokePurchase(e.ctx, e.db, iap.RouteGoogle, first, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if code, body = e.submit(token, "google", e.shelf, second, false); shelvesIn(body, 2026) != 0 || body["overCap"] != true {
+	if code, body = e.submit(token, "google", e.oneTime, second, false); unitsIn(body, 2026) != 0 || body["overCap"] != true {
 		t.Fatalf("앞선 거래 환불 뒤: %d %v", code, body)
 	}
 
 	// 구글 환불 요청 실패: 기록만 하고 다시 시도할 대상으로 남긴다
-	y27 := e.shelfToken(token, 2027)
-	e.shelfToken(token, 2027)
+	y27 := e.oneTimeToken(token, 2027)
+	e.oneTimeToken(token, 2027)
 	a, b := iapTestID(t, "g3"), iapTestID(t, "g4")
-	e.google.Purchases[a] = e.shelfPurchase(a, y27)
-	e.google.Purchases[b] = e.shelfPurchase(b, y27)
-	e.submit(token, "google", e.shelf, a, false)
+	e.google.Purchases[a] = e.oneTimePurchase(a, y27)
+	e.google.Purchases[b] = e.oneTimePurchase(b, y27)
+	e.submit(token, "google", e.oneTime, a, false)
 	e.google.RefundErr = errors.New("구글 장애")
-	if code, body = e.submit(token, "google", e.shelf, b, false); code != 200 || body["overCap"] != true || body["autoRefund"] != false {
+	if code, body = e.submit(token, "google", e.oneTime, b, false); code != 200 || body["overCap"] != true || body["autoRefund"] != false {
 		t.Fatalf("환불 실패: %d %v", code, body)
 	}
 	if ok, n := refunded("google", b); ok || n != 1 {
@@ -928,11 +928,11 @@ func TestIAPOverCapRefund(t *testing.T) {
 
 	// 애플: 개발자가 환불할 수 없다. autoRefund=false
 	for i, id := range []string{iapTestID(t, "a1"), iapTestID(t, "a2")} {
-		p := e.shelfPurchase(id, e.shelfToken(token, 2028))
+		p := e.oneTimePurchase(id, e.oneTimeToken(token, 2028))
 		p.Route, p.TransactionID, p.Acknowledged = iap.RouteApple, id, true
 		e.apple.Purchases[id] = p
-		code, body = e.submit(token, "apple", e.shelf, id, false)
-		if i == 1 && (code != 200 || body["overCap"] != true || body["autoRefund"] != false || shelvesIn(body, 2028) != 2) {
+		code, body = e.submit(token, "apple", e.oneTime, id, false)
+		if i == 1 && (code != 200 || body["overCap"] != true || body["autoRefund"] != false || unitsIn(body, 2028) != 2) {
 			t.Fatalf("애플 넘은 구매: %d %v", code, body)
 		}
 		if i == 1 {
@@ -956,18 +956,18 @@ func iapTestHas(list []string, v string) bool {
 func TestIAPOverCapRefundNoOrderID(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
-	y := e.shelfToken(token, 2026)
-	e.shelfToken(token, 2026)
+	y := e.oneTimeToken(token, 2026)
+	e.oneTimeToken(token, 2026)
 	first, second := iapTestID(t, "n1"), iapTestID(t, "n2")
-	e.google.Purchases[first] = e.shelfPurchase(first, y)
-	p := e.shelfPurchase(second, y)
+	e.google.Purchases[first] = e.oneTimePurchase(first, y)
+	p := e.oneTimePurchase(second, y)
 	p.TransactionID = ""
 	e.google.Purchases[second] = p
-	if code, body := e.submit(token, "google", e.shelf, first, false); code != 200 || body["overCap"] != nil {
+	if code, body := e.submit(token, "google", e.oneTime, first, false); code != 200 || body["overCap"] != nil {
 		t.Fatalf("첫 구매: %d %v", code, body)
 	}
 	for range 2 {
-		code, body := e.submit(token, "google", e.shelf, second, false)
+		code, body := e.submit(token, "google", e.oneTime, second, false)
 		if code != 200 || body["overCap"] != true || body["autoRefund"] != false {
 			t.Fatalf("주문 ID 없는 넘은 구매: %d %v", code, body)
 		}
@@ -981,40 +981,40 @@ func TestIAPOverCapRefundNoOrderID(t *testing.T) {
 	}
 }
 
-// 결제한 뒤 제출하기 전에 계정을 바꿨다: 선반은 결제한 계정에 넣고 소비한다. 낸 계정에는 409(앱이 거래를 끝내도 된다)(코드 리뷰 #43)
-func TestIAPShelfPaidByOtherAccount(t *testing.T) {
+// 결제한 뒤 제출하기 전에 계정을 바꿨다: 한 번 사는 상품은 결제한 계정에 넣고 소비한다. 낸 계정에는 409(앱이 거래를 끝내도 된다)(코드 리뷰 #43)
+func TestIAPOneTimePaidByOtherAccount(t *testing.T) {
 	e := newIAPEnv(t)
 	payer, _ := e.user()
 	other, _ := e.user()
 	id := iapTestID(t, "switch")
-	e.google.Purchases[id] = e.shelfPurchase(id, e.shelfToken(payer, 2026))
-	if code, body := e.submit(other, "google", e.shelf, id, false); code != 409 || errCode(body) != "iap_other_account" {
+	e.google.Purchases[id] = e.oneTimePurchase(id, e.oneTimeToken(payer, 2026))
+	if code, body := e.submit(other, "google", e.oneTime, id, false); code != 409 || errCode(body) != "iap_other_account" {
 		t.Fatalf("다른 계정이 냄: %d %v", code, body)
 	}
 	if !iapTestHas(e.google.Confirmed, id) {
 		t.Fatal("결제한 계정에 넣고도 소비하지 않음")
 	}
-	if _, body := e.call("GET", "/iap/me", payer, nil); shelvesIn(body, 2026) != 2 {
+	if _, body := e.call("GET", "/iap/me", payer, nil); unitsIn(body, 2026) != 2 {
 		t.Fatalf("결제한 계정에 칸이 없음: %v", body)
 	}
-	if _, body := e.call("GET", "/iap/me", other, nil); shelvesIn(body, 2026) != 0 {
+	if _, body := e.call("GET", "/iap/me", other, nil); unitsIn(body, 2026) != 0 {
 		t.Fatalf("낸 계정에 칸이 생김: %v", body)
 	}
 	// 결제한 계정이 나중에 내면 이미 지급
-	if code, body := e.submit(payer, "google", e.shelf, id, false); code != 200 || body["status"] != "already" {
+	if code, body := e.submit(payer, "google", e.oneTime, id, false); code != 200 || body["status"] != "already" {
 		t.Fatalf("결제한 계정의 제출: %d %v", code, body)
 	}
 }
 
 // 결제한 계정이 제출 전에 탈퇴했다(계정 연결 값 줄이 함께 지워짐). 같은 기기의 새 계정이 그 거래를 내면
 // 칸을 주지 않고, 주인 없이 원장에 남기고, 구글은 서버가 환불한다. 애플은 사용자에게 환불 요청을 안내한다. 소비하지 않는다
-func TestIAPShelfOwnerGone(t *testing.T) {
+func TestIAPOneTimeOwnerGone(t *testing.T) {
 	e := newIAPEnv(t)
 	for _, route := range []string{"google", "apple"} {
 		payer, payerID := e.user()
 		other, _ := e.user()
 		id := iapTestID(t, "gone-"+route)
-		p := e.shelfPurchase(id, e.shelfToken(payer, 2026))
+		p := e.oneTimePurchase(id, e.oneTimeToken(payer, 2026))
 		if route == "google" {
 			e.google.Purchases[id] = p
 		} else {
@@ -1024,9 +1024,9 @@ func TestIAPShelfOwnerGone(t *testing.T) {
 		if _, err := e.db.Exec(e.ctx, "DELETE FROM users WHERE id=$1", payerID); err != nil {
 			t.Fatal(err)
 		}
-		code, body := e.submit(other, route, e.shelf, id, false)
+		code, body := e.submit(other, route, e.oneTime, id, false)
 		if code != 409 || errCode(body) != "iap_owner_gone" {
-			t.Fatalf("%s 주인 없는 선반: %d %v", route, code, body)
+			t.Fatalf("%s 주인 없는 한 번 사는 상품: %d %v", route, code, body)
 		}
 		msg, _ := body["error"].(map[string]any)["message"].(string)
 		if route == "apple" && !strings.Contains(msg, "App Store") {
@@ -1044,35 +1044,35 @@ func TestIAPShelfOwnerGone(t *testing.T) {
 			t.Fatalf("%s 환불 요청 %v, 구글 환불 %v", route, requested, e.google.Refunded)
 		}
 		if iapTestHas(e.google.Confirmed, id) {
-			t.Fatalf("%s 주인 없는 선반을 소비함", route)
+			t.Fatalf("%s 주인 없는 한 번 사는 상품을 소비함", route)
 		}
-		if _, me := e.call("GET", "/iap/me", other, nil); shelvesIn(me, 2026) != 0 {
+		if _, me := e.call("GET", "/iap/me", other, nil); unitsIn(me, 2026) != 0 {
 			t.Fatalf("%s 낸 계정에 칸이 생김: %v", route, me)
 		}
 		// 다시 내도 같은 답이고 환불은 한 번이다
 		before := len(e.google.Refunded)
-		if code, body := e.submit(other, route, e.shelf, id, false); code != 409 || errCode(body) != "iap_owner_gone" || len(e.google.Refunded) != before {
+		if code, body := e.submit(other, route, e.oneTime, id, false); code != 409 || errCode(body) != "iap_owner_gone" || len(e.google.Refunded) != before {
 			t.Fatalf("%s 다시 제출: %d %v 환불 %d→%d", route, code, body, before, len(e.google.Refunded))
 		}
 	}
 }
 
-// 다른 계정(결제한 계정)에 넣는 선반 거래에는 낸 사람이 보낸 연도를 쓰지 않는다. 그 계정이 고르지 않은 해에 칸이 열리지 않게
-func TestIAPShelfOwnerYearNotFromSubmitter(t *testing.T) {
+// 다른 계정(결제한 계정)에 넣는 한 번 사는 상품 거래에는 낸 사람이 보낸 연도를 쓰지 않는다. 그 계정이 고르지 않은 해에 칸이 열리지 않게
+func TestIAPOneTimeOwnerYearNotFromSubmitter(t *testing.T) {
 	e := newIAPEnv(t)
 	payer, _ := e.user()
 	other, _ := e.user()
 	id := iapTestID(t, "owner-year")
-	// 연도별 값이 아닌 계정 연결 값으로 결제했다: 결제한 계정의 어느 해 책장인지 모른다
-	e.google.Purchases[id] = e.shelfPurchase(id, e.accountToken(payer))
-	if code, body := e.submitYear(other, "google", e.shelf, id, 2026); code != 409 || errCode(body) != "iap_other_account" {
+	// 연도별 값이 아닌 계정 연결 값으로 결제했다: 결제한 계정의 어느 해 대상인지 모른다
+	e.google.Purchases[id] = e.oneTimePurchase(id, e.accountToken(payer))
+	if code, body := e.submitYear(other, "google", e.oneTime, id, 2026); code != 409 || errCode(body) != "iap_other_account" {
 		t.Fatalf("다른 계정이 연도와 냄: %d %v", code, body)
 	}
-	if _, body := e.call("GET", "/iap/me", payer, nil); shelvesIn(body, 2026) != 0 {
+	if _, body := e.call("GET", "/iap/me", payer, nil); unitsIn(body, 2026) != 0 {
 		t.Fatalf("결제한 계정에 낸 사람의 연도로 칸이 열림: %v", body)
 	}
 	if iapTestHas(e.google.Confirmed, id) {
-		t.Fatal("연도를 모르는 선반을 소비함")
+		t.Fatal("연도를 모르는 한 번 사는 상품을 소비함")
 	}
 }
 
@@ -1081,9 +1081,9 @@ func TestIAPPriceFilledLater(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
 	id := iapTestID(t, "price")
-	p := e.shelfPurchase(id, e.shelfToken(token, 2026))
+	p := e.oneTimePurchase(id, e.oneTimeToken(token, 2026))
 	e.google.Purchases[id] = p
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 200 {
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 200 {
 		t.Fatalf("제출: %d %v", code, body)
 	}
 	price := func() *int64 {
@@ -1098,13 +1098,13 @@ func TestIAPPriceFilledLater(t *testing.T) {
 	}
 	p.Currency, p.PriceMilli = "KRW", 3_300_000
 	e.google.Purchases[id] = p
-	e.submit(token, "google", e.shelf, id, false)
+	e.submit(token, "google", e.oneTime, id, false)
 	if v := price(); v == nil || *v != 3_300_000 {
 		t.Fatalf("다시 낼 때 금액을 채우지 않음: %v", v)
 	}
 	p.PriceMilli = 9_900_000
 	e.google.Purchases[id] = p
-	e.submit(token, "google", e.shelf, id, false)
+	e.submit(token, "google", e.oneTime, id, false)
 	if v := price(); *v != 3_300_000 {
 		t.Fatalf("채운 금액이 바뀜: %d", *v)
 	}
@@ -1115,7 +1115,7 @@ func TestIAPOldPurchaseKeepsReservation(t *testing.T) {
 	e := newIAPEnv(t)
 	token, user := e.user()
 	old := iapTestID(t, "old")
-	p := e.shelfPurchase(old, e.shelfToken(token, 2025))
+	p := e.oneTimePurchase(old, e.oneTimeToken(token, 2025))
 	p.PurchasedAt = time.Now().Add(-time.Hour).UTC()
 	// 옛 거래의 결제 의도는 그 거래보다 먼저 남겼다
 	if _, err := e.db.Exec(e.ctx, "UPDATE iap_reservations SET created_at = now() - interval '2 hours' WHERE user_id=$1", user); err != nil {
@@ -1126,8 +1126,8 @@ func TestIAPOldPurchaseKeepsReservation(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("예약: %d %v", code, r)
 	}
-	code, body := e.call("POST", "/iap/purchases", token, map[string]any{"route": "google", "productId": e.shelf, "proof": old, "reservation": r["reservation"]})
-	if code != 200 || body["target"] != "2025" || shelvesIn(body, 2026) != 0 {
+	code, body := e.call("POST", "/iap/purchases", token, map[string]any{"route": "google", "productId": e.oneTime, "proof": old, "reservation": r["reservation"]})
+	if code != 200 || body["target"] != "2025" || unitsIn(body, 2026) != 0 {
 		t.Fatalf("옛 거래가 예약 연도로 감: %d %v", code, body)
 	}
 	var held int
@@ -1140,23 +1140,23 @@ func TestIAPOldPurchaseKeepsReservation(t *testing.T) {
 func TestIAPRevokedAndQuantity(t *testing.T) {
 	e := newIAPEnv(t)
 	token, _ := e.user()
-	y := e.shelfToken(token, 2026)
+	y := e.oneTimeToken(token, 2026)
 	id := iapTestID(t, "rev")
-	e.google.Purchases[id] = e.shelfPurchase(id, y)
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 200 {
+	e.google.Purchases[id] = e.oneTimePurchase(id, y)
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 200 {
 		t.Fatalf("지급: %d %v", code, body)
 	}
 	if _, err := e.db.Exec(e.ctx, "UPDATE iap_purchases SET state='revoked', revoked_at=now() WHERE route='google' AND transaction_id=$1", id); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 409 || errCode(body) != "iap_purchase_refunded" {
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 409 || errCode(body) != "iap_purchase_refunded" {
 		t.Fatalf("환불된 거래 다시 제출: %d %v", code, body)
 	}
 	q := iapTestID(t, "qty")
-	p := e.shelfPurchase(q, y)
+	p := e.oneTimePurchase(q, y)
 	p.Quantity = 2
 	e.google.Purchases[q] = p
-	if code, body := e.submit(token, "google", e.shelf, q, false); code != 422 || errCode(body) != "iap_purchase_rejected" {
+	if code, body := e.submit(token, "google", e.oneTime, q, false); code != 422 || errCode(body) != "iap_purchase_rejected" {
 		t.Fatalf("수량 구매: %d %v", code, body)
 	}
 	if iapTestHas(e.google.Confirmed, q) {
@@ -1182,20 +1182,20 @@ func TestIAPRevokedOnSubmit(t *testing.T) {
 	if _, body := e.call("GET", "/iap/me", token, nil); plusIn(body) {
 		t.Fatalf("환불 뒤에도 plus: %v", body)
 	}
-	// 선반도 같다
-	y := e.shelfToken(token, 2026)
-	id := iapTestID(t, "rshelf")
-	sp := e.shelfPurchase(id, y)
+	// 한 번 사는 상품도 같다
+	y := e.oneTimeToken(token, 2026)
+	id := iapTestID(t, "ritem")
+	sp := e.oneTimePurchase(id, y)
 	e.google.Purchases[id] = sp
-	if code, body := e.submit(token, "google", e.shelf, id, false); code != 200 || shelvesIn(body, 2026) != 2 {
-		t.Fatalf("선반 지급: %d %v", code, body)
+	if code, body := e.submit(token, "google", e.oneTime, id, false); code != 200 || unitsIn(body, 2026) != 2 {
+		t.Fatalf("한 번 사는 상품 지급: %d %v", code, body)
 	}
 	sp.State, sp.RevokedAt = iap.StateRevoked, time.Now().UTC()
 	e.google.Purchases[id] = sp
-	if code, _ := e.submit(token, "google", e.shelf, id, false); code != 409 {
-		t.Fatalf("환불된 선반 제출: %d", code)
+	if code, _ := e.submit(token, "google", e.oneTime, id, false); code != 409 {
+		t.Fatalf("환불된 한 번 사는 상품 제출: %d", code)
 	}
-	if _, body := e.call("GET", "/iap/me", token, nil); shelvesIn(body, 2026) != 0 {
+	if _, body := e.call("GET", "/iap/me", token, nil); unitsIn(body, 2026) != 0 {
 		t.Fatalf("환불 뒤에도 칸: %v", body)
 	}
 }

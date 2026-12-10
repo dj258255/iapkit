@@ -81,17 +81,17 @@ func TestIAPChaosSubmitCutPoints(t *testing.T) {
 	results := map[string]*tally{}
 	for _, stream := range []string{"upstream", "downstream"} {
 		for n := 1; n <= 9000; n += 53 {
-			// 한 번 사는 상품(선반)
+			// 한 번 사는 상품
 			token, user := e.user()
-			tok := iapTestID(t, fmt.Sprintf("chaos-shelf-%s-%d", stream, n))
-			e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2026))
+			tok := iapTestID(t, fmt.Sprintf("chaos-item-%s-%d", stream, n))
+			e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
 			// 구독
 			original, txn := iapTestID(t, fmt.Sprintf("chaos-sub-%s-%d", stream, n)), iapTestID(t, fmt.Sprintf("chaos-txn-%s-%d", stream, n))
 			e.apple.Purchases[txn] = e.subscription(original, txn, e.accountToken(token), time.Now().Add(30*24*time.Hour))
 
 			for kind, submit := range map[string]func() (int, map[string]any){
-				"shelf/" + stream: func() (int, map[string]any) { return e.submit(token, "google", e.shelf, tok, false) },
-				"sub/" + stream:   func() (int, map[string]any) { return e.submit(token, "apple", e.plus, txn, false) },
+				"oneTime/" + stream: func() (int, map[string]any) { return e.submit(token, "google", e.oneTime, tok, false) },
+				"sub/" + stream:     func() (int, map[string]any) { return e.submit(token, "apple", e.plus, txn, false) },
 			} {
 				r := results[kind]
 				if r == nil {
@@ -113,16 +113,16 @@ func TestIAPChaosSubmitCutPoints(t *testing.T) {
 					}
 				}
 			}
-			// 정확히 한 번: 원장 한 줄, 선반 2칸(시험 상품), 구독 한 줄에 권한 하나
+			// 정확히 한 번: 원장 한 줄, 한 번 사는 상품 2칸(시험 상품), 구독 한 줄에 권한 하나
 			if rows := count("SELECT count(*) FROM iap_purchases WHERE transaction_id=$1", tok); rows != 1 {
-				t.Fatalf("%s cut at %d: %d ledger rows for the shelf purchase", stream, n, rows)
+				t.Fatalf("%s cut at %d: %d ledger rows for the oneTime purchase", stream, n, rows)
 			}
 			if rows := count("SELECT count(*) FROM iap_subscriptions WHERE original_id=$1 AND user_id=$2 AND state='paid'", original, user); rows != 1 {
 				t.Fatalf("%s cut at %d: %d subscription rows", stream, n, rows)
 			}
 			code, me := chaosRetry(e, func() (int, map[string]any) { return e.call("GET", "/iap/me", token, nil) })
-			if code != 200 || shelvesIn(me, 2026) != 2 {
-				t.Fatalf("%s cut at %d: shelves %v (want 2) %d", stream, n, me["unitsByTarget"], code)
+			if code != 200 || unitsIn(me, 2026) != 2 {
+				t.Fatalf("%s cut at %d: byTarget %v (want 2) %d", stream, n, me["unitsByTarget"], code)
 			}
 			if ents, _ := me["entitlements"].([]any); len(ents) != 1 {
 				t.Fatalf("%s cut at %d: entitlements %v", stream, n, me["entitlements"])
@@ -138,7 +138,7 @@ func TestIAPChaosSubmitCutPoints(t *testing.T) {
 }
 
 // 환불 알림: 받는 도중과 처리하는 도중에 DB 연결을 끊는다. 스토어가 다시 보내고 정기 처리가 다시 돌면
-// 알림은 한 줄만 남고, 선반은 한 번만 빠지고, 환불 고지도 한 번만 쓰인다
+// 알림은 한 줄만 남고, 한 번 사는 상품은 한 번만 빠지고, 환불 고지도 한 번만 쓰인다
 func TestIAPChaosRefundNoticeCutPoints(t *testing.T) {
 	if chaosProxy == "" {
 		t.Skip("set TEST_TOXIPROXY (and point TEST_DATABASE_URL at the proxy) to run network fault tests")
@@ -159,8 +159,8 @@ func TestIAPChaosRefundNoticeCutPoints(t *testing.T) {
 		for n := 1; n <= 6000; n += 61 {
 			token, user := e.user()
 			tok := iapTestID(t, fmt.Sprintf("chaos-refund-%s-%d", stream, n))
-			e.google.Purchases[tok] = e.shelfPurchase(tok, e.shelfToken(token, 2026))
-			if code, body := e.submit(token, "google", e.shelf, tok, false); code != 200 || body["status"] != "granted" {
+			e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
+			if code, body := e.submit(token, "google", e.oneTime, tok, false); code != 200 || body["status"] != "granted" {
 				t.Fatalf("구매 %d %v", code, body)
 			}
 			id := iapTestID(t, fmt.Sprintf("chaos-n-%s-%d", stream, n))
@@ -206,8 +206,8 @@ func TestIAPChaosRefundNoticeCutPoints(t *testing.T) {
 			if st := count("SELECT count(*) FROM iap_purchases WHERE transaction_id=$1 AND state='revoked'", tok); st != 1 {
 				t.Fatalf("%s cut at %d: 원장이 환불로 닫히지 않음", stream, n)
 			}
-			if shelvesIn(e.me(token), 2026) != 0 {
-				t.Fatalf("%s cut at %d: 환불 뒤 선반 %v", stream, n, e.me(token)["unitsByTarget"])
+			if unitsIn(e.me(token), 2026) != 0 {
+				t.Fatalf("%s cut at %d: 환불 뒤 한 번 사는 상품 %v", stream, n, e.me(token)["unitsByTarget"])
 			}
 			if rows := count("SELECT count(*) FROM iap_notices WHERE user_id=$1 AND kind='product_refunded'", user); rows != 1 {
 				t.Fatalf("%s cut at %d: 환불 고지 %d줄(한 줄이어야 함)", stream, n, rows)
