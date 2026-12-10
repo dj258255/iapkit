@@ -31,6 +31,7 @@ import java.util.function.Function;
  * 옮기지 않은 것: 알림 이력 조회(빠진 알림 메우기), 테스트 알림 요청(Probe), 한도(429) 쉬기.
  */
 public class AppleIapStore implements IapStore, IapNoticeParser {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AppleIapStore.class);
     /** 운영·샌드박스 클라이언트와 서명 확인기 한 쌍 */
     public record Side(AppStoreServerAPIClient client, SignedDataVerifier verifier) {}
 
@@ -127,14 +128,25 @@ public class AppleIapStore implements IapStore, IapNoticeParser {
 
     static Instant ms(Long v) { return v == null || v == 0 ? null : Instant.ofEpochMilli(v); }
 
-    /** 소유 유형을 보지 않는다. 소모성이 아닌 가족 공유 거래는 지급하지 않는다(Go판과 같은 판단) */
+    /**
+     * 이 거래를 산 사람 본인의 것으로 볼지다(Go판 appleOwned와 같은 판단).
+     * PURCHASED와 빈 값은 본인 것. FAMILY_SHARED(가족이 산 것을 나눠 받음)와 모르는 값은 지급하지 않는다.
+     * 빈 값까지 막으면 돈을 낸 사람이 못 받으므로 본인 것으로 본다.
+     */
+    static boolean owned(String ownership) {
+        if (ownership == null || ownership.isEmpty() || "PURCHASED".equals(ownership)) return true;
+        if (!"FAMILY_SHARED".equals(ownership)) log.warn("iap apple: unknown inAppOwnershipType={} (not granted)", ownership);
+        return false;
+    }
+
     static Purchase fromApple(JWSTransactionDecodedPayload t) {
         Purchase p = new Purchase();
         p.route = "apple";
         p.env = com.apple.itunes.storekit.model.Environment.PRODUCTION.equals(t.getEnvironment()) ? Env.PRODUCTION : Env.SANDBOX; // 모르는 값은 매출에서 빠지는 쪽
         p.state = State.PAID;
-        // 확인 필요: 가족 공유(FAMILY_SHARED) 거래의 inAppOwnershipType 값을 이 라이브러리 버전의 모델에서 읽는 방법(getInAppOwnershipType 존재 여부).
-        // Go판은 소모성이 아니고 소유 유형이 PURCHASED가 아니면 inactive로 둔다. 여기서는 소유 유형을 읽는 단계가 빠져 있다
+        // 소모성 상품은 가족 공유가 되지 않아 소유 유형을 보지 않는다(모르는 값 때문에 돈을 낸 사람이 못 받는 일이 없게).
+        // 그 밖의 상품(구독 등)은 본인이 산 것이 아니면 지급하지 않는다. 원문 문자열로 본다(라이브러리가 모르는 새 값도 막히게)
+        if (!"Consumable".equals(t.getRawType()) && !owned(t.getRawInAppOwnershipType())) p.state = State.INACTIVE;
         if (t.getRevocationDate() != null && t.getRevocationDate() != 0) p.state = State.REVOKED;
         p.acknowledged = true;
         p.transactionId = nz(t.getTransactionId());

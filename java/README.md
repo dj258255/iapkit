@@ -124,7 +124,7 @@ tx.execute(st -> {
 ## 확인 안 된 것
 
 - 애플·구글과 실제로 통신한 적이 없다. 어댑터는 컴파일과 변환 규칙 단위 시험(`StoreAdaptersTest`)만 했다. 어댑터 안에 `확인 필요:` 주석으로 표시했다
-  - 애플: `SignedDataVerifier` 생성자 인자 순서와 환경 처리, 운영 확인기가 샌드박스 JWS를 거부할 때의 오류로 가르는 방법, 운영에 거래가 없을 때 샌드박스로 넘기는 조건(404/`TRANSACTION_ID_NOT_FOUND`), 가족 공유(`inAppOwnershipType`) 거래를 지급하지 않는 처리가 빠져 있음, 가격 단위, 알림의 환경 문자열
+  - 애플: `SignedDataVerifier` 생성자 인자 순서와 환경 처리, 운영 확인기가 샌드박스 JWS를 거부할 때의 오류로 가르는 방법, 운영에 거래가 없을 때 샌드박스로 넘기는 조건(404/`TRANSACTION_ID_NOT_FOUND`), 가격 단위, 알림의 환경 문자열
   - 구글: `productsv2.getproductpurchasev2` 사용, 주문 조회(`orders.get`)의 `total`, 구독 acknowledge를 v1으로 하는 것, 환불의 `revoke=true`의 뜻, 무효 구매 알림의 `productType` 값(구독 1, 상품 2), Pub/Sub OIDC 확인이 Go판과 같은 검사인지
 - `FakeIapStore`로만 흐름을 시험했다. 정확한 구독 갱신·유예·해지 예약 알림 흐름은 시험이 얇다
 - Testcontainers로 PostgreSQL을 띄우는 경로는 이 환경(Docker 꺼짐)에서 실행하지 못했다. `TEST_DATABASE_URL`이 있으면 그 DB를, 없고 Docker도 안 되면 DB 시험을 건너뛴다
