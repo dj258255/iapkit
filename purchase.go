@@ -534,6 +534,7 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 		sub := iapSubscription{
 			Route: route, OriginalID: current.OriginalTransactionID, ProductID: current.ProductID, PlanID: current.PlanID, Env: current.Env,
 			State: current.State, ExpiresAt: current.ExpiresAt, GraceUntil: current.GraceUntil, AutoRenew: current.AutoRenew, LatestTxnID: current.TransactionID,
+			BillingRetry: current.BillingRetry, OfferKind: current.OfferKind, PriceChange: current.PriceChange, PriceDeadline: current.PriceChangeDeadline,
 			ReadAgo: time.Since(lookupStart),
 		}
 		if _, err = iapUpsertSubscription(ctx, tx, user, sub); err != nil {

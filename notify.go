@@ -664,7 +664,8 @@ func (s *Kit) iapSyncSubscription(ctx context.Context, store iap.Store, original
 		return "", err
 	}
 	sub := iapSubscription{Route: route, OriginalID: cur.OriginalTransactionID, ProductID: cur.ProductID, PlanID: cur.PlanID, Env: cur.Env,
-		State: cur.State, ExpiresAt: cur.ExpiresAt, GraceUntil: cur.GraceUntil, AutoRenew: cur.AutoRenew, LatestTxnID: cur.TransactionID}
+		State: cur.State, ExpiresAt: cur.ExpiresAt, GraceUntil: cur.GraceUntil, AutoRenew: cur.AutoRenew, LatestTxnID: cur.TransactionID,
+		BillingRetry: cur.BillingRetry, OfferKind: cur.OfferKind, PriceChange: cur.PriceChange, PriceDeadline: cur.PriceChangeDeadline}
 	if cur.State == iap.StatePending {
 		return "결제 대기", iapBumpSubscription(ctx, s.DB, route, originalID)
 	}

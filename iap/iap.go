@@ -74,7 +74,26 @@ type Purchase struct {
 	Currency              string    // ISO 4217. 구글은 주문 조회(orders.get)로 채우고, 실패하면 비어 있다
 	PriceMilli            int64     // 금액 x 1000 (ADR-0002 D20). 구글은 주문의 total(세금·할인 반영), 주문 조회가 실패하면 0
 	Country               string    // 판매 국가. ISO 3166-1 두 글자(KR). 모르는 코드는 빈 값
+	// 아래는 구독 예외 상황(이슈 #12~#14)이다. 지급 판단에 쓰지 않는다. 기록과 고지, 운영 통계용이다
+	BillingRetry        bool      // 결제 재시도 중(애플 billing retry, 구글 계정 보류). 권한은 없다(State는 Inactive). Subscription으로 물었을 때만 믿는다
+	OfferKind           string    // 이 회차에 적용된 혜택(OfferFreeTrial 등). 없으면 빈 값
+	PriceChange         string    // 가격 변경 동의 상태(PriceChangePending 등). 없으면 빈 값. Subscription으로 물었을 때만 믿는다
+	PriceChangeDeadline time.Time // 동의 기한 또는 새 가격이 적용될 예정 시각. 모르면 zero
 }
+
+// 구독 회차에 적용된 혜택(Purchase.OfferKind). DB의 offer_kind 칸에 이 문자열이 그대로 들어간다.
+const (
+	OfferFreeTrial  = "free_trial"  // 무료 체험
+	OfferIntroPrice = "intro_price" // 첫 구독 할인 가격
+	OfferPromotion  = "promotion"   // 프로모션·오퍼 코드 같은 그 밖의 할인
+)
+
+// 가격 변경 동의 상태(Purchase.PriceChange). DB의 price_change 칸에 이 문자열이 그대로 들어간다.
+const (
+	PriceChangePending  = "pending"  // 인상에 사용자의 동의가 필요하고 아직 동의하지 않았다. 끝내 동의하지 않으면 구독이 끝난다
+	PriceChangeAgreed   = "agreed"   // 동의했다. 다음 갱신부터 새 가격이다
+	PriceChangeNotified = "notified" // 동의가 필요 없는 인상(알림만 간다)
+)
 
 // ErrNotFound는 스토어에 그 거래가 없다는 뜻이다. 통신 실패와 구분해서 다룬다.
 var ErrNotFound = errors.New("iap: 스토어에 없는 거래")

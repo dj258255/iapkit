@@ -170,7 +170,27 @@ func fromApple(t *api.JWSTransaction) Purchase {
 		Currency:              t.Currency,
 		PriceMilli:            t.Price, // 애플은 이미 x1000 값으로 준다
 		Country:               Country(t.Storefront),
+		OfferKind:             appleOfferKind(t.OfferType, t.OfferDiscountType),
 	}
+}
+
+// appleOfferKind는 거래의 혜택 값(offerType, offerDiscountType)을 우리 값으로 줄인다. 혜택이 없으면 빈 값이다.
+//   - offerDiscountType이 FREE_TRIAL이면 무료 체험이다. offerType과 상관없다(프로모션 오퍼의 무료 체험도 체험이다)
+//   - offerType 1은 첫 구독 할인(introductory offer), 2는 프로모션 오퍼, 3은 오퍼 코드다. 4(윈백 오퍼)를 포함해 그 밖의 값은 모두 "프로모션"으로 둔다
+//
+// 확인 필요: offerDiscountType은 거래 정보에 나중에 더해진 값이라 이 값이 없는 거래가 있을 수 있다. 그런 무료 체험은 offerType 1이라
+// 여기서는 "첫 구독 할인"으로 보인다. 라이브러리 타입과 문서로 필드 이름과 값을 확인했고 실제 샌드박스 응답으로는 보지 못했다
+func appleOfferKind(offerType int32, discount api.OfferDiscountType) string {
+	if discount == api.OfferDiscountTypeFreeTrial {
+		return OfferFreeTrial
+	}
+	switch offerType {
+	case 0:
+		return ""
+	case 1:
+		return OfferIntroPrice
+	}
+	return OfferPromotion
 }
 
 // appleOwned는 이 거래를 산 사람 본인의 것으로 볼지다(이슈 #36, #42).
@@ -234,10 +254,32 @@ func (a *Apple) Subscription(ctx context.Context, originalID string) (Purchase, 
 			}
 			p.AutoRenew = r.AutoRenewStatus == api.AutoRenewStatusOn
 			p.GraceUntil = msTime(r.GracePeriodExpiresDate)
+			// 결제 재시도(상태 3)는 권한이 없다. 유예(상태 4)에도 애플은 결제를 재시도하지만 그때는 권한이 있어 여기에 넣지 않는다
+			p.BillingRetry = item.Status == api.SubscriptionRetryPeriod
+			p.PriceChange = applePriceChange(r.PriceIncreaseStatus)
 			return p, nil
 		}
 	}
 	return Purchase{}, fmt.Errorf("apple 구독 %s: 답에 그 줄기가 없음: %w", originalID, ErrNotFound)
+}
+
+// applePriceChange는 갱신 정보의 가격 인상 동의 상태(priceIncreaseStatus)를 우리 값으로 줄인다.
+// 값이 없으면(nil) 가격 인상이 없다. 0은 사용자가 아직 동의하지 않음, 1은 동의함이다.
+//
+// 확인 필요: 동의가 필요 없는 인상(사용자에게 알리기만 하는 인상)일 때 이 값이 1로 오는지 비어 있는지는 문서로 확인하지 못했다.
+// 알림 PRICE_INCREASE의 부가 종류는 PENDING(동의 안 함)과 ACCEPTED(동의했거나 동의가 필요 없음)다.
+// 그래서 1은 "동의함"으로 적되, 동의가 필요 없던 인상도 여기에 섞일 수 있다
+func applePriceChange(status *int32) string {
+	if status == nil {
+		return ""
+	}
+	switch *status {
+	case 0:
+		return PriceChangePending
+	case 1:
+		return PriceChangeAgreed
+	}
+	return "" // 모르는 값은 기록하지 않는다
 }
 
 // parseAppleRenewal은 서명된 갱신 정보(JWS)를 확인하고 푼다.

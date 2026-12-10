@@ -298,6 +298,8 @@ type iapBacklog struct {
 	NoTarget               int               `json:"noTarget"`                                  // 주지 않은 거래(대상 모름, 주인 없음) 중 환불을 요청하지 못한 것(운영 환경). 구글은 대조가 2일 뒤 환불하고, 애플은 사용자가 요청해야 한다
 	NoPlan                 int               `json:"noPlan"`                                    // 이용 중인 운영 구독 중 요금제 주기(iap_plans)를 모르는 것. 0이 아니면 연 구독의 갱신 예정 고지(T4)가 나가지 않으니 iap_plans에 줄을 넣는다
 	RefundsGaveUp          int               `json:"refundsGaveUp"`                             // 서버가 환불 요청을 그만둔 주지 않은 거래(시도 상한 20번, 주문 ID 없음 포함, 운영 환경). 돈이 돌아가지 않았으니 사람이 환불한다
+	PriceIncreasePending   int               `json:"priceIncreasePending"`                      // 가격 인상에 동의하지 않아 기다리는 구독(운영 환경, 이용 중이고 자동 갱신이 켜진 것). 끝내 동의하지 않으면 구독이 끝난다
+	BillingRetry           int               `json:"billingRetrySubscriptions"`                 // 결제 재시도 중인 운영 구독(권한 없음). 사용자가 결제 수단을 고치면 되살아난다
 	NoticesGaveUp          int               `json:"notificationsGaveUp30Days"`                 // 8일 넘게 처리하지 못한 알림(받은 지 30일 안). 30일까지는 계속 다시 시도하니, 원인(키·권한)을 고치면 반영된다. 앱이 제출하기 전에 환불된 구글 거래의 알림(원장에 없음)은 할 일이 없어 뺀다
 	NoticesAbandoned       int               `json:"notificationsAbandoned90Days"`              // 30일이 지나 더는 다시 시도하지 않는 알림(받은 지 90일 안). 그 거래는 사람이 스토어 화면과 맞춰 봐야 한다
 	RefundsToday           int               `json:"refundsRequested24Hours"`                   // 최근 24시간에 서버가 스토어에 요청한 환불 수. refundDailyCap에 닿으면 자동 환불이 멈춘다
@@ -372,6 +374,9 @@ func iapBacklogNow(ctx context.Context, q dbtx) (b iapBacklog, err error) {
 		(SELECT count(*) FROM iap_purchases WHERE env='sandbox' AND purchased_at > now() - interval '30 days'),
 		(SELECT count(*) FROM iap_subscriptions s WHERE s.state='paid' AND s.env='production' AND coalesce(s.grace_until, s.expires_at) > now()
 			AND NOT EXISTS(SELECT 1 FROM iap_plans pl WHERE pl.route=s.route AND pl.product_id=s.product_id AND pl.plan_id=s.plan_id)),
+		(SELECT count(*) FROM iap_subscriptions WHERE state='paid' AND env='production' AND coalesce(grace_until, expires_at) > now()
+			AND auto_renew AND price_change='pending'),
+		(SELECT count(*) FROM iap_subscriptions WHERE env='production' AND billing_retry AND state='inactive'),
 		(SELECT count(*) FROM iap_purchases WHERE kind='product' AND state='paid' AND env='production' AND refund_requested_at IS NULL
 			AND refund_attempts >= 20 AND (over_cap OR target IS NULL OR user_id IS NULL)),
 		(SELECT count(*) FROM iap_notifications n WHERE n.result='failed' AND n.received_at <= now() - interval '8 days' AND n.received_at > now() - interval '30 days'
@@ -386,7 +391,7 @@ func iapBacklogNow(ctx context.Context, q dbtx) (b iapBacklog, err error) {
 			WHERE NOT EXISTS(SELECT 1 FROM iap_notifications n WHERE n.route=e.route AND n.received_at > e.ended - interval '1 day'))`).
 		Scan(&b.PendingNotices, &b.FailedNotices, &b.Unconfirmed, &b.OldestPendingSecs, &b.Subscriptions, &b.RevokedPurchases,
 			&b.OverCap, &b.OverCapRefunded, &b.OverCapApple, &b.NoTarget, &b.OldestUnconfirmedSecs, &b.SandboxPurchases30Days, &b.NoPlan,
-			&b.RefundsGaveUp, &b.NoticesGaveUp, &b.StuckSecs, &b.NoticesAbandoned, &b.RefundsToday, &b.SilentRoutes)
+			&b.PriceIncreasePending, &b.BillingRetry, &b.RefundsGaveUp, &b.NoticesGaveUp, &b.StuckSecs, &b.NoticesAbandoned, &b.RefundsToday, &b.SilentRoutes)
 	return
 }
 
