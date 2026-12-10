@@ -59,6 +59,9 @@ type Kit struct {
 	// 정기 처리 안에서 불리므로 오래 걸리면 안 된다(받는 쪽이 따로 보내고 바로 돌아와야 한다). New가 끝난 뒤, StartWorker 전에 채운다.
 	// 켤 때 찾은 설정 문제는 New에서 로그로만 남고, 첫 대조(1분 안)가 config 경보로 다시 올리면서 여기로 온다
 	OnAlert func(msg string)
+	// Metrics는 운영 지표를 받는다(이슈 #52). 앱이 쓰는 지표 라이브러리에 맞춰 채운다. 없으면 지표는 없다.
+	// 지급 판정의 잠금 밖에서 불리고, 패닉은 삼킨다. New가 끝난 뒤, 경로와 StartWorker 전에 채운다. 이름과 뜻은 docs/spec.md 13장
+	Metrics Metrics
 }
 
 // New는 결제 서버를 만든다. stores가 비어 있으면 결제를 끈 것이다(경로도 정기 처리도 없다).

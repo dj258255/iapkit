@@ -421,6 +421,11 @@ func (s *Kit) iapLogSweep(ctx context.Context, res iapSweepResult) {
 		return
 	}
 	now := time.Now()
+	s.metricGauge(MetricNotifyPending, float64(b.PendingNotices))
+	s.metricGauge(MetricNotifyFailed, float64(b.FailedNotices))
+	s.metricGauge(MetricUnconfirmed, float64(b.Unconfirmed))
+	s.metricGauge(MetricOldestPendingSecs, float64(b.OldestPendingSecs))
+	s.metricGauge(MetricOldestUnconfirmedS, float64(b.OldestUnconfirmedSecs))
 	// 경보는 조건이 이어지는 동안 한 시간에 한 번 남긴다(1분마다 같은 경보가 쌓이지 않게)
 	for _, a := range iapAlerts(b) {
 		s.iapMu.Lock()

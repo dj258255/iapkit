@@ -111,7 +111,7 @@ func (s *Kit) routeIAP(m *http.ServeMux) {
 		return
 	}
 	m.HandleFunc("GET /iap/me", s.wrap(s.iapMe))
-	m.HandleFunc("POST /iap/purchases", s.wrap(s.iapSubmit))
+	m.HandleFunc("POST /iap/purchases", s.wrap(s.iapSubmitMetered))
 	m.HandleFunc("POST /iap/intent", s.wrap(s.iapIntent))
 	m.HandleFunc("GET /iap/purchases", s.wrap(s.iapPurchases))
 	m.HandleFunc("GET /iap/notices", s.wrap(s.iapNotices))
@@ -399,6 +399,7 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 	}
 	ctx := r.Context()
 	route := store.Route()
+	noteSubmitRoute(ctx, route)
 
 	// 1. 우리 테이블로 상품 종류를 정한다. 구글은 종류에 따라 조회 주소가 다르다.
 	products, err := iapProductSet(ctx, s.DB, route)
