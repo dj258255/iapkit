@@ -31,11 +31,11 @@
 ## 상태
 - 이 저장소가 원본. 책장한켠 서버는 판 태그를 받아 씀(전환 PR 진행 중, #5)
 - 책장한켠 앱에서 떼어 낸 코드. 두 스토어 샌드박스 시험 통과(2026-12)
-- 첫 판 `v0.1.0`. v0 동안의 약속과 변경 기록은 [`CHANGELOG.md`](CHANGELOG.md)
+- 지금 판 `v0.2.0`(첫 판 `v0.1.0`). v0 동안의 약속과 변경 기록은 [`CHANGELOG.md`](CHANGELOG.md)
 - 남은 일은 이슈와 마일스톤 참고
 
 ## 설치
-- 서버(Go): `go get github.com/dj258255/iapkit@v0.1.0`. 태그 `v0.1.0` 뒤에 들어간 것(`LockUser`, `Units`, `Entitlements`, Java판, 네트워크 장애 시험)은 태그에 없다. 필요하면 `@main` 또는 커밋을 지정한다. 붙이는 법은 [`docs/server.md`](docs/server.md)
+- 서버(Go): `go get github.com/dj258255/iapkit@v0.2.0`. 붙이는 법은 [`docs/server.md`](docs/server.md)
 - 앱(Flutter): git 의존성. `pubspec.yaml`에 `url`, `path: flutter`, `ref`를 적는다([`flutter/README.md`](flutter/README.md)). pub.dev에는 올리지 않았다
 - 앱(React Native): npm에 올리지 않았다. 폴더째 복사하거나 `file:` 의존성([`react-native/README.md`](react-native/README.md))
 - 서버(Java): 어디에도 배포하지 않았다. 로컬에서 `./gradlew publishToMavenLocal`([`java/README.md`](java/README.md))

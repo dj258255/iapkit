@@ -33,18 +33,15 @@ The documentation of this repository is mainly written in Korean. This page is a
 ## Status and limits
 - This repository is the original. The Chaekjang Hankyeon (책장한켠) server takes tagged versions of it (the switch-over PR is in progress, #5)
 - The code was extracted from the Chaekjang Hankyeon app. The README states that it passed sandbox tests on both stores (2026-12). This claim cannot be checked from the repository alone
-- First version: `v0.1.0`. Promises for v0 and the change log are in [`CHANGELOG.md`](CHANGELOG.md)
+- Current version: `v0.2.0` (first version `v0.1.0`). Promises for v0 and the change log are in [`CHANGELOG.md`](CHANGELOG.md)
 - Not verified:
   - The Java version has never talked to the real Apple or Google stores
   - The React Native package and its `react-native-iap` adapter have not been run on a real device
-- Limits of `v0.1.0` (from the change log):
-  - The user ID must be `BIGINT`
-  - `SetUsers` is a process-wide setting
 - The legal checklist ([`docs/LEGAL.md`](docs/LEGAL.md), Korean law as of November 2026) is not legal advice and has not been reviewed by a lawyer
 - Remaining work is tracked in the issues and milestones
 
 ## Installation
-- Server (Go): `go get github.com/dj258255/iapkit@v0.1.0`. Changes made after the `v0.1.0` tag (`LockUser`, `Units`, `Entitlements`, the Java version, the network-failure tests) are not in the tag. Use `@main` or a commit if you need them. See [`docs/server.md`](docs/server.md) (Korean)
+- Server (Go): `go get github.com/dj258255/iapkit@v0.2.0`. See [`docs/server.md`](docs/server.md) (Korean)
 - App (Flutter): a git dependency. Set `url`, `path: flutter` and `ref` in `pubspec.yaml` ([`flutter/README.md`](flutter/README.md)). It is not published on pub.dev
 - App (React Native): not published on npm. Copy the folder or use a `file:` dependency ([`react-native/README.md`](react-native/README.md))
 - Server (Java): not published anywhere. Run `./gradlew publishToMavenLocal` locally ([`java/README.md`](java/README.md))
