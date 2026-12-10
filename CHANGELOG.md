@@ -21,6 +21,9 @@
 - 예제: 코인 쓰기(`POST /spend`)와 동시 요청 시험
 - CI: 네트워크 장애 시험(Toxiproxy)
 - 서버(Java): Spring Boot 스타터 첫 판(`java/`). 같은 테이블, 같은 HTTP 규격. 실제 스토어와 확인 안 됨
+- 문서: 서버 규격 `docs/spec.md`(#21), 앱 쪽 규칙 `docs/client-spec.md`(#27), 의존성 라이선스 `docs/licenses.md`, 출시 전 점검 `docs/release-checklist.md`(#19), 영어 소개 `README.en.md`(#20)
+- 라이선스: Apache License 2.0(`LICENSE`). `react-native/package.json`에 `license` 추가(#17)
+- DB: 없음
 
 ## v0.1.0 (2026-12-10)
 

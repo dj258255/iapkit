@@ -2,6 +2,7 @@
   "name": "iapkit-react-native",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "description": "앱 안 결제 키트의 React Native(TypeScript) 앱 쪽 패키지",
   "type": "module",
   "main": "src/index.ts",
@@ -17,7 +18,7 @@
   },
   "peerDependencies": {
     "react": ">=18",
-    "react-native-iap": ">=14.7.0"
+    "react-native-iap": ">=17.6.2"
   },
   "peerDependenciesMeta": {
     "react-native-iap": { "optional": true }
