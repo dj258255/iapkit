@@ -31,7 +31,7 @@ The documentation of this repository is mainly written in Korean. This page is a
 | `/example` | The smallest server that uses the library. It goes from purchase submission to entitlement lookup with a fake store (`example/README.md`) |
 
 ## Status and limits
-- This repository is the original. The Chaekjang Hankyeon (책장한켠) server takes tagged versions of it (the switch-over PR is in progress, #5)
+- This repository is the original. The Chaekjang Hankyeon (책장한켠) server takes tagged versions of it (switched over on 2026-12-10, #5)
 - The code was extracted from the Chaekjang Hankyeon app. The README states that it passed sandbox tests on both stores (2026-12). This claim cannot be checked from the repository alone
 - Current version: `v0.3.0` (first version `v0.1.0`). Promises for v0 and the change log are in [`CHANGELOG.md`](CHANGELOG.md)
 - Not verified:
