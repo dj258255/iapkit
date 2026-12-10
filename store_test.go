@@ -62,7 +62,7 @@ func TestIAPAccountToken(t *testing.T) {
 				return
 			}
 			defer tx.Rollback(ctx)
-			if tokens[i], err = (&Kit{}).iapAccountToken(ctx, tx, user); err != nil {
+			if tokens[i], err = (&Kit{}).iapAccountToken(ctx, tx, intUser(user)); err != nil {
 				t.Error(err)
 				return
 			}
@@ -93,7 +93,7 @@ func TestIAPAccountToken(t *testing.T) {
 		{user, "", false},
 		{user, "uuid가 아닌 값", false}, // 오류가 아니라 false
 	} {
-		got, err := iapOwnsToken(ctx, db, c.user, c.token)
+		got, err := iapOwnsToken(ctx, db, intUser(c.user), c.token)
 		if err != nil || got != c.want {
 			t.Errorf("iapOwnsToken(%d,%q)=%v,%v 기대 %v", c.user, c.token, got, err, c.want)
 		}
@@ -115,7 +115,7 @@ func TestIAPIntentTarget(t *testing.T) {
 		}
 		defer tx.Rollback(ctx)
 		// 상한 0: 잡지 않고 의도만 남긴다
-		r, wait, err := iapReserve(ctx, tx, u, target, units, 0, 0, 0, time.Hour)
+		r, wait, err := iapReserve(ctx, tx, intUser(u), target, units, 0, 0, 0, time.Hour)
 		if err != nil || wait != 0 || r.ID == "" {
 			t.Fatalf("의도를 남기지 못함: %+v %v %v", r, wait, err)
 		}
@@ -160,7 +160,7 @@ func TestIAPIntentTarget(t *testing.T) {
 		{"늦게 끝난 결제(결제 시각이 의도 이틀 뒤)는 찾는다", stale, "", 1, now.Add(-2 * 24 * time.Hour), "2024", old.ID},
 		{"번호가 있으면 오래된 의도도 쓴다", stale, old.ID, 1, now, "2024", old.ID},
 	} {
-		id, got, known, err := iapIntentTarget(ctx, db, tc.user, tc.reservation, tc.units, tc.at)
+		id, got, known, err := iapIntentTarget(ctx, db, intUser(tc.user), tc.reservation, tc.units, tc.at)
 		if err != nil || got != tc.want || known != (tc.want != "") || id != tc.id {
 			t.Errorf("%s: %q %q %v %v (기대 %q %q)", tc.name, id, got, known, err, tc.id, tc.want)
 		}
@@ -170,7 +170,7 @@ func TestIAPIntentTarget(t *testing.T) {
 	if _, err := db.Exec(ctx, "UPDATE iap_reservations SET keep_until = now() - interval '1 second' WHERE id=$1::uuid", b.ID); err != nil {
 		t.Fatal(err)
 	}
-	if id, _, _, err := iapIntentTarget(ctx, db, user, "", 1, now); err != nil || id != a.ID {
+	if id, _, _, err := iapIntentTarget(ctx, db, intUser(user), "", 1, now); err != nil || id != a.ID {
 		t.Fatalf("보관 시간이 지난 b 대신 a: %q %v", id, err)
 	}
 	intent(user, "2028", 2, 0)
@@ -184,7 +184,7 @@ func TestIAPIntentTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if r, wait, err := iapReserve(ctx, tx, user, "2026", 3, 0, 3, time.Minute, time.Hour); err != nil || r.ID == "" || wait != 0 {
+	if r, wait, err := iapReserve(ctx, tx, intUser(user), "2026", 3, 0, 3, time.Minute, time.Hour); err != nil || r.ID == "" || wait != 0 {
 		t.Fatalf("의도만 남긴 줄이 상한을 잡음: %+v %v %v", r, wait, err)
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -199,7 +199,7 @@ func TestIAPIntentTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		v, err := (&Kit{}).iapAccountToken(ctx, tx, u)
+		v, err := (&Kit{}).iapAccountToken(ctx, tx, intUser(u))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,7 +238,7 @@ func TestIAPPurchaseLedgerAndShelves(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			ok, err := iapRecordPurchase(ctx, db, user, iap.KindProduct, p, true)
+			ok, err := iapRecordPurchase(ctx, db, intUser(user), iap.KindProduct, p, true)
 			if err != nil {
 				t.Error(err)
 			}
@@ -263,7 +263,7 @@ func TestIAPPurchaseLedgerAndShelves(t *testing.T) {
 	}
 	shelvesAre := func(want map[int]int) {
 		t.Helper()
-		_, got, err := iapEntitlements(ctx, db, user, true, 3)
+		_, got, err := iapEntitlements(ctx, db, intUser(user), true, 3)
 		if err != nil || len(got) != len(want) {
 			t.Fatalf("선반 %v %v (기대 %v)", got, err, want)
 		}
@@ -279,7 +279,7 @@ func TestIAPPurchaseLedgerAndShelves(t *testing.T) {
 		t.Fatalf("거래에 적힌 연도 %v %v", year, err)
 	}
 	// 이 거래는 샌드박스다. 샌드박스를 받지 않는 서버에서는 세지 않는다
-	if _, shelves, err := iapEntitlements(ctx, db, user, false, 3); err != nil || len(shelves) != 0 {
+	if _, shelves, err := iapEntitlements(ctx, db, intUser(user), false, 3); err != nil || len(shelves) != 0 {
 		t.Fatalf("샌드박스 거래가 세어짐: %v %v", shelves, err)
 	}
 
@@ -287,7 +287,7 @@ func TestIAPPurchaseLedgerAndShelves(t *testing.T) {
 	p2 := p
 	p2.TransactionID = iapTestID(t, "tx2")
 	p2.OriginalTransactionID = p2.TransactionID
-	if ok, err := iapRecordPurchase(ctx, db, user, iap.KindProduct, p2, true); err != nil || !ok {
+	if ok, err := iapRecordPurchase(ctx, db, intUser(user), iap.KindProduct, p2, true); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	setTarget(p2.TransactionID, "2026")
@@ -297,7 +297,7 @@ func TestIAPPurchaseLedgerAndShelves(t *testing.T) {
 	p3 := p
 	p3.TransactionID = iapTestID(t, "tx-2027")
 	p3.OriginalTransactionID = p3.TransactionID
-	if ok, err := iapRecordPurchase(ctx, db, user, iap.KindProduct, p3, true); err != nil || !ok {
+	if ok, err := iapRecordPurchase(ctx, db, intUser(user), iap.KindProduct, p3, true); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	setTarget(p3.TransactionID, "2027")
@@ -318,7 +318,7 @@ func TestIAPPurchaseLedgerAndShelves(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	plain, err := (&Kit{}).iapAccountToken(ctx, tx, user)
+	plain, err := (&Kit{}).iapAccountToken(ctx, tx, intUser(user))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -329,7 +329,7 @@ func TestIAPPurchaseLedgerAndShelves(t *testing.T) {
 		q := p
 		q.TransactionID, q.AccountToken = iapTestID(t, "tx-noyear"), tok
 		q.OriginalTransactionID = q.TransactionID
-		if ok, err := iapRecordPurchase(ctx, db, user, iap.KindProduct, q, true); err != nil || !ok {
+		if ok, err := iapRecordPurchase(ctx, db, intUser(user), iap.KindProduct, q, true); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 	}
@@ -338,13 +338,13 @@ func TestIAPPurchaseLedgerAndShelves(t *testing.T) {
 	// 결제가 끝나지 않은 거래는 원장에 넣지 않는다
 	pending := p
 	pending.TransactionID, pending.State = iapTestID(t, "tx3"), iap.StatePending
-	if ok, err := iapRecordPurchase(ctx, db, user, iap.KindProduct, pending, true); err == nil || ok {
+	if ok, err := iapRecordPurchase(ctx, db, intUser(user), iap.KindProduct, pending, true); err == nil || ok {
 		t.Fatal("대기 중인 거래가 들어감")
 	}
 
 	// 구글처럼 금액·주문 ID가 없는 거래: 빈 값은 NULL로, 유일 키는 구매 토큰으로
 	g := iap.Purchase{Route: iap.RouteGoogle, OriginalTransactionID: iapTestID(t, "token"), ProductID: shelf, State: iap.StatePaid, Env: iap.EnvProduction, PurchasedAt: time.Now().UTC()}
-	if ok, err := iapRecordPurchase(ctx, db, user, iap.KindProduct, g, true); err != nil || !ok {
+	if ok, err := iapRecordPurchase(ctx, db, intUser(user), iap.KindProduct, g, true); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
 	var key string
@@ -358,14 +358,14 @@ func TestIAPPurchaseLedgerAndShelves(t *testing.T) {
 	}
 	// 구글 한 번 사는 상품은 주문 ID가 있어도 구매 토큰이 유일 키다. 같은 토큰에 주문 ID만 달라도 한 번만 들어간다
 	g.TransactionID = "GPA.다른-주문"
-	if ok, err := iapRecordPurchase(ctx, db, user, iap.KindProduct, g, true); err != nil || ok {
+	if ok, err := iapRecordPurchase(ctx, db, intUser(user), iap.KindProduct, g, true); err != nil || ok {
 		t.Fatal("같은 구매 토큰이 두 번 들어감", ok, err)
 	}
 	// 구글 구독 갱신은 토큰이 같고 주문 ID가 달라서 거래 줄이 따로 생긴다
 	sub := iap.Purchase{Route: iap.RouteGoogle, OriginalTransactionID: iapTestID(t, "subtoken"), ProductID: shelf, State: iap.StatePaid, Env: iap.EnvProduction, PurchasedAt: time.Now().UTC()}
 	for i, order := range []string{iapTestID(t, "GPA.0"), iapTestID(t, "GPA.1")} {
 		sub.TransactionID = order
-		if ok, err := iapRecordPurchase(ctx, db, user, iap.KindSubscription, sub, true); err != nil || !ok {
+		if ok, err := iapRecordPurchase(ctx, db, intUser(user), iap.KindSubscription, sub, true); err != nil || !ok {
 			t.Fatalf("구독 갱신 %d: %v %v", i, ok, err)
 		}
 	}
@@ -380,14 +380,14 @@ func TestIAPSubscriptionAndPlus(t *testing.T) {
 	}
 	sub := iapSubscription{Route: iap.RouteApple, OriginalID: iapTestID(t, "orig"), ProductID: product, Env: iap.EnvSandbox,
 		State: iap.StatePaid, ExpiresAt: time.Now().Add(time.Hour), AutoRenew: true}
-	upsert := func(u int64, s iapSubscription) int64 {
+	upsert := func(u int64, s iapSubscription) userID {
 		t.Helper()
 		tx, err := db.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		prev, err := iapUpsertSubscription(ctx, tx, u, s)
+		prev, err := iapUpsertSubscription(ctx, tx, intUser(u), s)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -398,15 +398,15 @@ func TestIAPSubscriptionAndPlus(t *testing.T) {
 	}
 	plus := func(u int64) bool {
 		t.Helper()
-		ents, _, err := iapEntitlements(ctx, db, u, true, 3)
+		ents, _, err := iapEntitlements(ctx, db, intUser(u), true, 3)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return slices.Contains(ents, "plus")
 	}
 
-	if prev := upsert(user, sub); prev != 0 || !plus(user) || plus(other) {
-		t.Fatalf("새 구독: prev=%d plus=%v", prev, plus(user))
+	if prev := upsert(user, sub); !prev.none() || !plus(user) || plus(other) {
+		t.Fatalf("새 구독: prev=%s plus=%v", prev, plus(user))
 	}
 	// 만료되면 권한이 없다
 	expired := sub
@@ -439,8 +439,8 @@ func TestIAPSubscriptionAndPlus(t *testing.T) {
 		}
 	}
 	// 구매 복원: 다른 계정이 같은 구독을 가져가면 한 계정만 가진다(D8)
-	if prev := upsert(other, sub); prev != user || plus(user) || !plus(other) {
-		t.Fatalf("이전: prev=%d", prev)
+	if prev := upsert(other, sub); prev != intUser(user) || plus(user) || !plus(other) {
+		t.Fatalf("이전: prev=%s", prev)
 	}
 	var n int
 	if err := db.QueryRow(ctx, "SELECT count(*) FROM iap_subscriptions WHERE route='apple' AND original_id=$1", sub.OriginalID).Scan(&n); err != nil || n != 1 {
@@ -491,20 +491,20 @@ func TestIAPSurvivesAccountDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	token, err := (&Kit{}).iapAccountToken(ctx, tx, user)
+	token, err := (&Kit{}).iapAccountToken(ctx, tx, intUser(user))
 	if err != nil {
 		t.Fatal(err)
 	}
 	orig := iapTestID(t, "orig")
-	if _, err = iapUpsertSubscription(ctx, tx, user, iapSubscription{Route: iap.RouteApple, OriginalID: orig, ProductID: product, Env: iap.EnvProduction, State: iap.StatePaid, ExpiresAt: time.Now().Add(time.Hour), AutoRenew: true}); err != nil {
+	if _, err = iapUpsertSubscription(ctx, tx, intUser(user), iapSubscription{Route: iap.RouteApple, OriginalID: orig, ProductID: product, Env: iap.EnvProduction, State: iap.StatePaid, ExpiresAt: time.Now().Add(time.Hour), AutoRenew: true}); err != nil {
 		t.Fatal(err)
 	}
 	p := iap.Purchase{Route: iap.RouteApple, TransactionID: iapTestID(t, "tx"), OriginalTransactionID: orig, ProductID: product, AccountToken: token, State: iap.StatePaid, Env: iap.EnvProduction, PurchasedAt: time.Now().UTC()}
-	if _, err = iapRecordPurchase(ctx, tx, user, iap.KindSubscription, p, true); err != nil {
+	if _, err = iapRecordPurchase(ctx, tx, intUser(user), iap.KindSubscription, p, true); err != nil {
 		t.Fatal(err)
 	}
 	notice := "purchase_done:apple:" + p.TransactionID
-	if err = iapWriteNotice(ctx, tx, user, noticePurchaseDone, iap.EnvProduction, notice, map[string]any{"route": "apple"}); err != nil {
+	if err = iapWriteNotice(ctx, tx, intUser(user), noticePurchaseDone, iap.EnvProduction, notice, map[string]any{"route": "apple"}); err != nil {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -547,7 +547,7 @@ func TestIAPShelfReservation(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		r, wait, err := iapReserve(ctx, tx, u, strconv.Itoa(year), units, paid, covebookIAPRules.Cap, covebookIAPRules.Hold, covebookIAPRules.keep())
+		r, wait, err := iapReserve(ctx, tx, intUser(u), strconv.Itoa(year), units, paid, covebookIAPRules.Cap, covebookIAPRules.Hold, covebookIAPRules.keep())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -584,7 +584,7 @@ func TestIAPShelfReservation(t *testing.T) {
 
 	// 남의 예약, 없는 예약, 모양이 틀린 값은 아무 일도 없다
 	for _, id := range []string{a.ID, "00000000-0000-0000-0000-000000000000", "x"} {
-		if err := iapReleaseReservation(ctx, db, other, id); err != nil {
+		if err := iapReleaseReservation(ctx, db, intUser(other), id); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -593,7 +593,7 @@ func TestIAPShelfReservation(t *testing.T) {
 		t.Fatalf("남이 푼 예약이 지워짐: %d %v", n, err)
 	}
 	// 내 예약을 풀면 그만큼 다시 잡힌다
-	if err := iapReleaseReservation(ctx, db, user, strings.ToUpper(a.ID)); err != nil {
+	if err := iapReleaseReservation(ctx, db, intUser(user), strings.ToUpper(a.ID)); err != nil {
 		t.Fatal(err)
 	}
 	if r, _ := reserve(user, 2026, 2, 0); r.ID == "" {
@@ -628,7 +628,7 @@ func TestIAPOverCapNotCounted(t *testing.T) {
 		p := iap.Purchase{Route: iap.RouteApple, TransactionID: iapTestID(t, "tx") + string(rune('a'+i)), ProductID: one,
 			State: iap.StatePaid, Env: iap.EnvSandbox, PurchasedAt: time.Now().UTC()}
 		p.OriginalTransactionID = p.TransactionID
-		if _, err := iapRecordPurchase(ctx, db, user, iap.KindProduct, p, true); err != nil {
+		if _, err := iapRecordPurchase(ctx, db, intUser(user), iap.KindProduct, p, true); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, _, err := iapSetTarget(ctx, db, iap.RouteApple, p.TransactionID, "2026"); err != nil {
@@ -640,7 +640,7 @@ func TestIAPOverCapNotCounted(t *testing.T) {
 			}
 		}
 	}
-	if _, shelves, err := iapEntitlements(ctx, db, user, true, 3); err != nil || shelves["2026"] != 1 {
+	if _, shelves, err := iapEntitlements(ctx, db, intUser(user), true, 3); err != nil || shelves["2026"] != 1 {
 		t.Fatalf("넘게 산 거래는 세지 않음: %v %v", shelves, err)
 	}
 }
@@ -657,7 +657,7 @@ func TestIAPUpsertKeepsNewerState(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		if _, err = iapUpsertSubscription(ctx, tx, u, s); err != nil {
+		if _, err = iapUpsertSubscription(ctx, tx, intUser(u), s); err != nil {
 			t.Fatal(err)
 		}
 		if err = tx.Commit(ctx); err != nil {

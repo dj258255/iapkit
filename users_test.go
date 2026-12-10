@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func TestUsersRejectsBadNames(t *testing.T) {
 		if _, err := k.usersConfig(); err == nil {
 			t.Errorf("%+v: Kit이 틀린 이름을 기본값으로 덮으면 안 된다", u)
 		}
-		if err := k.iapLockUser(context.Background(), nil, 1); err == nil {
+		if err := k.iapLockUser(context.Background(), nil, intUser(1)); err == nil {
 			t.Errorf("%+v: 잠금이 실패해야 한다", u)
 		}
 	}
@@ -137,6 +138,45 @@ func TestMigrationsRenderSameAsBefore(t *testing.T) {
 	}
 }
 
+// user_id 칸 정의는 모두 BIGINT로 적혀 있어야 한다(UUID 설정이면 렌더링이 그 줄만 UUID로 바꾼다).
+// 다른 타입으로 적힌 user_id 칸이 생기면 UUID 설정에서 FK 타입이 맞지 않으므로 여기서 잡는다
+func TestMigrationsUserIDColumnsRender(t *testing.T) {
+	files, err := migrationFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := regexp.MustCompile(`(?m)^\s+user_id\s+(\w+)`)
+	bigint, _ := buildUsers(Users{})
+	uuidCfg, _ := buildUsers(Users{IDType: "UUID"})
+	total := 0
+	for _, name := range files {
+		data, err := migrations.ReadFile("migrations/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src := string(data)
+		for _, m := range def.FindAllStringSubmatch(src, -1) {
+			total++
+			if m[1] != "BIGINT" {
+				t.Errorf("%s: user_id 칸이 %s로 적혀 있다(BIGINT여야 UUID 설정에서 바뀐다)", name, m[1])
+			}
+		}
+		// 기본 설정은 user_id 칸을 건드리지 않는다
+		if got := renderMigration(src, bigint); !strings.Contains(got, "user_id") && def.MatchString(src) {
+			t.Errorf("%s: 기본 설정 렌더링에서 user_id 칸이 사라졌다", name)
+		}
+		// UUID 설정은 모든 user_id 칸 정의를 UUID로 바꾼다
+		for _, m := range def.FindAllStringSubmatch(renderMigration(src, uuidCfg), -1) {
+			if m[1] != "UUID" {
+				t.Errorf("%s: UUID 설정인데 user_id 칸이 %s다", name, m[1])
+			}
+		}
+	}
+	if total != 5 {
+		t.Errorf("user_id 칸 정의 %d개, 5개여야 한다(칸을 늘렸으면 이 숫자와 TestMigrateUserIDColumnType을 함께 고친다)", total)
+	}
+}
+
 // 스키마 하나를 만들어 그 안에서만 도는 연결을 준다(키트 테이블이 서로 부딪히지 않게)
 func iapSchemaDB(t *testing.T, label string) (context.Context, *pgxpool.Pool) {
 	t.Helper()
@@ -199,11 +239,11 @@ func TestMigrateWithOtherUsersTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if err = k.iapLockUser(ctx, tx, member); err != nil {
+	if err = k.iapLockUser(ctx, tx, intUser(member)); err != nil {
 		t.Fatalf("유저 줄 잠금: %v", err)
 	}
 	// 계정 연결 값도 그 유저에게 만들어진다(FK가 members로 가므로 없는 유저면 여기서 실패한다)
-	if _, err = k.iapAccountToken(ctx, tx, member); err != nil {
+	if _, err = k.iapAccountToken(ctx, tx, intUser(member)); err != nil {
 		t.Fatalf("계정 연결 값: %v", err)
 	}
 }

@@ -128,7 +128,7 @@ func TestIAPRenewalNotice(t *testing.T) {
 
 	// /iap/me의 구독에는 주기가 실린다. 주기를 모르는 요금제는 period가 없다
 	for i, want := range map[int]string{0: "year", 2: "month", 4: ""} {
-		got, err := iapCurrentSubscription(ctx, db, users[i], false)
+		got, err := iapCurrentSubscription(ctx, db, intUser(users[i]), false)
 		if err != nil {
 			t.Fatal(err)
 		}

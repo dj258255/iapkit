@@ -31,7 +31,8 @@
 - 앱 DB에 사용자 테이블. 기본은 `users (id BIGINT PRIMARY KEY)`. 키트 테이블이 이 테이블을 가리키고, 유저 단위 잠금에 `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`를 쓴다(FK를 가진 다른 테이블의 쓰기는 막지 않음)
   - 이름이 다르면 `Migrate`와 `New`에 같은 옵션을 준다: `iapkit.WithUsers(iapkit.Users{Table: "members", ID: "member_id"})`. 스키마를 붙일 수 있다(`app.members`). 이름은 소문자·숫자·`_`만
   - 설정은 Kit과 `Migrate` 호출마다 따로 갖는다(프로세스 전체 설정이 없다). 사용자 테이블이 다른 Kit을 한 프로세스에 여러 개 만들 수 있다. 이름이 틀렸는지는 `Users.Validate()`로 켤 때 미리 볼 수 있다. 틀린 이름으로 만든 Kit은 유저 줄 잠금이 모두 실패해서 지급하지 않는다
-  - ID 칸은 `BIGINT`여야 한다(키트의 유저 번호가 `int64`). UUID를 쓰는 앱은 아직 붙일 수 없다
+  - ID 칸이 `UUID`인 앱은 `Users{IDType: "UUID"}`를 준다(`Migrate`와 `New` 모두). 키트 테이블의 `user_id` 칸이 `UUID`로 만들어지고(마이그레이션 파일은 그대로 두고 `Migrate`가 칸 타입만 바꿔 실행한다. `java/` 스타터는 같은 파일을 읽으며 UUID 설정은 아직 없다), 앱이 넘기는 사용자 번호는 문자열이나 `uuid.UUID`다. 기본(`IDType` 비움 또는 `"BIGINT"`)은 예전과 같다
+  - **타입은 `Migrate`를 처음 돌릴 때 정해진다.** 이미 BIGINT로 만든 DB에 `IDType`만 UUID로 바꿔도 칸 타입은 바뀌지 않는다(키트는 이미 적용된 마이그레이션을 다시 돌리지 않는다). 타입을 바꾸는 것은 앱의 마이그레이션이 한다
   - 마이그레이션 파일의 `{{users}}`가 이 테이블로 바뀐다. 이미 `Migrate`를 돌린 DB에서 설정만 바꿔도 FK는 그대로다
 - 키트가 쓰는 테이블 이름은 모두 `iap_`로 시작하고, 마이그레이션 이력은 `iapkit_schema_history`에 따로 남는다. 앱 테이블과 이름이 겹치면 안 된다
 
@@ -40,8 +41,9 @@
 ```go
 import "github.com/dj258255/iapkit"
 
-// 사용자 테이블이 users(id)가 아니면 Migrate와 New에 같은 옵션을 준다:
-//   users := iapkit.WithUsers(iapkit.Users{Table: "members", ID: "member_id"})
+// 사용자 테이블이 users(id BIGINT)가 아니면 Migrate와 New에 같은 옵션을 준다:
+//   users := iapkit.WithUsers(iapkit.Users{Table: "members", ID: "member_id"})            // 이름이 다름
+//   users := iapkit.WithUsers(iapkit.Users{IDType: "UUID"})                               // ID 칸이 UUID
 // 앱 마이그레이션(사용자 테이블 포함) 뒤에
 if err := iapkit.Migrate(ctx, db /*, users */); err != nil { ... }
 
@@ -61,6 +63,9 @@ kit.Auth = func(w http.ResponseWriter, r *http.Request) (int64, bool) {
     }
     return user, true
 }
+// 사용자 번호가 UUID이면 Auth 대신 AuthID를 쓴다(둘 다 있으면 AuthID). 번호는 string 또는 uuid.UUID
+//   kit.AuthID = func(w http.ResponseWriter, r *http.Request) (any, bool) { ... return userUUID, true }
+// 번호의 종류가 사용자 테이블과 다르면(UUID 테이블에 int64 등) 그 요청은 500이다. 조용히 변환하지 않는다
 kit.Admin = myAdminCheck                // 없으면 운영자 경로는 404
 
 mux := http.NewServeMux()
@@ -198,7 +203,7 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 
 - 앱은 산 것을 자기 테이블에 복사하지 않고 원장에서 읽는다
   - 앱 화면: `GET /iap/me`의 `entitlements`, `unitsByTarget`
-  - 서버 코드: `kit.Entitlements(ctx, user)`, `kit.Units(ctx, tx, user, target)`
+  - 서버 코드: `kit.Entitlements(ctx, user)`, `kit.Units(ctx, tx, user, target)`. `user`는 `any`다: BIGINT이면 `int64`, UUID이면 `string`이나 `uuid.UUID`(종류가 다르면 오류)
 - 사본이 없으면 "결제 기록은 있는데 지급은 안 됨" 같은 어긋남이 생기지 않는다. 환불, 애플의 환불 되돌림, 상한 넘김을 앱이 몰라도 된다
 
 ### 지급과 같은 트랜잭션이 필요할 때(쓰면 줄어드는 잔액 등)

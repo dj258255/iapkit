@@ -42,8 +42,8 @@ func iapStamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 const iapStampSQL = `'YYYY-MM-DD"T"HH24:MI:SS"Z"'`
 
 // iapWriteNotice는 고지 한 줄을 쓴다. 같은 일(dedupe)이 이미 있으면 아무것도 하지 않는다. 주인이 없으면 쓰지 않는다.
-func iapWriteNotice(ctx context.Context, q dbtx, user int64, kind string, env iap.Env, dedupe string, params map[string]any) error {
-	if user == 0 {
+func iapWriteNotice(ctx context.Context, q dbtx, user userID, kind string, env iap.Env, dedupe string, params map[string]any) error {
+	if user.none() {
 		return nil
 	}
 	raw, err := json.Marshal(params)
@@ -62,7 +62,7 @@ func iapWriteNotice(ctx context.Context, q dbtx, user int64, kind string, env ia
 // iapNotePurchaseDone은 새로 지급한 구매를 알린다(T3). 거래 키가 유일 키라 같은 거래는 한 번만 알린다.
 // 한 번 사는 상품은 수량(units)과 받은 대상(target)을 함께 적는다. 상한을 넘게 산 거래에는 쓰지 않는다(iapNoteProductGrant).
 // 구독이면 grant는 쓰지 않는다.
-func iapNotePurchaseDone(ctx context.Context, q dbtx, user int64, kind iap.Kind, p iap.Purchase, grant iapGrant) error {
+func iapNotePurchaseDone(ctx context.Context, q dbtx, user userID, kind iap.Kind, p iap.Purchase, grant iapGrant) error {
 	params := map[string]any{"route": string(p.Route), "productId": p.ProductID, "kind": string(kind)}
 	if kind == iap.KindSubscription {
 		params["expiresAt"] = iapStamp(p.ExpiresAt)
@@ -82,7 +82,7 @@ type iapGrant struct {
 // iapNoteProductGrant는 대상이 정해진 구매를 알린다. 줬으면 결제 완료(T3), 상한을 넘었으면 넘김 고지다.
 // 넘김 고지의 autoRefund는 처음에 false이고, 서버가 스토어에 환불을 요청하면 true로 바뀐다(iapRefundOverCap).
 // false면 앱이 "스토어에 환불을 요청해 주세요"(애플 등)를 안내한다.
-func iapNoteProductGrant(ctx context.Context, q dbtx, user int64, p iap.Purchase, grant iapGrant) error {
+func iapNoteProductGrant(ctx context.Context, q dbtx, user userID, p iap.Purchase, grant iapGrant) error {
 	if !grant.OverCap {
 		return iapNotePurchaseDone(ctx, q, user, iap.KindProduct, p, grant)
 	}
@@ -94,7 +94,7 @@ func iapNoteProductGrant(ctx context.Context, q dbtx, user int64, p iap.Purchase
 
 // iapNoteOverCapRow는 원장 줄을 읽어 넘김 고지(T15)를 쓴다. 제출이 아니라 환불 되돌림으로 넘은 경우에 쓴다(스토어 응답 없이 원장만 있음).
 // 같은 거래의 넘김 고지가 이미 있으면 쓰지 않는다(dedupe)
-func iapNoteOverCapRow(ctx context.Context, q dbtx, user int64, route iap.Route, key string) error {
+func iapNoteOverCapRow(ctx context.Context, q dbtx, user userID, route iap.Route, key string) error {
 	var productID, env string
 	var target *string
 	var units *int
@@ -121,7 +121,7 @@ func iapOverCapDedupe(route iap.Route, key string) string {
 // iapSubBefore는 구독 줄을 고치기 전의 값이다. 고지는 이 값과 새 값이 달라진 순간에만 쓴다.
 type iapSubBefore struct {
 	found     bool
-	user      int64 // 주인이 없으면 0
+	user      userID // 주인이 없으면 없음(userID{})
 	state     iap.State
 	grace     time.Time // 유예 중이 아니었으면 zero
 	autoRenew bool
@@ -131,7 +131,7 @@ type iapSubBefore struct {
 func iapSubBeforeOf(ctx context.Context, tx pgx.Tx, route iap.Route, originalID string) (iapSubBefore, error) {
 	var (
 		b     iapSubBefore
-		user  *int64
+		user  userID
 		grace *time.Time
 	)
 	err := tx.QueryRow(ctx, "SELECT user_id, state, grace_until, auto_renew FROM iap_subscriptions WHERE route=$1 AND original_id=$2 FOR UPDATE",
@@ -143,9 +143,7 @@ func iapSubBeforeOf(ctx context.Context, tx pgx.Tx, route iap.Route, originalID 
 		return b, err
 	}
 	b.found = true
-	if user != nil {
-		b.user = *user
-	}
+	b.user = user
 	if grace != nil {
 		b.grace = *grace
 	}
@@ -158,8 +156,8 @@ func iapSubBeforeOf(ctx context.Context, tx pgx.Tx, route iap.Route, originalID 
 //   - 만료(T8): paid였는데 inactive가 됐다. 방금 환불을 알린 구독이면 만료는 따로 알리지 않는다
 //   - 결제 실패(T7): 유예가 새로 시작됐다(유예 종료 시각이 전과 다르다)
 //   - 해지 접수(T10): 자동 갱신이 켜져 있다가 꺼졌고 아직 이용 기간이 남았다
-func iapNoteSubscriptionChange(ctx context.Context, q dbtx, user int64, before iapSubBefore, s iapSubscription, now time.Time) error {
-	if !before.found || before.user == 0 || before.user != user {
+func iapNoteSubscriptionChange(ctx context.Context, q dbtx, user userID, before iapSubBefore, s iapSubscription, now time.Time) error {
+	if !before.found || before.user.none() || before.user != user {
 		return nil
 	}
 	line := string(s.Route) + ":" + s.OriginalID
@@ -208,7 +206,7 @@ func iapNoteSubscriptionChange(ctx context.Context, q dbtx, user int64, before i
 }
 
 // iapUnreadNotices는 아직 읽지 않은 고지 수다. 샌드박스 거래의 고지는 스위치가 켜졌을 때만 센다.
-func iapUnreadNotices(ctx context.Context, q dbtx, user int64, allowSandbox bool) (n int, err error) {
+func iapUnreadNotices(ctx context.Context, q dbtx, user userID, allowSandbox bool) (n int, err error) {
 	err = q.QueryRow(ctx, "SELECT count(*)::int FROM iap_notices WHERE user_id=$1 AND read_at IS NULL AND ($2 OR env='production')", user, allowSandbox).Scan(&n)
 	return
 }
@@ -361,7 +359,7 @@ func iapNoteRenewals(ctx context.Context, q dbtx, now time.Time, days int) (int,
 // iapRecentlyRefunded는 이 구독(경로:원래 거래 ID)의 환불을 하루 안에 이미 알렸는지 본다.
 // 환불 키는 "subscription_refunded:<경로>:<원래 거래 ID>:<거래 번호>"라 앞부분으로 찾는다
 // iapStillEntitled는 이 구독 말고도 같은 권한을 주는 유효한 구독이 유저에게 있는지 본다.
-func iapStillEntitled(ctx context.Context, q dbtx, user int64, s iapSubscription) (bool, error) {
+func iapStillEntitled(ctx context.Context, q dbtx, user userID, s iapSubscription) (bool, error) {
 	var covered bool
 	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM iap_subscriptions o
 		JOIN iap_products p ON p.route=o.route AND p.product_id=o.product_id
@@ -371,7 +369,7 @@ func iapStillEntitled(ctx context.Context, q dbtx, user int64, s iapSubscription
 	return covered, err
 }
 
-func iapRecentlyRefunded(ctx context.Context, q dbtx, user int64, line string) (bool, error) {
+func iapRecentlyRefunded(ctx context.Context, q dbtx, user userID, line string) (bool, error) {
 	var refunded bool
 	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM iap_notices WHERE user_id=$1
 		AND starts_with(dedupe_key, $2) AND created_at > now() - interval '1 day')`,

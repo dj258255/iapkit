@@ -106,7 +106,7 @@ func TestIAPRevokeWaitsForUserLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer holder.Rollback(e.ctx)
-	if err := e.srv.iapLockUser(e.ctx, holder, user); err != nil {
+	if err := e.srv.iapLockUser(e.ctx, holder, intUser(user)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -148,7 +148,7 @@ func TestIAPUserLockAllowsForeignKeyWrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer holder.Rollback(e.ctx)
-	if err := e.srv.iapLockUser(e.ctx, holder, user); err != nil {
+	if err := e.srv.iapLockUser(e.ctx, holder, intUser(user)); err != nil {
 		t.Fatal(err)
 	}
 

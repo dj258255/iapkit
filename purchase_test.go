@@ -32,6 +32,11 @@ type iapEnv struct {
 
 func newIAPEnv(t *testing.T) *iapEnv {
 	ctx, db := iapTestDB(t)
+	return newIAPEnvOn(t, ctx, db)
+}
+
+// newIAPEnvOn은 이미 Migrate가 끝난 DB 위에 시험 환경을 만든다. opts는 Kit에도 준다(사용자 테이블 설정)
+func newIAPEnvOn(t *testing.T, ctx context.Context, db *pgxpool.Pool, opts ...Option) *iapEnv {
 	e := &iapEnv{t: t, ctx: ctx, db: db, shelf: iapTestID(t, "shelf"), plus: iapTestID(t, "plus"),
 		apple:  &iap.Fake{R: iap.RouteApple, App: "com.example.app", Purchases: map[string]iap.Purchase{}},
 		google: &iap.FakeRefunder{Fake: &iap.Fake{R: iap.RouteGoogle, App: "com.example.app", Purchases: map[string]iap.Purchase{}}}}
@@ -41,7 +46,7 @@ func newIAPEnv(t *testing.T) *iapEnv {
 			t.Fatal(err)
 		}
 	}
-	srv := iapTestKit(db)
+	srv := iapTestKit(db, opts...)
 	srv.IAP = map[iap.Route]iap.Store{iap.RouteApple: e.apple, iap.RouteGoogle: e.google}
 	// 구글 알림 요청의 인증: 시험에서는 "Bearer pubsub"만 통과시킨다
 	srv.iapPushAuth = func(_ context.Context, header string) error {
@@ -236,7 +241,7 @@ func TestIAPShelfPurchase(t *testing.T) {
 	if code, body := e.submit(token, "google", e.shelf, id, false); code != 503 || errCode(body) != "iap_store_unavailable" {
 		t.Fatalf("스토어 장애: %d %v", code, body)
 	}
-	if _, shelves, _ := iapEntitlements(e.ctx, e.db, user, false, 3); len(shelves) != 0 {
+	if _, shelves, _ := iapEntitlements(e.ctx, e.db, intUser(user), false, 3); len(shelves) != 0 {
 		t.Fatal("스토어 장애인데 지급됨")
 	}
 	e.google.Err = nil
@@ -336,7 +341,7 @@ func TestIAPRejections(t *testing.T) {
 	if code, _ := e.submit("", "google", e.shelf, "x", false); code != 401 {
 		t.Fatalf("로그인 없이 %d", code)
 	}
-	if plus, shelves, _ := iapEntitlements(e.ctx, e.db, user, false, 3); len(plus) > 0 || len(shelves) != 0 {
+	if plus, shelves, _ := iapEntitlements(e.ctx, e.db, intUser(user), false, 3); len(plus) > 0 || len(shelves) != 0 {
 		t.Fatalf("거절뿐인데 지급됨: %v %v", plus, shelves)
 	}
 }
@@ -488,7 +493,7 @@ func TestIAPConcurrentSubmit(t *testing.T) {
 			granted++
 		}
 	}
-	if _, shelves, _ := iapEntitlements(e.ctx, e.db, user, false, 3); granted != 1 || shelves["2026"] != 2 {
+	if _, shelves, _ := iapEntitlements(e.ctx, e.db, intUser(user), false, 3); granted != 1 || shelves["2026"] != 2 {
 		t.Fatalf("granted %d번, 선반 %v (1번, 2026년 2칸이어야 함)", granted, shelves)
 	}
 }
@@ -509,7 +514,7 @@ func TestIAPForgedProof(t *testing.T) {
 			t.Fatalf("위조 증거(restore=%v): %d %v", restore, code, body)
 		}
 	}
-	if plus, _, _ := iapEntitlements(e.ctx, e.db, thiefID, true, 3); len(plus) > 0 {
+	if plus, _, _ := iapEntitlements(e.ctx, e.db, intUser(thiefID), true, 3); len(plus) > 0 {
 		t.Fatal("위조 증거로 구독을 가져감")
 	}
 }
@@ -552,7 +557,7 @@ func TestIAPSubmitLimit(t *testing.T) {
 		t.Fatalf("다른 유저: %d", code)
 	}
 	// 1분이 지나면 다시 받는다
-	if !e.srv.iapAllow(id, time.Now().Add(2*time.Minute)) {
+	if !e.srv.iapAllow(intUser(id), time.Now().Add(2*time.Minute)) {
 		t.Fatal("1분 뒤에도 막힘")
 	}
 }
@@ -620,7 +625,7 @@ func TestIAPShelfYears(t *testing.T) {
 	if shelvesIn(body, 2026) != 2 || body["overCap"] != true || body["autoRefund"] != true {
 		t.Fatalf("3칸 넘김: %v", body)
 	}
-	if paid, _ := iapTargetPaid(e.ctx, e.db, user, "2026", false); paid != 2 {
+	if paid, _ := iapTargetPaid(e.ctx, e.db, intUser(user), "2026", false); paid != 2 {
 		t.Fatalf("원장의 2026년 칸 합 %d (넘은 거래는 빼고 2여야 함)", paid)
 	}
 	// 남은 칸(1칸)보다 많은 상품은 결제를 시작하지 않게 결제 의도를 받지 않는다

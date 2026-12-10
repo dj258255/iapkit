@@ -41,12 +41,16 @@ func (s *Kit) iapAdminUser(w http.ResponseWriter, r *http.Request) error {
 	if !s.adminOK(r) {
 		return notFound
 	}
-	user, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || user <= 0 {
+	cfg, err := s.usersConfig()
+	if err != nil {
+		return err
+	}
+	user, ok := cfg.parseUser(r.PathValue("id"))
+	if !ok {
 		return bad
 	}
 	ctx := r.Context()
-	out := map[string]any{"userId": user}
+	out := map[string]any{"userId": user.jsonValue()}
 	for name, sql := range map[string]string{
 		"purchases": `SELECT id, route, product_id, kind, env, state, target, over_cap, purchased_at, revoked_at, confirmed_at,
 				refund_requested_at, refund_attempts, currency, price_milli
@@ -142,7 +146,12 @@ func (s *Kit) iapAdminLookup(w http.ResponseWriter, r *http.Request) error {
 	if order == "" || len(order) > iapLookupMax || !validLookupOrder(order) {
 		return bad
 	}
-	rows, err := iapAdminRows(r.Context(), s.DB, `SELECT id AS "purchaseId", user_id AS "userId", (user_id IS NOT NULL) AS linked,
+	cfg, err := s.usersConfig()
+	if err != nil {
+		return err
+	}
+	// userId는 정수 번호면 숫자, UUID면 글자로 나간다(idOut이 UUID를 ::text로 읽는다)
+	rows, err := iapAdminRows(r.Context(), s.DB, `SELECT id AS "purchaseId", `+cfg.idOut+` AS "userId", (user_id IS NOT NULL) AS linked,
 			route, product_id AS "productId", kind, env, state, purchased_at AS "purchasedAt"
 		FROM iap_purchases
 		WHERE transaction_id=$1 OR (route='apple' AND original_id=$1) OR order_id=$1
