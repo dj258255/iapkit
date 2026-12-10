@@ -9,8 +9,9 @@
 - DB 마이그레이션이 든 판은 "DB" 줄에 번호를 적는다. 받는 쪽은 배포 때 `Migrate`가 그 번호를 적용한다는 뜻이다
 - 이미 나간 마이그레이션 파일은 내용을 바꾸지 않는다(적용 기록은 번호만 본다)
 
-## 다음 판(아직 태그 없음)
+## v0.4.0 (2026-12-10)
 
+- 서버(Java): 구독 예외 상황 칸(`billing_retry`, `offer_kind`, `price_change`, `price_change_deadline`)을 Go판과 같은 규칙으로 채운다(이슈 #49). 결제 재시도 고지(T16)와 만료 고지 순서, 운영자 통계 두 개도 Go판과 같다. 마이그레이션은 006 그대로
 - 앱(Flutter, React Native): 안드로이드에서 제출이 실패한 구매를 앱이 켜진 채로 다시 낸다. 앞으로 올 때(onResume, onForeground)는 1분 제한 없이, 그 밖에는 15초부터 두 배씩(5번) 다시 낸다. 로그아웃 뒤에는 내지 않는다. `submit_failed` 문구를 "연결되면 이어서 확인해요"로 바꿨다(영어 묶음도). 서버와 지급 판정은 그대로, 새 의존성 없음
 - 서버(Go, Java): 운영 지표(이슈 #52). Go는 `Kit.Metrics`(앱이 채우는 작은 인터페이스, nil이면 없음, 새 의존성 없음), Java는 `MeterRegistry` 빈이 있을 때 Micrometer로 낸다(선택 의존성). 이름과 뜻은 `docs/spec.md` 13장. 지급 판정은 그대로, 깨지는 변경 없음
 - 문서: `SECURITY.md`, `CONTRIBUTING.md` 추가. Java 시험 `ShelfTest`를 `TargetTest`로 바꾸고 시험 상품 ID를 `com.example.item.*`로(동작 그대로)
