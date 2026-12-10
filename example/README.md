@@ -44,6 +44,13 @@ curl -s localhost:8080/iap/purchases -H 'X-User: 7' -d '{"route":"apple","produc
 curl -s localhost:8080/spend -H 'X-User: 7' -d '{"amount":60}'
 ```
 
+```sh
+# 7. 운영 지표. 제출 요청 수, 실패 수(사유별), 걸린 시간, 알림, 처리 대기 수
+curl -s localhost:8080/metrics
+```
+
+`/metrics`는 `Kit.Metrics`를 글로 보여 주는 본보기(`example/metrics.go`)다. 인증이 없으니 실제 앱에서는 내부망에만 연다. 이름과 뜻은 [`docs/spec.md` 13장](../docs/spec.md#13-운영-지표). 처리 대기 수는 정기 대조가 한 바퀴 돈 뒤(켠 지 1분 안팎)부터 보인다.
+
 같은 증거를 두 번 내도 한 번만 준다. 스토어에 없는 `proof`는 거절된다.
 
 ## 자기 앱에 옮길 때 바꿀 것

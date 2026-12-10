@@ -31,6 +31,10 @@ dependencies {
 
     runtimeOnly("org.postgresql:postgresql")
 
+    // 운영 지표(이슈 #52). 선택 의존성이다. 앱에 MeterRegistry 빈이 있을 때만 쓰고, 없어도 키트는 그대로 돈다(배포 pom에는 들어가지 않는다)
+    compileOnly("io.micrometer:micrometer-core")
+
+    testImplementation("io.micrometer:micrometer-core")
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.testcontainers:postgresql:1.21.4")
     testImplementation("org.testcontainers:junit-jupiter:1.21.4")

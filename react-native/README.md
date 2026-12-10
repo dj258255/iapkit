@@ -138,7 +138,8 @@ Flutter판과 같은 모양이다.
 |---|---|
 | `api(method, path, body?)` | 서버 호출. 성공하면 JSON(본문이 없거나 202면 null), 실패하면 `IapApiError(status, code, message)`, 로그인 안 함이면 `IapSignedOut` |
 | `storage` | 기기 저장소 `get`/`set`/`remove`(문자열 키·값). 권한 사본과 진행 중인 결제를 남긴다 |
-| `messages` | 바꿀 문구만. 없는 키는 `defaultMessages` |
+| `messages` | 바꿀 문구만. 없는 키는 `locale`이 고른 묶음(`defaultMessages`) |
+| `locale` | 기본 문구의 언어. `'ko'`(기본) 또는 `'en'`(`defaultMessagesEn`). 모르는 값은 한국어. 서버 쪽 언어는 서버 `Rules.Locale`로 따로 정한다 |
 | `defaultTarget()` | 대상 없이 한 번 사는 상품을 살 때 쓸 대상. 기본 빈 값 |
 | `enabled` | 켜짐 여부. 꺼져 있으면 키트는 아무 일도 하지 않고 스토어 어댑터도 만들지 않는다 |
 | `store()` | (Flutter판에 없음) 스토어 어댑터를 만드는 함수 |

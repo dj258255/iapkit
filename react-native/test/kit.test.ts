@@ -1,6 +1,6 @@
 // Flutter판 test/iap_kit_test.dart의 첫 묶음(권한·문구·거래 끝내기)과 같은 항목.
 import { describe, expect, test } from 'vitest';
-import { createIap, defaultMessages, iapCachedEntitlementsValid, iapShouldFinish, iapStatusLabel, type IapSubscription } from '../src';
+import { createIap, defaultMessages, defaultMessagesEn, iapCachedEntitlementsValid, iapShouldFinish, iapStatusLabel, type IapSubscription } from '../src';
 import { harness, memoryStorage } from './helpers';
 
 const noStore = () => {
@@ -8,6 +8,25 @@ const noStore = () => {
 };
 const make = (messages?: Record<string, string>, now?: () => Date) =>
   createIap({ enabled: true, api: async () => null, storage: memoryStorage(), store: noStore, messages }, { now });
+
+describe('기본 문구의 언어', () => {
+  test('한국어·영어 묶음의 키가 같다', () => {
+    expect(Object.keys(defaultMessagesEn).sort()).toEqual(Object.keys(defaultMessages).sort());
+    expect(Object.values(defaultMessagesEn).every((v) => v.length > 0)).toBe(true);
+  });
+
+  test('locale로 고른다. 기본은 한국어, 앱의 messages가 먼저, 모르는 값은 한국어', () => {
+    const { kit } = make();
+    expect(kit.text('restored')).toBe(defaultMessages.restored);
+    kit.locale = 'en';
+    expect(kit.text('restored')).toBe(defaultMessagesEn.restored);
+    kit.messages = { restored: 'Done.' };
+    expect(kit.text('restored')).toBe('Done.');
+    kit.locale = 'fr';
+    kit.messages = {};
+    expect(kit.text('restored')).toBe(defaultMessages.restored);
+  });
+});
 
 describe('구독 상태 문구', () => {
   const base = new Date(Date.now() + 30 * 86_400_000);

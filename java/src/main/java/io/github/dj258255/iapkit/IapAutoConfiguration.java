@@ -13,6 +13,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
@@ -21,6 +22,7 @@ import org.springframework.boot.autoconfigure.jdbc.JdbcTemplateAutoConfiguration
 import org.springframework.boot.autoconfigure.transaction.TransactionAutoConfiguration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.SmartLifecycle;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -30,7 +32,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * iapkit.enabled=true일 때 빈을 등록한다. 앱의 DataSource와 트랜잭션 매니저를 그대로 쓴다.
  * 앱이 줘야 하는 것: IapUserResolver 또는 IapUserIdResolver(필수), IapStore 빈(0개 이상), IapRules·IapCatalog·IapAdminCheck(선택).
  */
-@AutoConfiguration(after = {DataSourceAutoConfiguration.class, JdbcTemplateAutoConfiguration.class, TransactionAutoConfiguration.class})
+@AutoConfiguration(afterName = {"org.springframework.boot.actuate.autoconfigure.metrics.CompositeMeterRegistryAutoConfiguration",
+        "org.springframework.boot.actuate.autoconfigure.metrics.export.simple.SimpleMetricsExportAutoConfiguration"}, after = {DataSourceAutoConfiguration.class, JdbcTemplateAutoConfiguration.class, TransactionAutoConfiguration.class})
 @EnableConfigurationProperties(IapProperties.class)
 @ConditionalOnProperty(prefix = "iapkit", name = "enabled", havingValue = "true")
 @ConditionalOnBean({JdbcTemplate.class, PlatformTransactionManager.class})
@@ -42,7 +45,7 @@ public class IapAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    IapRules iapRules() { return IapRules.none(); }
+    IapRules iapRules(IapProperties props) { return IapRules.builder().locale(props.getMessages().getLocale()).build(); }
 
     @Bean
     @ConditionalOnMissingBean
@@ -50,14 +53,25 @@ public class IapAutoConfiguration {
 
     @Bean
     IapService iapService(IapLedger ledger, PlatformTransactionManager txm, IapRules rules, IapProperties props, ObjectProvider<IapStore> stores, ObjectMapper json,
-                          ObjectProvider<IapPushAuth> pushAuth) {
+                          ObjectProvider<IapPushAuth> pushAuth, ObjectProvider<IapMetrics> metrics) {
         Map<String, IapStore> byRoute = new LinkedHashMap<>();
         stores.orderedStream().forEach(s -> byRoute.put(s.route(), s));
         IapService svc = new IapService(ledger, new TransactionTemplate(txm), rules, props, byRoute, json);
         svc.sync = new IapSync(svc);
+        svc.metrics = IapMetrics.guarded(metrics.getIfAvailable(() -> IapMetrics.NOOP));
         svc.configProblems = configProblems(props, byRoute, pushAuth.getIfAvailable() != null);
         for (String p : svc.configProblems) LoggerFactory.getLogger(IapAutoConfiguration.class).error("iap alert: {}", p);
         return svc;
+    }
+
+    /** 앱에 MeterRegistry 빈이 있을 때만 Micrometer로 지표를 낸다(Micrometer는 선택 의존성). 앱이 IapMetrics 빈을 직접 주면 그것을 쓴다 */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "io.micrometer.core.instrument.MeterRegistry")
+    static class MicrometerConfig {
+        @Bean
+        @ConditionalOnBean(io.micrometer.core.instrument.MeterRegistry.class)
+        @ConditionalOnMissingBean(IapMetrics.class)
+        IapMetrics iapMetrics(io.micrometer.core.instrument.MeterRegistry registry) { return new IapMicrometerMetrics(registry); }
     }
 
     /** 켤 때 찾은 설정 문제(Go판의 iapConfigProblems). 경보와 운영자 통계에 나온다 */

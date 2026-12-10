@@ -49,6 +49,9 @@ func build(ctx context.Context, db *pgxpool.Pool, stores map[iap.Route]iap.Store
 	// 코인은 계정 전체에 붙으므로 대상이 없다(Rules의 기본값). 대상이 있는 앱은 TargetRequired, ValidTarget, Cap을 채운다
 	kit := iapkit.New(db, stores, iapkit.Rules{}, sandbox)
 	kit.Auth = demoAuth(db)
+	// 운영 지표(이슈 #52). 앱이 쓰는 지표 라이브러리가 있으면 그것으로 Metrics를 채운다. 여기서는 GET /metrics의 글로 보여 준다
+	metrics := newTextMetrics()
+	kit.Metrics = metrics
 
 	// 앱의 테이블: 쓴 코인. 산 코인의 사본은 두지 않는다(원장에서 읽는다)
 	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS coin_spent (user_id BIGINT PRIMARY KEY REFERENCES users(id), spent INT NOT NULL DEFAULT 0)`); err != nil {
@@ -57,6 +60,7 @@ func build(ctx context.Context, db *pgxpool.Pool, stores map[iap.Route]iap.Store
 
 	mux := http.NewServeMux()
 	kit.Routes(mux)
+	mux.Handle("GET /metrics", metrics)
 	mux.HandleFunc("POST /spend", spend(db, kit))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "iap": kit.Enabled()})

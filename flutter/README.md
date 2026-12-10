@@ -122,7 +122,7 @@ if (n != null) {
 
 ## 문구
 
-키트가 직접 보이는 문구는 `defaultMessages`에 있고 `configure(messages:)`로 바꾼다.
+키트가 직접 보이는 문구는 `defaultMessages`(한국어)에 있고 `configure(messages:)`로 바꾼다. 영어 묶음 `defaultMessagesEn`은 `configure(locale: 'en')`으로 고른다(기본은 한국어, 같은 키, 모르는 값은 한국어). `messages`가 먼저다.
 
 | 키 | 언제 |
 |---|---|
@@ -137,7 +137,7 @@ if (n != null) {
 | `over_cap` | 다른 기기에서 먼저 상한까지 사서 이번 결제가 반영되지 않음(T15) |
 | `unfinished_cleared`, `unfinished_left` | 끝내지 않은 지난 거래를 먼저 냄. iOS는 같은 상품에 끝내지 않은 거래가 있을 때, 안드로이드는 결제가 스토어 오류로 끝났거나 결과를 받지 못했는데 서버가 소비하지 못한 지난 구매가 있을 때(서버가 받아 끝냈으면 `cleared`, 남았으면 `left`) |
 
-서버가 문구를 정하는 오류(상한, 대상 모름, 결제한 계정 탈퇴 등)는 서버 `Rules.Messages`에서 바꾼다.
+서버가 문구를 정하는 오류(상한, 대상 모름, 결제한 계정 탈퇴 등)는 서버 `Rules.Messages`에서 바꾸고, 서버 쪽 기본 언어는 `Rules.Locale`로 고른다(앱의 `locale`과 따로 정한다).
 
 ## 시험
 
