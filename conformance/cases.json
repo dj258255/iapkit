@@ -1,0 +1,183 @@
+{
+  "version": 1,
+  "about": "Go와 Java 예제 서버(가짜 스토어)가 같이 통과해야 하는 사례. 형식 설명은 README.md. 사용자 번호는 사례마다 다르게 둔다(같은 DB를 이어 쓴다)",
+  "scenarios": [
+    {
+      "name": "구독 제출",
+      "steps": [
+        {"name": "처음에는 권한이 없다",
+         "request": {"method": "GET", "path": "/iap/me", "user": 101},
+         "capture": {"tok": "accountToken"},
+         "expect": {"status": 200, "json": {"entitlements": [], "subscription": null, "unitsByTarget": {}}}},
+        {"name": "가짜 스토어에 구독 거래를 넣는다",
+         "request": {"method": "POST", "path": "/dev/fake-purchase", "body": {"id": "conf-sub-1", "productId": "com.example.pro", "accountToken": "{{tok}}", "days": 30}},
+         "expect": {"status": 200, "json": {"proof": "conf-sub-1"}}},
+        {"name": "구독을 제출하면 지급한다",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 101, "body": {"route": "apple", "productId": "com.example.pro", "proof": "conf-sub-1"}},
+         "expect": {"status": 200, "json": {"status": "granted", "entitlements": ["pro"], "subscription": {"route": "apple", "productId": "com.example.pro", "state": "paid", "active": true}}},
+         "db": [
+           {"sql": "SELECT kind, state, product_id FROM iap_purchases WHERE user_id = 101", "expect": [["subscription", "paid", "com.example.pro"]]},
+           {"sql": "SELECT state, product_id FROM iap_subscriptions WHERE user_id = 101", "expect": [["paid", "com.example.pro"]]}
+         ]},
+        {"name": "권한 조회에도 나온다",
+         "request": {"method": "GET", "path": "/iap/me", "user": 101},
+         "expect": {"status": 200, "json": {"entitlements": ["pro"], "accountToken": "{{tok}}", "subscription": {"active": true}}}}
+      ]
+    },
+    {
+      "name": "한 번 사는 상품 제출",
+      "steps": [
+        {"name": "계정 연결 값을 받는다",
+         "request": {"method": "GET", "path": "/iap/me", "user": 102},
+         "capture": {"tok": "accountToken"},
+         "expect": {"status": 200, "json": {"entitlements": [], "unitsByTarget": {}}}},
+        {"name": "가짜 스토어에 코인 거래를 넣는다",
+         "request": {"method": "POST", "path": "/dev/fake-purchase", "body": {"id": "conf-coin-1", "productId": "com.example.coins.100", "accountToken": "{{tok}}"}},
+         "expect": {"status": 200}},
+        {"name": "제출하면 수량 100을 지급한다",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 102, "body": {"route": "apple", "productId": "com.example.coins.100", "proof": "conf-coin-1"}},
+         "expect": {"status": 200, "json": {"status": "granted", "unitsByTarget": {"": 100}, "entitlements": []}},
+         "db": [
+           {"sql": "SELECT kind, state, target, over_cap FROM iap_purchases WHERE user_id = 102", "expect": [["product", "paid", "", "f"]]}
+         ]},
+        {"name": "권한 조회의 수량도 100",
+         "request": {"method": "GET", "path": "/iap/me", "user": 102},
+         "expect": {"status": 200, "json": {"unitsByTarget": {"": 100}}}}
+      ]
+    },
+    {
+      "name": "중복 제출",
+      "steps": [
+        {"name": "계정 연결 값을 받는다",
+         "request": {"method": "GET", "path": "/iap/me", "user": 103},
+         "capture": {"tok": "accountToken"},
+         "expect": {"status": 200}},
+        {"name": "코인 거래를 넣는다",
+         "request": {"method": "POST", "path": "/dev/fake-purchase", "body": {"id": "conf-dup-coin", "productId": "com.example.coins.100", "accountToken": "{{tok}}"}},
+         "expect": {"status": 200}},
+        {"name": "구독 거래를 넣는다",
+         "request": {"method": "POST", "path": "/dev/fake-purchase", "body": {"id": "conf-dup-sub", "productId": "com.example.pro", "accountToken": "{{tok}}", "days": 30}},
+         "expect": {"status": 200}},
+        {"name": "코인 첫 제출",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 103, "body": {"route": "apple", "productId": "com.example.coins.100", "proof": "conf-dup-coin"}},
+         "expect": {"status": 200, "json": {"status": "granted", "unitsByTarget": {"": 100}}}},
+        {"name": "코인 같은 거래를 다시 내면 already, 수량은 그대로",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 103, "body": {"route": "apple", "productId": "com.example.coins.100", "proof": "conf-dup-coin"}},
+         "expect": {"status": 200, "json": {"status": "already", "unitsByTarget": {"": 100}}},
+         "db": [
+           {"sql": "SELECT count(*) FROM iap_purchases WHERE user_id = 103 AND kind = 'product'", "expect": [["1"]]}
+         ]},
+        {"name": "구독 첫 제출",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 103, "body": {"route": "apple", "productId": "com.example.pro", "proof": "conf-dup-sub"}},
+         "expect": {"status": 200, "json": {"status": "granted", "entitlements": ["pro"]}}},
+        {"name": "구독 같은 거래를 다시 내면 already",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 103, "body": {"route": "apple", "productId": "com.example.pro", "proof": "conf-dup-sub"}},
+         "expect": {"status": 200, "json": {"status": "already", "entitlements": ["pro"]}},
+         "db": [
+           {"sql": "SELECT count(*) FROM iap_purchases WHERE user_id = 103 AND kind = 'subscription'", "expect": [["1"]]},
+           {"sql": "SELECT count(*) FROM iap_subscriptions WHERE user_id = 103", "expect": [["1"]]}
+         ]}
+      ]
+    },
+    {
+      "name": "다른 사용자의 구매 거절",
+      "steps": [
+        {"name": "주인(104)의 계정 연결 값",
+         "request": {"method": "GET", "path": "/iap/me", "user": 104},
+         "capture": {"tok": "accountToken"},
+         "expect": {"status": 200}},
+        {"name": "다른 사용자(105)가 있게 한다",
+         "request": {"method": "GET", "path": "/iap/me", "user": 105},
+         "expect": {"status": 200}},
+        {"name": "주인의 구독 거래를 넣는다",
+         "request": {"method": "POST", "path": "/dev/fake-purchase", "body": {"id": "conf-other-sub", "productId": "com.example.pro", "accountToken": "{{tok}}", "days": 30}},
+         "expect": {"status": 200}},
+        {"name": "다른 사용자가 구독을 내면 거절",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 105, "body": {"route": "apple", "productId": "com.example.pro", "proof": "conf-other-sub"}},
+         "expect": {"status": 409, "json": {"error": {"code": "iap_other_account"}}},
+         "db": [
+           {"sql": "SELECT count(*) FROM iap_subscriptions WHERE user_id = 105", "expect": [["0"]]}
+         ]},
+        {"name": "거절된 사용자는 권한이 없다",
+         "request": {"method": "GET", "path": "/iap/me", "user": 105},
+         "expect": {"status": 200, "json": {"entitlements": [], "subscription": null}}},
+        {"name": "주인의 코인 거래를 넣는다",
+         "request": {"method": "POST", "path": "/dev/fake-purchase", "body": {"id": "conf-other-coin", "productId": "com.example.coins.100", "accountToken": "{{tok}}"}},
+         "expect": {"status": 200}},
+        {"name": "다른 사용자가 코인을 내면 거절",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 105, "body": {"route": "apple", "productId": "com.example.coins.100", "proof": "conf-other-coin"}},
+         "expect": {"status": 409, "json": {"error": {"code": "iap_other_account"}}}},
+        {"name": "코인은 결제한 주인(104)의 몫으로 들어가고 다른 사용자(105)에게는 없다",
+         "request": {"method": "GET", "path": "/iap/me", "user": 105},
+         "expect": {"status": 200, "json": {"unitsByTarget": {}}},
+         "db": [
+           {"sql": "SELECT count(*) FROM iap_purchases WHERE user_id = 105", "expect": [["0"]]},
+           {"sql": "SELECT count(*) FROM iap_purchases WHERE user_id = 104 AND kind = 'product' AND state = 'paid'", "expect": [["1"]]}
+         ]},
+        {"name": "주인은 코인 100을 갖는다",
+         "request": {"method": "GET", "path": "/iap/me", "user": 104},
+         "expect": {"status": 200, "json": {"unitsByTarget": {"": 100}}}}
+      ]
+    },
+    {
+      "name": "구매 내역",
+      "steps": [
+        {"name": "처음에는 비어 있다",
+         "request": {"method": "GET", "path": "/iap/purchases", "user": 106},
+         "expect": {"status": 200, "json": {"purchases": []}}},
+        {"name": "계정 연결 값",
+         "request": {"method": "GET", "path": "/iap/me", "user": 106},
+         "capture": {"tok": "accountToken"},
+         "expect": {"status": 200}},
+        {"name": "구독 거래",
+         "request": {"method": "POST", "path": "/dev/fake-purchase", "body": {"id": "conf-hist-sub", "productId": "com.example.pro", "accountToken": "{{tok}}", "days": 30}},
+         "expect": {"status": 200}},
+        {"name": "코인 거래",
+         "request": {"method": "POST", "path": "/dev/fake-purchase", "body": {"id": "conf-hist-coin", "productId": "com.example.coins.100", "accountToken": "{{tok}}"}},
+         "expect": {"status": 200}},
+        {"name": "구독 제출",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 106, "body": {"route": "apple", "productId": "com.example.pro", "proof": "conf-hist-sub"}},
+         "expect": {"status": 200}},
+        {"name": "코인 제출",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 106, "body": {"route": "apple", "productId": "com.example.coins.100", "proof": "conf-hist-coin"}},
+         "expect": {"status": 200}},
+        {"name": "내역에 두 건이 나온다",
+         "request": {"method": "GET", "path": "/iap/purchases", "user": 106},
+         "expect": {"status": 200, "json": {"purchases": [{"route": "apple"}, {"route": "apple"}]}}},
+        {"name": "다른 사용자의 내역에는 없다",
+         "request": {"method": "GET", "path": "/iap/purchases", "user": 107},
+         "expect": {"status": 200, "json": {"purchases": []}}}
+      ]
+    },
+    {
+      "name": "제출 거절 사례",
+      "steps": [
+        {"name": "계정 연결 값",
+         "request": {"method": "GET", "path": "/iap/me", "user": 108},
+         "capture": {"tok": "accountToken"},
+         "expect": {"status": 200}},
+        {"name": "모르는 상품은 422",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 108, "body": {"route": "apple", "productId": "com.example.nothing", "proof": "conf-x"}},
+         "expect": {"status": 422, "json": {"error": {"code": "iap_unknown_product"}}}},
+        {"name": "스토어에 없는 거래는 404",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 108, "body": {"route": "apple", "productId": "com.example.pro", "proof": "conf-not-in-store"}},
+         "expect": {"status": 404, "json": {"error": {"code": "iap_purchase_not_found"}}}},
+        {"name": "모르는 route는 400",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 108, "body": {"route": "nope", "productId": "com.example.pro", "proof": "conf-x"}},
+         "expect": {"status": 400, "json": {"error": {"code": "bad_request"}}}},
+        {"name": "proof가 없으면 400",
+         "request": {"method": "POST", "path": "/iap/purchases", "user": 108, "body": {"route": "apple", "productId": "com.example.pro"}},
+         "expect": {"status": 400, "json": {"error": {"code": "bad_request"}}}},
+        {"name": "로그인이 없으면 401(본문 모양은 앱 인증 몫이라 보지 않는다)",
+         "request": {"method": "GET", "path": "/iap/me"},
+         "expect": {"status": 401}},
+        {"name": "거절된 제출은 원장에 아무것도 남기지 않는다",
+         "request": {"method": "GET", "path": "/iap/me", "user": 108},
+         "expect": {"status": 200, "json": {"entitlements": [], "unitsByTarget": {}}},
+         "db": [
+           {"sql": "SELECT count(*) FROM iap_purchases WHERE user_id = 108", "expect": [["0"]]}
+         ]}
+      ]
+    }
+  ]
+}

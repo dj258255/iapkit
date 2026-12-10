@@ -14,6 +14,7 @@
 - 서버(Go, Java): 운영 지표(이슈 #52). Go는 `Kit.Metrics`(앱이 채우는 작은 인터페이스, nil이면 없음, 새 의존성 없음), Java는 `MeterRegistry` 빈이 있을 때 Micrometer로 낸다(선택 의존성). 이름과 뜻은 `docs/spec.md` 13장. 지급 판정은 그대로, 깨지는 변경 없음
 - 문서: `SECURITY.md`, `CONTRIBUTING.md` 추가. Java 시험 `ShelfTest`를 `TargetTest`로 바꾸고 시험 상품 ID를 `com.example.item.*`로(동작 그대로)
 - 기본 오류 문구에 영어 묶음을 더했다(이슈 #11). 서버(Go) `Rules.Locale: "en"`, Java `iapkit.messages.locale=en`, 앱 쪽 `locale: 'en'`으로 고른다. 기본은 한국어 그대로라 동작이 바뀌지 않는다. 문구 키·응답 코드는 그대로
+- CI: 규격 사례(`conformance/`)를 Go판과 Java판 예제 서버에 똑같이 돌리는 작업(이슈 #50, #23). 코드와 DB는 그대로다
 
 ## v0.3.0 (2026-12-10)
 
