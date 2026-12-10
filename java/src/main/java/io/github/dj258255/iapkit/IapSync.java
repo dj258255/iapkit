@@ -100,15 +100,15 @@ class IapSync {
             // 같은 줄기를 다루는 제출과 순서를 맞춘다(줄이 없을 때 둘이 동시에 "없음"을 보고 덮어쓰는 것을 막는다)
             ledger().lockLine(route, sub.originalId);
             Owner owner = ledger().subscriptionOwner(route, sub.originalId);
-            long user = owner.user();
+            Object user = owner.user();
             if (owner.found()) {
                 SubBefore before = svc.notices.subBefore(route, sub.originalId);
                 refreshSubscription(sub);
                 svc.notices.subscriptionChange(user, before, sub, Instant.now());
             } else {
                 user = ledger().tokenOwner(cur.accountToken);
-                if (user == 0 && !cur.linkedId.isEmpty()) user = ledger().subscriptionOwner(route, cur.linkedId).user();
-                if (user == 0) {
+                if (user == null && !cur.linkedId.isEmpty()) user = ledger().subscriptionOwner(route, cur.linkedId).user();
+                if (user == null) {
                     note[0] = "주인을 모르는 구독. 앱이 제출하면 연결됨";
                     return null;
                 }
@@ -120,7 +120,7 @@ class IapSync {
             }
             ledger().endLinked(route, cur.linkedId, sub.originalId);
             // 가장 최근 거래를 원장에 남긴다(갱신 거래). 주인을 아는 경우에만(구독 줄의 주인이 탈퇴해 없으면 남기지 않는다)
-            if (user != 0 && cur.state == State.PAID) {
+            if (user != null && cur.state == State.PAID) {
                 boolean inserted = ledger().recordPurchase(user, Kind.SUBSCRIPTION, cur, svc.rules.targetRequired());
                 // 주인이 있던 구독에 처음 보는 결제 거래: 갱신(또는 요금제 변경) 결제다
                 if (inserted && owner.found()) svc.notices.purchaseDone(user, Kind.SUBSCRIPTION, cur, 0, "");
@@ -179,9 +179,9 @@ class IapSync {
     Applied applyPurchaseState(String route, String key, State state, Instant revokedAt) {
         return svc.inTx(() -> {
             List<Object[]> row = ledger().jdbc.query("SELECT user_id, kind FROM iap_purchases WHERE route=? AND transaction_id=?",
-                    (rs, i) -> new Object[] {rs.getObject(1, Long.class), rs.getString(2)}, route, key);
+                    (rs, i) -> new Object[] {rs.getObject(1), rs.getString(2)}, route, key);
             if (row.isEmpty()) return new Applied(false, false); // 원장에 없는 거래(다른 환경, 지급 전 환불)
-            Long user = (Long) row.get(0)[0];
+            Object user = row.get(0)[0];
             String kind = (String) row.get(0)[1];
             if (user != null) ledger().lockUser(user);
             boolean changed = false;
@@ -199,7 +199,7 @@ class IapSync {
         });
     }
 
-    private void noteOverCapRow(long user, String route, String key) {
+    private void noteOverCapRow(Object user, String route, String key) {
         ledger().jdbc.query("""
                 SELECT b.product_id, b.env, b.target, p.units FROM iap_purchases b
                 JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id WHERE b.route=? AND b.transaction_id=?""", rs -> {
@@ -241,8 +241,8 @@ class IapSync {
             log.warn("iap quantity purchase rejected: route={} product={} quantity={}", route, p.productId, p.quantity);
             return "받지 않는 거래: 수량 구매";
         }
-        long user = ledger().tokenOwner(p.accountToken);
-        if (user == 0) return "주인을 모르는 구매. 앱이 제출하면 연결됨";
+        Object user = ledger().tokenOwner(p.accountToken);
+        if (user == null) return "주인을 모르는 구매. 앱이 제출하면 연결됨";
         ProductRow product = ledger().findProduct(route, p.productId);
         final boolean[] r = new boolean[3]; // inserted, known, overCap
         final String[] target = {""};

@@ -74,13 +74,17 @@ public class IapProperties {
     public static class Users {
         /** 사용자 테이블. 스키마를 붙일 수 있다 */
         private String table = "users";
-        /** 사용자 테이블의 BIGINT 키 칸 */
+        /** 사용자 테이블의 키 칸 */
         private String id = "id";
+        /** 키 칸의 타입: BIGINT(기본) 또는 UUID(대소문자 무관). 키트 테이블의 user_id 칸이 이 타입으로 만들어진다. 이미 만든 테이블의 타입은 바뀌지 않는다 */
+        private String idType = "BIGINT";
 
         public String getTable() { return table; }
         public void setTable(String table) { this.table = table; }
         public String getId() { return id; }
         public void setId(String id) { this.id = id; }
+        public String getIdType() { return idType; }
+        public void setIdType(String idType) { this.idType = idType; }
     }
 
     public boolean isEnabled() { return enabled; }

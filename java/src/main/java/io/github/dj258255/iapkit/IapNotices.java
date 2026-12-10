@@ -37,8 +37,8 @@ class IapNotices {
     }
 
     /** 고지 한 줄. 같은 일(dedupe)이 있으면 아무것도 하지 않는다. 주인이 없으면 쓰지 않는다 */
-    void write(long user, String kind, Env env, String dedupe, Map<String, Object> params) {
-        if (user == 0) return;
+    void write(Object user, String kind, Env env, String dedupe, Map<String, Object> params) {
+        if (user == null) return;
         String raw;
         try {
             raw = json.writeValueAsString(params);
@@ -50,7 +50,7 @@ class IapNotices {
     }
 
     /** 새로 지급한 구매를 알린다(T3). 한 번 사는 상품은 수량과 받은 대상을 함께 적는다 */
-    void purchaseDone(long user, Kind kind, Purchase p, int units, String target) {
+    void purchaseDone(Object user, Kind kind, Purchase p, int units, String target) {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("route", p.route);
         params.put("productId", p.productId);
@@ -65,7 +65,7 @@ class IapNotices {
     }
 
     /** 대상이 정해진 구매를 알린다. 줬으면 결제 완료(T3), 상한을 넘었으면 넘김 고지(T15, 주지 않고 환불) */
-    void productGrant(long user, Purchase p, int units, String target, boolean overCap) {
+    void productGrant(Object user, Purchase p, int units, String target, boolean overCap) {
         if (!overCap) {
             purchaseDone(user, Kind.PRODUCT, p, units, target);
             return;
@@ -83,20 +83,19 @@ class IapNotices {
     static String overCapDedupe(String route, String key) { return PRODUCT_OVER_CAP + ":" + route + ":" + key; }
 
     /** 구독 줄을 고치기 전의 값. 고지는 이 값과 새 값이 달라진 순간에만 쓴다 */
-    record SubBefore(boolean found, long user, State state, Instant grace, boolean autoRenew) {}
+    record SubBefore(boolean found, Object user, State state, Instant grace, boolean autoRenew) {}
 
     SubBefore subBefore(String route, String originalId) {
         List<SubBefore> l = ledger.jdbc.query("SELECT user_id, state, grace_until, auto_renew FROM iap_subscriptions WHERE route=? AND original_id=? FOR UPDATE",
                 (rs, i) -> {
-                    Long u = rs.getObject(1, Long.class);
-                    return new SubBefore(true, u == null ? 0 : u, State.of(rs.getString(2)), IapLedger.instant(rs, "grace_until"), rs.getBoolean(4));
+                    return new SubBefore(true, rs.getObject(1), State.of(rs.getString(2)), IapLedger.instant(rs, "grace_until"), rs.getBoolean(4));
                 }, route, originalId);
-        return l.isEmpty() ? new SubBefore(false, 0, null, null, false) : l.get(0);
+        return l.isEmpty() ? new SubBefore(false, null, null, null, false) : l.get(0);
     }
 
     /** 구독 줄이 before에서 s로 바뀌며 알릴 일이 생겼는지 보고 고지를 쓴다. 주인이 그대로인 줄에만 쓴다 */
-    void subscriptionChange(long user, SubBefore before, Sub s, Instant now) {
-        if (!before.found() || before.user() == 0 || before.user() != user) return;
+    void subscriptionChange(Object user, SubBefore before, Sub s, Instant now) {
+        if (!before.found() || before.user() == null || !before.user().equals(user)) return;
         String line = s.route + ":" + s.originalId;
         java.util.function.BiFunction<String, Object, Map<String, Object>> with = (k, v) -> {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -129,7 +128,7 @@ class IapNotices {
         }
     }
 
-    private boolean stillEntitled(long user, Sub s) {
+    private boolean stillEntitled(Object user, Sub s) {
         Boolean b = ledger.jdbc.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM iap_subscriptions o
                   JOIN iap_products p ON p.route=o.route AND p.product_id=o.product_id
@@ -139,13 +138,13 @@ class IapNotices {
         return Boolean.TRUE.equals(b);
     }
 
-    private boolean recentlyRefunded(long user, String line) {
+    private boolean recentlyRefunded(Object user, String line) {
         Boolean b = ledger.jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM iap_notices WHERE user_id=? AND starts_with(dedupe_key, ?) AND created_at > now() - interval '1 day')",
                 Boolean.class, user, "subscription_refunded:" + line + ":");
         return Boolean.TRUE.equals(b);
     }
 
-    int unread(long user, boolean allowSandbox) {
+    int unread(Object user, boolean allowSandbox) {
         Integer n = ledger.jdbc.queryForObject("SELECT count(*)::int FROM iap_notices WHERE user_id=? AND read_at IS NULL AND (? OR env='production')", Integer.class, user, allowSandbox);
         return n == null ? 0 : n;
     }

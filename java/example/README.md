@@ -98,4 +98,4 @@ CROSS_DB_URL='postgres://user:pw@localhost:5432' java/example/cross-check.sh   #
 ## 확인 안 된 것
 
 - 진짜 스토어(`EXAMPLE_FAKE` 없이)로는 켜 보지 않았다
-- 사용자 번호는 `BIGINT`만 된다
+- 예제는 사용자 번호가 `BIGINT`인 앱만 보여 준다(스타터는 UUID도 된다: `java/README.md`의 "사용자 번호가 UUID인 앱")

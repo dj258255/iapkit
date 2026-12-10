@@ -749,9 +749,10 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | 7 | 길이 제한의 단위 | `proof` 16384, `target` 64를 바이트로 센다(Go `len`) | 문자 수로 센다(`String.length()`, UTF-16 단위) | 한글 등 여러 바이트 문자가 든 값이 경계에서 다르게 판정된다 |
 | 8 | 요청 JSON 해석 | `encoding/json`. 숫자 칸에 `1.0`은 거절 | Jackson. `1.0`을 받는다(Java README) | 형식이 느슨하다 |
 | 9 | 계정 연결 값의 UUID 판정 | 원장에 넣을 때는 정규식, 주인 찾기·거절 판정(`iapTokenOwner`, `iapSubmit`)은 `uuid.Parse`(중괄호, `urn:uuid:`, 대시 없는 32자리도 받음) | 모두 정규식(대시 있는 36자) | 다른 모양의 UUID를 주는 스토어 값에서 다르게 판정될 수 있다. 스토어가 그런 값을 주는지는 확인 못 함 |
-| 10 | 인증 실패 응답 | 앱의 인증 함수가 응답을 쓴다 | `IapUserResolver`가 비면 키트가 `401 unauthorized`를 쓴다 | 오류 본문 모양이 앱 코드에 달려 있다(Go) |
+| 10 | 인증 실패 응답 | 앱의 인증 함수가 응답을 쓴다 | `IapUserResolver`(UUID 앱은 `IapUserIdResolver`)가 비면 키트가 `401 unauthorized`를 쓴다 | 오류 본문 모양이 앱 코드에 달려 있다(Go) |
 | 11 | 경로가 없을 때 | 표준 라이브러리 라우터의 `404`(본문 문자열) | 스프링 `404`(빈 본문) 또는 알림 경로는 빈 `404` | 앱은 상태 코드만 본다 |
 | 12 | 운영 설정 | 환경 변수 `IAP_*` | 스프링 설정 `iapkit.*` | 이름이 다르다 |
+| 13 | 사용자 번호가 UUID인 앱(이슈 #6, #45) | `Users{IDType: "UUID"}`, `Kit.AuthID`. 내부 `userID`는 정수·UUID·없음 세 종류, 인자는 `any`. 정수 번호는 0도 정상 번호 | `iapkit.users.id-type=UUID`, `IapUserIdResolver`(`Optional<?>`). 내부 번호는 `Long`·`UUID`, 없음은 `null`. 앱이 부르는 `lockUser`·`units`·`entitlements`는 `long` 인자(기존)와 `Object` 인자(`Long`, `UUID`, UUID 글자) 둘 다 있다 | 같은 테이블 모양(`user_id`가 `uuid`), 같은 기록, 같은 HTTP 규격이라 서로의 DB에 붙는다. 번호 종류가 설정과 다르면 둘 다 거절한다(Go는 500, Java는 `IllegalArgumentException`과 HTTP 500). 다른 점: 기본(BIGINT)에서 Java는 거래를 넣을 때 번호 0을 "주인 없음"으로 다루는 예전 SQL을 그대로 둔다(Go는 0도 번호). UUID 설정은 NULL을 그대로 쓴다. Java는 `Integer`·`Short`도 정수 번호로 받는다 |
 
 ### Java판이 README에서 직접 밝힌 것(위 표와 겹치지 않는 것)
 

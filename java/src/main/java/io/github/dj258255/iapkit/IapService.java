@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -58,7 +59,7 @@ public class IapService {
     /** 켤 때 찾은 설정 문제. 경보와 운영자 통계에 나온다 */
     volatile List<String> configProblems = List.of();
 
-    private final Map<Long, long[]> hits = new HashMap<>(); // user → {창 시작 ms, 횟수}
+    private final Map<Object, long[]> hits = new HashMap<>(); // user → {창 시작 ms, 횟수}
 
     public IapService(IapLedger ledger, TransactionTemplate tx, IapRules rules, IapProperties props, Map<String, IapStore> stores, ObjectMapper json) {
         this.ledger = ledger;
@@ -88,7 +89,7 @@ public class IapService {
 
     // ---- 제한 ----
 
-    synchronized boolean allow(long user, long nowMs) {
+    synchronized boolean allow(Object user, long nowMs) {
         if (hits.size() > 10000) hits.values().removeIf(h -> nowMs - h[0] >= 60_000);
         long[] h = hits.get(user);
         if (h == null || nowMs - h[0] >= 60_000) h = new long[] {nowMs, 0};
@@ -109,7 +110,7 @@ public class IapService {
 
     // ---- GET /iap/me ----
 
-    public IapReply me(long user) {
+    public IapReply me(Object user) {
         String token = inTx(() -> ledger.accountToken(user));
         Map<String, Object> out = status(user);
         out.put("accountToken", token);
@@ -163,7 +164,7 @@ public class IapService {
      * 한 번 사는 상품은 units(상품이 주는 수량)와 target(받은 대상)을 준다. 대상의 상한을 넘게 사서 주지 않은 거래는 "overCap":true다.
      * 금액은 스토어가 알려 준 거래에만 있다.
      */
-    public IapReply purchases(long user) {
+    public IapReply purchases(Object user) {
         List<Map<String, Object>> out = ledger.jdbc.query("""
                 SELECT b.route, b.product_id, b.kind, b.state, b.purchased_at, b.revoked_at, coalesce(p.units,0), coalesce(b.currency,''), b.price_milli, b.target, b.over_cap
                 FROM iap_purchases b LEFT JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id
@@ -197,7 +198,7 @@ public class IapService {
     }
 
     /** 지금 가진 것을 테이블에서 계산한다. 따로 저장한 값이 없다 */
-    Map<String, Object> status(long user) {
+    Map<String, Object> status(Object user) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("entitlements", ledger.entitlements(user));
         out.put("unitsByTarget", ledger.unitsByTarget(user, rules.cap()));
@@ -208,7 +209,7 @@ public class IapService {
 
     // ---- POST /iap/intent ----
 
-    public IapReply intent(long user, IntentRequest body) {
+    public IapReply intent(Object user, IntentRequest body) {
         int units = body.units() == 0 ? 1 : body.units();
         String target = rules.target(body.target());
         if (target == null || (rules.targetRequired() && target.isEmpty()) || units < 1 || (rules.cap() > 0 && units > rules.cap())) throw bad();
@@ -240,7 +241,7 @@ public class IapService {
 
     // ---- POST /iap/intent/release ----
 
-    public void release(long user, String reservation) {
+    public void release(Object user, String reservation) {
         ledger.releaseReservation(user, reservation);
     }
 
@@ -249,7 +250,7 @@ public class IapService {
     /** 제출 한 번의 결과를 트랜잭션 밖으로 꺼내는 칸 */
     private static final class Out {
         String status = "granted";
-        long grantee;
+        Object grantee;
         String target = "";
         boolean known;
         boolean overCap;
@@ -257,7 +258,7 @@ public class IapService {
         boolean ownerGone;
     }
 
-    public IapReply submit(long user, SubmitRequest body) {
+    public IapReply submit(Object user, SubmitRequest body) {
         IapStore store = body.route() == null ? null : stores.get(body.route());
         String askedTarget0 = rules.target(body.target());
         if (store == null || body.productId() == null || body.productId().isEmpty() || body.proof() == null || body.proof().isEmpty()
@@ -383,7 +384,7 @@ public class IapService {
         boolean autoRefund = false;
         if (out.overCap) autoRefund = refund(store, key, submitted.transactionId, true);
 
-        if (out.grantee != user) {
+        if (!Objects.equals(out.grantee, user)) {
             // 대상을 몰라 소비하지 않았어도 결제한 계정의 원장에는 남았다
             throw api(409, "iap_other_account", rules.message("iap_granted_owner"));
         }
@@ -403,11 +404,11 @@ public class IapService {
         return IapReply.ok(reply);
     }
 
-    private void submitSubscription(long user, SubmitRequest body, IapStore store, String route, Purchase current, Purchase submitted,
+    private void submitSubscription(Object user, SubmitRequest body, IapStore store, String route, Purchase current, Purchase submitted,
                                     boolean wrongAccount, boolean inactive, long lookupStart, boolean targeted, Out out) {
         Owner owner = ledger.subscriptionOwner(route, current.originalTransactionId);
-        boolean mine = owner.found() && owner.user() == user;
-        boolean taken = owner.found() && owner.user() != 0 && owner.user() != user;
+        boolean mine = owner.found() && Objects.equals(owner.user(), user);
+        boolean taken = owner.found() && owner.user() != null && !owner.user().equals(user);
         // 다른 계정의 구독은 "구매 복원"일 때만 이 계정으로 옮긴다. 한 번에 한 계정만 가진다
         if (!mine && (taken || wrongAccount) && !body.restore()) {
             throw api(409, "iap_other_account", "다른 계정에 연결된 구매예요. 구독은 구매 복원으로 이 계정에 옮길 수 있어요");
@@ -444,12 +445,12 @@ public class IapService {
         if (inactive) out.status = "inactive";
     }
 
-    private void submitProduct(long user, SubmitRequest body, IapStore store, String route, String key, Purchase submitted, ProductRow bought,
+    private void submitProduct(Object user, SubmitRequest body, IapStore store, String route, String key, Purchase submitted, ProductRow bought,
                                boolean wrongAccount, boolean targeted, Out out) {
         Owner owner = ledger.purchaseOwner(route, key);
-        boolean mine = owner.found() && owner.user() == user;
+        boolean mine = owner.found() && Objects.equals(owner.user(), user);
         // 주인 없는 줄인데 대상도 없으면 한 번도 주지 않은 거래다(결제한 계정이 탈퇴). 다시 내도 같은 답과 환불이다
-        if (owner.found() && owner.user() == 0 && ledger.purchaseTarget(route, key) == null) {
+        if (owner.found() && owner.user() == null && ledger.purchaseTarget(route, key) == null) {
             out.ownerGone = true;
             return;
         }
@@ -460,17 +461,17 @@ public class IapService {
             log.warn("iap product older than retention refused: route={} submitter={}", route, user);
             throw api(409, "iap_too_old", "오래된 구매라 다시 반영할 수 없어요");
         }
-        long grantee = user;
+        Object grantee = user;
         if (!owner.found() && wrongAccount) {
             // 결제한 뒤 제출하기 전에 계정을 바꾼 경우다. 계정 연결 값으로 결제한 계정을 알면 그 계정에 넣는다
             grantee = ledger.tokenOwner(submitted.accountToken);
-            if (grantee == 0 && !IapLedger.isUuid(submitted.accountToken)) {
+            if (grantee == null && !IapLedger.isUuid(submitted.accountToken)) {
                 // UUID 모양이 아니면 우리가 발급한 값이 아니다. 탈퇴로 보지 않고 남의 값으로 거절한다
                 throw api(409, "iap_other_account", "다른 계정에 연결된 구매예요");
             }
-            if (grantee == 0) {
+            if (grantee == null) {
                 // 결제한 계정이 탈퇴했다. 주인 없이 원장에 남기고(거래 기록 보존) 커밋 뒤 환불한다
-                ledger.recordPurchase(0, Kind.PRODUCT, submitted, targeted);
+                ledger.recordPurchase(null, Kind.PRODUCT, submitted, targeted);
                 out.ownerGone = true;
                 return;
             }
@@ -481,14 +482,14 @@ public class IapService {
         if (!inserted) {
             // 그사이 누가 넣었다. 같은 거래를 다른 계정이 동시에 냈으면 진 쪽은 여기서 멈춘다
             Owner again = ledger.purchaseOwner(route, key);
-            if (again.user() != grantee) throw api(409, "iap_other_account", "다른 계정에 연결된 구매예요");
+            if (!Objects.equals(again.user(), grantee)) throw api(409, "iap_other_account", "다른 계정에 연결된 구매예요");
             if (ledger.purchaseState(route, key).equals("revoked")) throw api(409, "iap_purchase_refunded", "환불된 구매예요");
             out.status = "already";
         }
         // 어느 대상의 구매인지: 결제 의도에서 찾고, 없으면 앱이 보낸 대상을 쓴다. 다른 계정에 넣는 거래는 그 계정의 의도만 본다
         String reservation = body.reservation();
         String askedTarget = rules.target(body.target());
-        if (grantee != user) {
+        if (!Objects.equals(grantee, user)) {
             reservation = "";
             askedTarget = "";
         }

@@ -12,10 +12,10 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 ## 붙이는 법
 
 1. 의존성을 넣는다(`implementation("io.github.dj258255:iapkit-spring-boot-starter:…")`). 로컬이면 `./gradlew publishToMavenLocal`
-2. 앱 DB에 사용자 테이블을 둔다. 기본은 `users (id BIGINT PRIMARY KEY)`
+2. 앱 DB에 사용자 테이블을 둔다. 기본은 `users (id BIGINT PRIMARY KEY)`. ID 칸이 UUID이면 `iapkit.users.id-type=UUID`(아래 "사용자 번호가 UUID인 앱")
 3. `application.properties`에 `iapkit.enabled=true`
 4. 앱이 빈을 준다
-   - `IapUserResolver`(필수): `HttpServletRequest` → `Optional<Long>`. 비면 401
+   - `IapUserResolver`(필수, UUID 앱은 대신 `IapUserIdResolver`): `HttpServletRequest` → `Optional<Long>`. 비면 401
    - `IapCatalog`: 파는 상품(구독, 한 번 사는 상품, 요금제). 켤 때마다 `ON CONFLICT DO NOTHING`으로 없는 줄만 넣는다
    - `IapRules`: 대상·상한·문구. 없으면 대상 없는 앱(`IapRules.none()`)
    - `IapAdminCheck`: 운영자 확인(`HttpServletRequest` → boolean). 없으면 `/admin/iap/*`는 모두 404
@@ -48,7 +48,8 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 | `seller-json` | 앱에 보여 줄 사업자 정보(JSON 객체: name, owner, address, phone, email, bizNo, saleNo, host). 없으면 환경 변수 `IAP_SELLER_JSON`. 저장소에 적지 않는다 | |
 | `renewal-notice-days` | 갱신일 며칠 전부터 연 구독에 갱신 예정 고지(T4)를 쓰는지. 2~60 밖이면 14 | 14 |
 | `refund-daily-cap` | 24시간에 서버가 스토어에 요청하는 환불 상한. 0이면 환불하지 않는다 | 20 |
-| `users.table`, `users.id` | 사용자 테이블과 BIGINT 키 칸. 소문자·숫자·`_`만, 테이블에는 스키마(`app.members`)를 붙일 수 있다 | `users`, `id` |
+| `users.table`, `users.id` | 사용자 테이블과 키 칸. 소문자·숫자·`_`만, 테이블에는 스키마(`app.members`)를 붙일 수 있다 | `users`, `id` |
+| `users.id-type` | 키 칸의 타입 `BIGINT` 또는 `UUID`(대소문자 무관). 키트 테이블의 `user_id` 칸이 이 타입으로 만들어진다. 다른 값은 켤 때 거절 | `BIGINT` |
 | `apple.key-p8`, `key-id`, `issuer-id`, `bundle-id`, `app-apple-id`, `root-certs`, `online-checks` | 애플. 앞의 넷이 모두 있어야 켜진다. 루트 인증서(.cer)는 앱이 직접 넣는다 | |
 | `google.key-json`, `package-name` | 구글 서비스 계정 키와 패키지 | |
 | `google.push-audience`, `push-email` | 구글 알림(Pub/Sub 푸시) OIDC 확인 값. 없으면 `/iap/notifications/google`은 404 | |
@@ -73,9 +74,9 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 
 | 메서드 | 뜻 |
 |---|---|
-| `void lockUser(long userId)` | 키트가 지급·환불 때 잡는 것과 같은 사용자 줄 잠금(`SELECT … FOR NO KEY UPDATE`, `users` 설정 반영). 트랜잭션 밖에서 부르면 예외 |
-| `int units(long userId, String target)` | 그 대상에서 환불되지 않고 상한을 넘지 않은 거래가 준 수량의 합. 대상이 없는 앱은 `""` |
-| `List<String> entitlements(long userId)` | 지금 유효한 구독 권한 |
+| `void lockUser(long userId)`, `lockUser(Object userId)` | 키트가 지급·환불 때 잡는 것과 같은 사용자 줄 잠금(`SELECT … FOR NO KEY UPDATE`, `users` 설정 반영). 트랜잭션 밖에서 부르면 예외 |
+| `int units(long userId, String target)`, `units(Object userId, String target)` | 그 대상에서 환불되지 않고 상한을 넘지 않은 거래가 준 수량의 합. 대상이 없는 앱은 `""` |
+| `List<String> entitlements(long userId)`, `entitlements(Object userId)` | 지금 유효한 구독 권한 |
 
 쓰면 줄어드는 잔액(코인 등)을 만드는 법
 
@@ -109,7 +110,7 @@ tx.execute(st -> {
 ## Go판과 다른 것
 
 - 설정: 환경 변수(`IAP_*`) 대신 Spring 설정(`iapkit.*`)
-- 사용자 확인: `Kit.Auth` 함수 대신 `IapUserResolver`
+- 사용자 확인: `Kit.Auth` 함수 대신 `IapUserResolver`(번호가 UUID이면 Go의 `Kit.AuthID`처럼 `IapUserIdResolver`)
 - 사용자 줄이 없으면 `lockUser`가 `IapUserNotFoundException`을 던지고 HTTP는 404(Go는 `pgx.ErrNoRows`가 404)
 - 단계 마감은 항목 사이에서만 확인한다. 이미 시작한 스토어 호출은 끊지 못한다(Go판은 `context` 마감으로 끊는다)
 - 한도(429) 쉬기는 경로 하나에 한 값이다. Go판은 목록 조회(이력, 환불 목록)의 한도를 따로 센다. 애플 라이브러리 오류에는 `Retry-After`가 없어 애플은 기본 1분만 쉰다
@@ -134,6 +135,18 @@ tx.execute(st -> {
 - 거절한 알림 로그 제한(Go판의 `iapRejectLine`)
 - 책장한켠의 `Rules.Messages` 외 앱별 문구 연결 예시
 - 지급 이벤트(`IapGrantedEvent`)는 만들지 않기로 했다(위 `IapLedger`로 대신)
+
+## 사용자 번호가 UUID인 앱
+
+사용자 테이블의 ID 칸이 UUID이면(`users (id UUID PRIMARY KEY)`) 설정에 `iapkit.users.id-type=UUID`를 준다. Go판의 `Users{IDType: "UUID"}`와 같다.
+
+- 마이그레이션: 파일은 그대로 한 벌이고(`BIGINT`로 적혀 있다), UUID 설정이면 실행기가 SQL을 돌리기 전에 `user_id` 칸 정의의 `BIGINT`를 `UUID`로 바꾼다(Go판 `migrate.go`와 같은 규칙). 5개 테이블의 `user_id`만 바뀌고 금액 칸 등은 그대로다. 기록(`iapkit_schema_history`)은 번호와 파일 이름뿐이라 Go판이 만든 UUID DB에 Java판을, 반대로도 붙일 수 있다
+- **타입은 처음 마이그레이션할 때 정해진다.** 이미 BIGINT로 만든 DB에 설정만 UUID로 바꿔도 칸은 바뀌지 않는다(이미 적용한 번호는 다시 돌리지 않는다). 타입을 바꾸는 것은 앱의 마이그레이션이 한다. BIGINT 사용자 테이블에 UUID 설정으로 처음 마이그레이션하면 FK 타입이 맞지 않아 켤 때 실패한다
+- 로그인한 사용자: `IapUserIdResolver` 빈(`Optional<?>`)이 `UUID`나 UUID 글자(`8-4-4-4-12`)를 준다. `IapUserResolver`와 둘 다 있으면 `IapUserIdResolver`를 쓴다
+- 앱 코드: `ledger.lockUser(uuid)`, `ledger.units(uuid, target)`, `ledger.entitlements(uuid)`. UUID 글자(문자열)도 받는다
+- 번호의 종류가 설정과 다르면 변환하지 않고 거절한다. UUID 설정에서 `lockUser(5L)`는 `IllegalArgumentException`, 리졸버가 `Long`을 주면 그 요청은 500이다(엉뚱한 사용자에게 지급하지 않게)
+- 운영자 경로 `GET /admin/iap/users/{id}`의 `{id}`는 UUID 글자(36자)다. 응답의 `userId`도 UUID 글자이고, 주인 없는 거래는 `null`이다
+- "주인 없음"(탈퇴한 계정의 거래)은 내부에서 `null`이다. DB에서는 예전처럼 NULL이다
 
 ## 확인 안 된 것
 

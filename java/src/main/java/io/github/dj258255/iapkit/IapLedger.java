@@ -59,37 +59,55 @@ public class IapLedger {
      * 트랜잭션 안에서만 부를 수 있다. 잠금은 트랜잭션이 끝나면 풀린다.
      * FOR UPDATE가 아니라서 사용자 줄을 FK로 가리키는 다른 테이블의 INSERT는 기다리지 않는다.
      */
-    public void lockUser(long userId) {
+    public void lockUser(long userId) { lockUser((Object) userId); }
+
+    /**
+     * 사용자 번호가 UUID인 앱(iapkit.users.id-type=UUID)은 {@link UUID}나 UUID 글자를, BIGINT인 앱은 Long을 넘긴다.
+     * 설정과 종류가 다르면 {@link IllegalArgumentException}이다(변환하지 않는다).
+     */
+    public void lockUser(Object userId) {
+        Object user = users.userOf(userId);
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             throw new IllegalStateException("IapLedger.lockUser must be called inside a transaction");
         }
         try {
-            jdbc.queryForObject(users.lockSql(), Long.class, userId);
+            jdbc.queryForObject(users.lockSql(), Object.class, user);
         } catch (EmptyResultDataAccessException e) {
             // 사용자 줄이 없으면 잠글 것이 없다. Go판은 pgx.ErrNoRows 오류가 되어 요청이 404로 끝난다
-            throw new IapUserNotFoundException(userId, e);
+            throw new IapUserNotFoundException(user, e);
         }
     }
+
+    /** 이 키트가 쓰는 사용자 테이블 설정 */
+    IapUsers usersConfig() { return users; }
 
     /**
      * 그 대상에서 환불되지 않고 상한을 넘지 않은 거래가 준 수량의 합(Go의 iapTargetPaid와 같은 SQL).
      * 샌드박스 거래는 iapkit.allow-sandbox가 켜진 때만 센다. 대상이 없는 앱은 target을 ""로 준다.
      */
-    public int units(long userId, String target) {
+    public int units(long userId, String target) { return units((Object) userId, target); }
+
+    /** 사용자 번호의 종류는 {@link #lockUser(Object)}와 같다 */
+    public int units(Object userId, String target) {
+        Object user = users.userOf(userId);
         Integer n = jdbc.queryForObject("""
                 SELECT coalesce(sum(p.units),0)::int
                 FROM iap_purchases b JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id
                 WHERE b.user_id=? AND b.kind='product' AND b.state='paid' AND b.target=? AND NOT b.over_cap
-                  AND (? OR b.env='production')""", Integer.class, userId, target, allowSandbox);
+                  AND (? OR b.env='production')""", Integer.class, user, target, allowSandbox);
         return n == null ? 0 : n;
     }
 
     /** 지금 유효한 구독이 주는 권한 이름(이름순, 중복 없음). 유효 = 결제됨 + 만료 전이거나 유예 안(Go iapEntitlements의 앞 절반) */
-    public List<String> entitlements(long userId) {
+    public List<String> entitlements(long userId) { return entitlements((Object) userId); }
+
+    /** 사용자 번호의 종류는 {@link #lockUser(Object)}와 같다 */
+    public List<String> entitlements(Object userId) {
+        Object user = users.userOf(userId);
         return jdbc.queryForList("""
                 SELECT DISTINCT p.entitlement FROM iap_subscriptions s JOIN iap_products p ON p.route=s.route AND p.product_id=s.product_id
                 WHERE s.user_id=? AND s.state='paid' AND p.entitlement IS NOT NULL AND (? OR s.env='production')
-                  AND (s.expires_at > now() OR s.grace_until > now()) ORDER BY 1""", String.class, userId, allowSandbox);
+                  AND (s.expires_at > now() OR s.grace_until > now()) ORDER BY 1""", String.class, user, allowSandbox);
     }
 
     // ---- 키트 내부 ----
@@ -126,21 +144,22 @@ public class IapLedger {
     }
 
     /** 유저의 계정 연결 값. 없으면 만든다. 유저 줄을 잠가 동시에 두 개가 생기지 않게 한다 */
-    String accountToken(long user) {
+    String accountToken(Object user) {
         lockUser(user);
         List<String> found = jdbc.queryForList("SELECT token::text FROM iap_account_tokens WHERE user_id=? ORDER BY created_at, token LIMIT 1", String.class, user);
         if (!found.isEmpty()) return found.get(0);
         return jdbc.queryForObject("INSERT INTO iap_account_tokens(token, user_id) VALUES(?::uuid,?) RETURNING token::text", String.class, UUID.randomUUID().toString(), user);
     }
 
-    List<String> userTokens(long user) {
+    List<String> userTokens(Object user) {
         return jdbc.queryForList("SELECT token::text FROM iap_account_tokens WHERE user_id=?", String.class, user);
     }
 
-    long tokenOwner(String token) {
-        if (!isUuid(token)) return 0;
-        List<Long> l = jdbc.queryForList("SELECT user_id FROM iap_account_tokens WHERE token=?::uuid", Long.class, token);
-        return l.isEmpty() ? 0 : l.get(0);
+    /** 계정 연결 값의 주인. 모르면 null */
+    Object tokenOwner(String token) {
+        if (!isUuid(token)) return null;
+        List<Object> l = jdbc.queryForList("SELECT user_id FROM iap_account_tokens WHERE token=?::uuid", Object.class, token);
+        return l.isEmpty() ? null : l.get(0);
     }
 
     record ProductRow(Kind kind, String entitlement, int units, boolean consume, boolean active) {}
@@ -183,9 +202,9 @@ public class IapLedger {
 
     /**
      * 거래를 원장에 넣는다. 처음 들어갔으면 true. "먼저 조회하고 없으면 넣기"가 아니라 유일 키에 맡긴다(ON CONFLICT DO NOTHING).
-     * user가 0이면 주인 없이 넣는다(결제한 계정이 탈퇴한 거래). 한 번 사는 상품의 대상: targeted면 NULL(모름), 아니면 ''.
+     * user가 null이면 주인 없이 넣는다(결제한 계정이 탈퇴한 거래). 한 번 사는 상품의 대상: targeted면 NULL(모름), 아니면 ''.
      */
-    boolean recordPurchase(long user, Kind kind, Purchase p, boolean targeted) {
+    boolean recordPurchase(Object user, Kind kind, Purchase p, boolean targeted) {
         if (p.state != State.PAID) throw new IllegalStateException("iap: 결제가 끝나지 않은 거래는 원장에 넣지 않는다");
         String account = isUuid(p.accountToken) ? p.accountToken : "";
         String key = transactionKey(kind, p);
@@ -193,13 +212,13 @@ public class IapLedger {
         int n = named.update("""
                 INSERT INTO iap_purchases
                 (route,transaction_id,original_id,user_id,account_token,product_id,kind,env,state,purchased_at,currency,price_milli,country,confirmed_at,target,order_id)
-                VALUES(:route,:key,:orig,nullif(CAST(:user AS bigint),0),nullif(:account,'')::uuid,:product,:kind,:env,'paid',:at,nullif(:currency,''),nullif(CAST(:price AS bigint),0),nullif(:country,''),
+                VALUES(:route,:key,:orig,%USER%,nullif(:account,'')::uuid,:product,:kind,:env,'paid',:at,nullif(:currency,''),nullif(CAST(:price AS bigint),0),nullif(:country,''),
                   CASE WHEN :acked THEN now() END,
-                  CASE WHEN :kind='product' AND (CAST(:user AS bigint) = 0 OR :targeted) THEN NULL
+                  CASE WHEN :kind='product' AND (%NOUSER% OR :targeted) THEN NULL
                        WHEN :kind='product' THEN '' END,
                   nullif(:order,''))
-                ON CONFLICT (route,transaction_id) DO NOTHING""",
-                p().addValue("route", p.route).addValue("key", key).addValue("orig", p.originalTransactionId).addValue("user", user)
+                ON CONFLICT (route,transaction_id) DO NOTHING""".replace("%USER%", users.insertUserSql()).replace("%NOUSER%", users.noUserSql()),
+                p().addValue("route", p.route).addValue("key", key).addValue("orig", p.originalTransactionId).addValue("user", users.bindUser(user))
                         .addValue("account", account).addValue("product", p.productId).addValue("kind", kind.value()).addValue("env", p.env.value())
                         .addValue("at", ts(p.purchasedAt)).addValue("currency", p.currency).addValue("price", p.priceMilli).addValue("country", p.country)
                         .addValue("acked", p.acknowledged).addValue("targeted", targeted).addValue("order", order));
@@ -234,7 +253,7 @@ public class IapLedger {
     }
 
     /** 대상이 정해진 거래가 그 대상의 상한을 넘는지 정하고 over_cap을 돌려준다. 한 번 true가 되면 false로 돌리지 않는다. 유저 줄을 잠그고 센다 */
-    boolean settleCap(long user, String route, String key, int cap) {
+    boolean settleCap(Object user, String route, String key, int cap) {
         if (cap <= 0) return false;
         lockUser(user);
         List<Boolean> l = named.query("""
@@ -257,25 +276,25 @@ public class IapLedger {
     }
 
     /** 그 대상의 상한 안에서 산 수량 + 이미 잡힌 예약 수량이 상한을 넘는지(결제 전 예약) */
-    int targetPaid(long user, String target) { return units(user, target); }
+    int targetPaid(Object user, String target) { return units(user, target); }
 
-    record Owner(boolean found, long user) {}
+    /** user가 null이면 줄은 있지만 주인이 없다(탈퇴) */
+    record Owner(boolean found, Object user) {}
 
     Owner purchaseOwner(String route, String key) {
-        List<Long> l = jdbc.query("SELECT user_id FROM iap_purchases WHERE route=? AND transaction_id=?", (rs, i) -> rs.getObject(1, Long.class), route, key);
+        List<Object> l = jdbc.query("SELECT user_id FROM iap_purchases WHERE route=? AND transaction_id=?", (rs, i) -> rs.getObject(1), route, key);
         return ownerOf(l);
     }
 
     Owner subscriptionOwner(String route, String originalId) {
         lockSubscription(route, originalId);
-        List<Long> l = jdbc.query("SELECT user_id FROM iap_subscriptions WHERE route=? AND original_id=? FOR UPDATE", (rs, i) -> rs.getObject(1, Long.class), route, originalId);
+        List<Object> l = jdbc.query("SELECT user_id FROM iap_subscriptions WHERE route=? AND original_id=? FOR UPDATE", (rs, i) -> rs.getObject(1), route, originalId);
         return ownerOf(l);
     }
 
-    private static Owner ownerOf(List<Long> l) {
-        if (l.isEmpty()) return new Owner(false, 0);
-        Long u = l.get(0);
-        return new Owner(true, u == null ? 0 : u);
+    private static Owner ownerOf(List<Object> l) {
+        if (l.isEmpty()) return new Owner(false, null);
+        return new Owner(true, l.get(0));
     }
 
     /** 거래의 대상 칸. 줄이 없거나 NULL이면 null */
@@ -305,10 +324,10 @@ public class IapLedger {
         public Duration readAgo = Duration.ZERO;
     }
 
-    /** 구독 상태를 넣거나 고친다. user가 다르면 소유자가 바뀐다(구매 복원). 이전 소유자(없거나 같으면 0)를 돌려준다 */
-    long upsertSubscription(long user, Sub s) {
+    /** 구독 상태를 넣거나 고친다. user가 다르면 소유자가 바뀐다(구매 복원). 이전 소유자(없거나 같으면 null)를 돌려준다 */
+    Object upsertSubscription(Object user, Sub s) {
         lockSubscription(s.route, s.originalId);
-        List<Long> prev = jdbc.query("SELECT user_id FROM iap_subscriptions WHERE route=? AND original_id=? FOR UPDATE", (rs, i) -> rs.getObject(1, Long.class), s.route, s.originalId);
+        List<Object> prev = jdbc.query("SELECT user_id FROM iap_subscriptions WHERE route=? AND original_id=? FOR UPDATE", (rs, i) -> rs.getObject(1), s.route, s.originalId);
         Double readAgo = s.readAgo != null && !s.readAgo.isZero() && !s.readAgo.isNegative() ? s.readAgo.toNanos() / 1e9 : null;
         String fresh = "(CAST(:readAgo AS float8) IS NULL OR iap_subscriptions.updated_at <= clock_timestamp() - make_interval(secs => CAST(:readAgo AS float8)))";
         List<String> set = new ArrayList<>(List.of("user_id=EXCLUDED.user_id"));
@@ -324,8 +343,8 @@ public class IapLedger {
                         .addValue("plan", s.planId).addValue("env", s.env.value()).addValue("state", s.state.value())
                         .addValue("exp", ts(s.expiresAt)).addValue("grace", ts(s.graceUntil)).addValue("auto", s.autoRenew)
                         .addValue("latest", s.latestTxnId).addValue("readAgo", readAgo));
-        if (!prev.isEmpty() && prev.get(0) != null && prev.get(0) != user) return prev.get(0);
-        return 0;
+        if (!prev.isEmpty() && prev.get(0) != null && !prev.get(0).equals(user)) return prev.get(0);
+        return null;
     }
 
     /** 새 구독이 대신한 옛 줄기를 끝낸다(구글 요금제 변경·만료 전 재가입) */
@@ -335,7 +354,7 @@ public class IapLedger {
     }
 
     /** 구독 관리 화면에 보일 구독 하나. 지금 유효한 것이 먼저, 그다음 만료가 늦은 것. 없으면 null */
-    Map<String, Object> currentSubscription(long user) {
+    Map<String, Object> currentSubscription(Object user) {
         List<Map<String, Object>> l = jdbc.query("""
                 SELECT s.route, s.product_id, s.plan_id, s.state, s.expires_at, s.grace_until, s.auto_renew,
                   coalesce(s.state='paid' AND (s.expires_at > now() OR s.grace_until > now()), false) AS active,
@@ -361,7 +380,7 @@ public class IapLedger {
     }
 
     /** 대상마다 산 수량(상한에서 한 번 더 자른다). 산 것이 없는 대상은 없다 */
-    Map<String, Integer> unitsByTarget(long user, int cap) {
+    Map<String, Integer> unitsByTarget(Object user, int cap) {
         Map<String, Integer> out = new LinkedHashMap<>();
         jdbc.query("""
                 SELECT b.target, CASE WHEN ? > 0 THEN least(sum(p.units), ?) ELSE sum(p.units) END::int
@@ -460,12 +479,12 @@ public class IapLedger {
     record Reservation(String id, Instant expiresAt) {}
 
     /** 지난 의도를 지운다 */
-    void purgeReservations(long user) {
+    void purgeReservations(Object user) {
         jdbc.update("DELETE FROM iap_reservations WHERE user_id=? AND keep_until <= now()", user);
     }
 
     /** 그 대상의 (산 수량 + 살아 있는 예약 수량 + units)가 cap을 넘으면 가장 먼저 끝나는 예약까지 남은 시간(1초 이상)을, 아니면 Duration.ZERO */
-    Duration checkHold(long user, String target, int units, int paid, int cap) {
+    Duration checkHold(Object user, String target, int units, int paid, int cap) {
         double[] r = jdbc.queryForObject("""
                 SELECT coalesce(sum(units),0)::int, coalesce(extract(epoch FROM min(expires_at) - now()),0)::float8
                 FROM iap_reservations WHERE user_id=? AND target=? AND expires_at > now()""",
@@ -480,7 +499,7 @@ public class IapLedger {
     /** 결제 의도를 남긴다. 상한에 막히면 reservation이 null이고 wait이 남은 시간. 유저 줄을 잠근 트랜잭션 안에서 부른다 */
     record ReserveResult(Reservation reservation, Duration waitFor) {}
 
-    ReserveResult reserve(long user, String target, int units, int paid, int cap, Duration hold, Duration keep) {
+    ReserveResult reserve(Object user, String target, int units, int paid, int cap, Duration hold, Duration keep) {
         purgeReservations(user);
         if (cap <= 0) {
             hold = Duration.ZERO;
@@ -498,7 +517,7 @@ public class IapLedger {
         return new ReserveResult(r, Duration.ZERO);
     }
 
-    void releaseReservation(long user, String id) {
+    void releaseReservation(Object user, String id) {
         jdbc.update("DELETE FROM iap_reservations WHERE user_id=? AND id::text=lower(?)", user, id == null ? "" : id);
     }
 
@@ -508,7 +527,7 @@ public class IapLedger {
     record Intent(String id, String target, boolean known) {}
 
     /** 이 거래를 위해 남긴 결제 의도를 찾는다(Go의 iapIntentTarget과 같은 순서). 지우지는 않는다 */
-    Intent intentTarget(long user, String reservation, int units, Instant purchasedAt) {
+    Intent intentTarget(Object user, String reservation, int units, Instant purchasedAt) {
         OffsetDateTime at = ts(purchasedAt);
         if (reservation != null && !reservation.isEmpty()) {
             List<Intent> l = named.query("""

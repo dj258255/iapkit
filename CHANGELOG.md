@@ -11,7 +11,9 @@
 
 ## 다음 판(아직 태그 없음)
 
-- 없음
+- 서버(Java): 사용자 번호가 UUID인 앱을 붙일 수 있다(이슈 #45). `iapkit.users.id-type=UUID`, `IapUserIdResolver`. 기본(BIGINT)은 그대로다
+- 서버(Java): `IapLedger.lockUser`, `units`, `entitlements`에 `Object` 인자 판이 생겼다(`Long`, `UUID`, UUID 글자). `long`을 넘기던 앱은 고칠 것이 없다
+- DB: 마이그레이션 파일은 바뀌지 않았고 새 번호도 없다. UUID 설정이면 Java 실행기가 SQL을 실행하기 전에 `user_id` 칸 정의의 `BIGINT`를 `UUID`로 바꾼다(Go판과 같은 규칙). 이미 적용된 DB는 바뀌지 않는다
 
 ## v0.2.0 (2026-12-10)
 

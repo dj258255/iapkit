@@ -8,6 +8,7 @@ import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
@@ -31,13 +32,15 @@ public class IapController {
     private final IapService service;
     private final IapNotifications notifications;
     private final IapUserResolver users;
+    private final IapUserIdResolver idUsers;
     private final IapPushAuth pushAuth;
     private final ObjectMapper json;
 
-    IapController(IapService service, IapNotifications notifications, IapUserResolver users, IapPushAuth pushAuth, ObjectMapper json) {
+    IapController(IapService service, IapNotifications notifications, IapUserResolver users, IapUserIdResolver idUsers, IapPushAuth pushAuth, ObjectMapper json) {
         this.service = service;
         this.notifications = notifications;
         this.users = users;
+        this.idUsers = idUsers;
         this.pushAuth = pushAuth;
         this.json = json;
     }
@@ -67,8 +70,11 @@ public class IapController {
         }
     }
 
-    private long user(HttpServletRequest req) {
-        return users.resolve(req).orElseThrow(() -> service.keyed(401, "unauthorized", "unauthorized"));
+    /** 로그인한 사용자 번호(Long 또는 UUID). 종류가 사용자 테이블 설정과 다르면 IllegalArgumentException(500) */
+    private Object user(HttpServletRequest req) {
+        Optional<?> found = idUsers != null ? idUsers.resolve(req) : users.resolve(req);
+        Object v = found.orElseThrow(() -> service.keyed(401, "unauthorized", "unauthorized"));
+        return service.ledger.usersConfig().userOf(v);
     }
 
     private static ResponseEntity<Object> reply(IapReply r) {
@@ -85,13 +91,13 @@ public class IapController {
 
     @PostMapping("/iap/purchases")
     ResponseEntity<Object> submit(HttpServletRequest req) {
-        long user = user(req);
+        Object user = user(req);
         return reply(service.submit(user, decode(req, IapService.SubmitRequest.class)));
     }
 
     @PostMapping("/iap/intent")
     ResponseEntity<Object> intent(HttpServletRequest req) {
-        long user = user(req);
+        Object user = user(req);
         return reply(service.intent(user, decode(req, IapService.IntentRequest.class)));
     }
 
@@ -99,14 +105,14 @@ public class IapController {
 
     @PostMapping("/iap/intent/release")
     ResponseEntity<Void> release(HttpServletRequest req) {
-        long user = user(req);
+        Object user = user(req);
         service.release(user, decode(req, ReleaseRequest.class).reservation());
         return ResponseEntity.noContent().build();
     }
 
     @GetMapping("/iap/notices")
     ResponseEntity<Object> notices(HttpServletRequest req) {
-        long user = user(req);
+        Object user = user(req);
         List<Map<String, Object>> list = service.ledger.jdbc.query("""
                 SELECT id, kind, template, template_version, params::text, created_at, read_at FROM iap_notices
                 WHERE user_id=? AND (? OR env='production') ORDER BY created_at DESC, id DESC LIMIT 100""", (rs, i) -> {
@@ -132,7 +138,7 @@ public class IapController {
 
     @PostMapping("/iap/notices/read")
     ResponseEntity<Object> noticesRead(HttpServletRequest req) {
-        long user = user(req);
+        Object user = user(req);
         ReadRequest body = decode(req, ReadRequest.class);
         if (body.ids() != null && body.ids().size() > 500) throw service.bad();
         if (body.all()) {
