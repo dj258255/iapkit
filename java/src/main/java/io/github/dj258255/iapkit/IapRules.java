@@ -5,7 +5,7 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 /**
- * 앱마다 다른 결제 규칙. 키트는 선반·연도 같은 앱의 말을 모르고 이 값만 본다.
+ * 앱마다 다른 결제 규칙. 키트는 앱이 쓰는 대상의 뜻(연도, 폴더 같은 것)을 모르고 이 값만 본다.
  * 한 번 사는 상품은 "대상(target)"에 "수량(units)"을 더한다. 대상은 문자열이고 뜻은 앱이 정한다.
  */
 public final class IapRules {

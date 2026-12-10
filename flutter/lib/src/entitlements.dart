@@ -78,7 +78,7 @@ class IapProduct {
   /// subscription 또는 product(한 번 사는 상품)
   final String kind;
 
-  /// 한 번 사는 상품이 대상에 더하는 수량(책장 한켠: 선반 칸 수)
+  /// 한 번 사는 상품이 대상에 더하는 수량(예: 대상에 붙는 칸 수)
   final int units;
 
   static IapProduct? from(Object? j) {
@@ -101,7 +101,7 @@ class EntitlementStore extends ChangeNotifier {
   EntitlementStore._();
   static final instance = EntitlementStore._();
 
-  /// 구독이 주는 권한 이름(서버 /iap/me의 entitlements). 책장 한켠은 'plus'
+  /// 구독이 주는 권한 이름(서버 /iap/me의 entitlements). 예: `plus`
   Set<String> entitlements = const {};
 
   bool has(String entitlement) => entitlements.contains(entitlement);

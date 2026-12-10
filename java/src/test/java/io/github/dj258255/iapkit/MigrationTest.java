@@ -38,7 +38,7 @@ class MigrationTest {
         // 최종 열 모양: 004가 대상용 계정 연결 값 열을 지웠고 005가 order_id를 더했다
         assertEquals(0, e.jdbc().queryForObject("SELECT count(*) FROM information_schema.columns WHERE table_name='iap_account_tokens' AND column_name='target' AND table_schema=current_schema()", Integer.class));
         assertEquals(1, e.jdbc().queryForObject("SELECT count(*) FROM information_schema.columns WHERE table_name='iap_purchases' AND column_name='order_id' AND table_schema=current_schema()", Integer.class));
-        // 006이 구독 예외 상황 칸(결제 재시도, 혜택, 가격 인상)을 더했다. Java판은 아직 이 칸을 채우지 않는다
+        // 006이 구독 예외 상황 칸(결제 재시도, 혜택, 가격 인상)을 더했다. 채우는 쪽은 EdgeCasesTest가 본다
         assertEquals(4, e.jdbc().queryForObject("SELECT count(*) FROM information_schema.columns WHERE table_name='iap_subscriptions' AND column_name IN ('billing_retry','offer_kind','price_change','price_change_deadline') AND table_schema=current_schema()", Integer.class));
     }
 

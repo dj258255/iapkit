@@ -4,7 +4,7 @@
 
 - 서버 키트 설명, API, 테이블: [`docs/server.md`](../docs/server.md)
 - 법·고지 체크리스트: [`docs/LEGAL.md`](../docs/LEGAL.md)
-- 결정 기록(책장한켠): [`0002-iap-design.md`](https://github.com/covebook/covebook/blob/main/docs/adr/0002-iap-design.md)
+- 결정 기록(이 키트를 떼어 낸 앱의 저장소): [`0002-iap-design.md`](https://github.com/covebook/covebook/blob/main/docs/adr/0002-iap-design.md)
 
 ## 키트가 하는 것과 앱이 할 것
 
@@ -15,7 +15,7 @@
 | 고지 읽기·읽음 표시, 창으로 띄울 고지 하나 고르기, 구매 내역 읽기, 연 구독 갱신 전 알림 시각(아래 "고지와 구매 내역") | 기기 알림 걸기(`flutter_local_notifications` 같은 플러그인, 권한 묻기) |
 | 안드로이드: 확인하지 못한 구매를 앱이 앞으로 올 때 다시 내기 | 권한을 쓰는 곳(유료 꾸미기를 켜고 끄기 등) |
 | iOS: 끝내지 않은 거래가 새 결제를 막을 때 꺼내서 다시 내기 | 서버 호출 함수, 기기 저장소, 결제 켜기 플래그 |
-| 결제 상태 사본(`EntitlementStore`)을 기기에 남기고, 만료가 지난 구독의 권한은 끄기 | 앱 말로 읽는 확장(책장한켠: `plus`, `shelvesFor(year)`) |
+| 결제 상태 사본(`EntitlementStore`)을 기기에 남기고, 만료가 지난 구독의 권한은 끄기 | 앱 말로 읽는 확장(예: `plus`, `unitsFor(target)`) |
 | 한 번 사는 상품의 결제 의도(`POST /iap/intent`)와 지우기. 결제 대기에는 지우지 않고, 고른 대상과 의도 번호를 기기에 남겨 앱을 다시 켜도 그 거래에 붙인다 | |
 
 ## 붙이는 법
@@ -49,7 +49,7 @@
        }
      },
      storage: IapStorage(get: kv.get, set: kv.set, remove: kv.remove),
-     defaultTarget: () => '',                          // 대상이 있는 앱만 바꾼다(책장한켠: 올해 연도)
+     defaultTarget: () => '',                          // 대상이 있는 앱만 바꾼다(예: 올해 연도)
      messages: const {'over_cap': '...'},              // 바꿀 문구만
    );
    ```
@@ -57,7 +57,7 @@
 3. 로그인한 뒤 첫 화면에서 `IapService.instance.start()`, 로그아웃할 때 `IapService.instance.reset()`과 `EntitlementStore.instance.clear()`
 4. 서버 상품 테이블(`iap_products`)에 넣은 상품을 스토어 콘솔에도 같은 ID로 만든다
 
-책장한켠의 실제 연결: `app/lib/services/iap.dart`(configure), `app/lib/store/entitlement_store.dart`(앱 말 확장)
+앱 쪽 연결은 앱마다 다르다. `configure`를 부르는 곳과 앱 말로 읽는 확장(`EntitlementStore` 같은 것)을 앱에 한 파일씩 둔다.
 
 ## 상태 읽기
 
@@ -118,7 +118,7 @@ if (n != null) {
 }
 ```
 
-책장한켠: `app/lib/features/iap/notice.dart`(고지 글, 창), `notices_screen.dart`(알림함), `purchase_history_screen.dart`(내역 글), `app/lib/services/renewal_reminder.dart`(기기 알림)
+앱이 만드는 것: 고지 글과 창, 알림함 화면, 내역 글, 기기 알림(갱신 전 알림)
 
 ## 문구
 
@@ -145,7 +145,7 @@ if (n != null) {
 cd flutter && flutter analyze && flutter test
 ```
 
-- 책장한켠 없이, 대상이 없는 앱 기준으로 돈다. 서버는 `configure(api:)`에 가짜 함수를 넣어 흉내 낸다
+- 특정 앱 없이, 대상이 없는 앱 기준으로 돈다. 서버는 `configure(api:)`에 가짜 함수를 넣어 흉내 낸다
 - 안드로이드 CI(`android-flutter-play.yml`)가 앱 시험 뒤에 이 패키지의 분석·시험도 돈다. 앱의 `flutter test`는 path 의존 패키지의 시험을 돌지 않는다
 - 화면 시험은 앱에 있다(`app/test/iap_test.dart`)
 

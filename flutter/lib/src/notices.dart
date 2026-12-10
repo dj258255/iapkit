@@ -1,6 +1,6 @@
 // 결제 고지(서버 알림함 GET /iap/notices), 구매 내역(GET /iap/purchases), 연 구독 갱신 전 알림 시각.
 // 법이 요구하는 것(거래 고지 L7·L11, 구매 내역 L17, 갱신 전 고지 L9)이라 어느 앱이든 데이터와 판단이 같다. 키트가 맡는다.
-// 글(고지 문구 템플릿)과 화면, 기기 알림 플러그인은 앱이 만든다. 앱은 확장으로 글을 붙인다(책장 한켠: features/iap/notice.dart).
+// 글(고지 문구 템플릿)과 화면, 기기 알림 플러그인은 앱이 만든다. 앱은 확장으로 글을 붙인다(예: 앱의 features/iap/notice.dart).
 library;
 
 import 'entitlements.dart';

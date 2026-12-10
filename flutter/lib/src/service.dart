@@ -84,7 +84,7 @@ class IapService extends ChangeNotifier {
   /// 살 수 있는 구독 요금제(월간 먼저)
   List<IapPlan> plans = const [];
 
-  /// 책장 화면이 뜰 때마다(앱을 켤 때, 로그아웃 뒤 다시 로그인했을 때): 서버에서 지금 계정의 상태를 받는다.
+  /// 앱의 주 화면이 뜰 때마다(앱을 켤 때, 로그아웃 뒤 다시 로그인했을 때): 서버에서 지금 계정의 상태를 받는다.
   /// 스토어의 거래를 듣는 일은 앱 실행당 한 번이고, 상태 받기는 계정마다 한다(로그인하면 셸이 새로 만들어져 다시 불린다).
   /// iOS는 끝내지 않은 거래가 구매 스트림으로 다시 온다. 안드로이드는 다시 오지 않아 직접 묻는다(_resubmitAndroid)
   Future<void> start() async {
@@ -134,7 +134,7 @@ class IapService extends ChangeNotifier {
   static final _busyTimeout = Duration(seconds: Platform.isIOS ? 120 : 30);
 
   /// 로그아웃·계정 전환 때(local_reset) 앞 계정의 값을 비운다. 특히 synced: 남아 있으면 새 계정의 상태를 받기 전에
-  /// 비워진 수량(0)으로 앱이 산 것을 닫는 일(책장 한켠: enforceShelfLimit)이 돈다. 스토어 듣기는 그대로 둔다(앱 실행당 한 번)
+  /// 비워진 수량(0)으로 앱이 산 것을 닫는 일(예: 앱이 정한 상한을 맞추는 정리)이 돈다. 스토어 듣기는 그대로 둔다(앱 실행당 한 번)
   void reset() {
     _epoch++;
     // 앞 계정의 refresh가 아직 돌고 있어도 새 계정의 refresh가 돌 수 있게 푼다. 앞 계정의 응답은 세대가 달라 버린다

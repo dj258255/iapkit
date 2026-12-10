@@ -168,8 +168,8 @@ Flutter판과 같은 모양이다.
 
 옮기지 못한 것
 - 앱이 앞으로 올 때의 처리(`AppLifecycleListener`)는 키트가 직접 듣지 않는다. 앱이 `service.onForeground()`를 부르거나 `IapProvider`의 `subscribeForeground`로 넘긴다(핵심에서 React Native를 가져오지 않기 위해)
-- 책장한켠 쪽 코드(앱 말 확장, 화면)는 옮기지 않았다. Flutter판에도 없는 부분이다
-- iOS 환불 신청 시트(책장한켠 앱에만 있음)는 어댑터에 없다
+- 원래 앱 쪽 코드(앱 말 확장, 화면)는 옮기지 않았다. Flutter판에도 없는 부분이다
+- iOS 환불 신청 시트(원래 앱에만 있음)는 어댑터에 없다
 
 일부러 다르게 한 것
 - 전역 싱글톤(`IapKit.configure`, `IapService.instance`) 대신 `createIap(config)`가 돌려주는 객체를 쓴다. 시험과 계정 분리가 쉽다

@@ -164,7 +164,34 @@ public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistor
         p.currency = nz(t.getCurrency());
         p.priceMilli = t.getPrice() == null ? 0 : t.getPrice(); // 애플은 이미 x1000 값으로 준다(확인 필요: 라이브러리 5.x의 단위)
         p.country = IapCountry.of(t.getStorefront());
+        p.offerKind = offerKind(t.getRawOfferType(), t.getRawOfferDiscountType());
         return p;
+    }
+
+    /**
+     * 거래의 혜택 값(offerType, offerDiscountType)을 우리 값으로 줄인다(Go판 appleOfferKind와 같다). 혜택이 없으면 빈 값.
+     * offerDiscountType이 FREE_TRIAL이면 무료 체험이다(프로모션 오퍼의 무료 체험도 체험). offerType 1은 첫 구독 할인, 그 밖의 0이 아닌 값은 모두 프로모션이다.
+     * 확인 필요: offerDiscountType이 없는 거래의 무료 체험은 offerType 1이라 "첫 구독 할인"으로 보인다. 라이브러리 타입으로 확인했고 실제 응답으로는 보지 못했다.
+     */
+    static String offerKind(Integer offerType, String discountType) {
+        if ("FREE_TRIAL".equals(discountType)) return Purchase.OFFER_FREE_TRIAL;
+        int t = offerType == null ? 0 : offerType;
+        if (t == 0) return "";
+        if (t == 1) return Purchase.OFFER_INTRO_PRICE;
+        return Purchase.OFFER_PROMOTION;
+    }
+
+    /**
+     * 갱신 정보의 가격 인상 동의 상태(priceIncreaseStatus)를 우리 값으로 줄인다(Go판 applePriceChange와 같다). 없으면 빈 값, 0은 pending, 1은 agreed, 모르는 값은 기록하지 않는다.
+     * 확인 필요: 동의가 필요 없는 인상일 때 이 값이 1로 오는지 비어 있는지는 문서로 확인하지 못했다. 그런 인상이 agreed에 섞일 수 있다.
+     */
+    static String priceChange(Integer status) {
+        if (status == null) return "";
+        return switch (status) {
+            case 0 -> Purchase.PRICE_CHANGE_PENDING;
+            case 1 -> Purchase.PRICE_CHANGE_AGREED;
+            default -> "";
+        };
     }
 
     private static String nz(String s) { return s == null ? "" : s; }
@@ -205,8 +232,7 @@ public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistor
                         Purchase p = fromApple(t);
                         applyStatus(p, item.getStatus(), t.getRawInAppOwnershipType());
                         JWSRenewalInfoDecodedPayload r = decodeRenewal(item.getSignedRenewalInfo());
-                        p.autoRenew = r.getAutoRenewStatus() == AutoRenewStatus.ON;
-                        p.graceUntil = ms(r.getGracePeriodExpiresDate());
+                        applyRenewal(p, item.getRawStatus(), r);
                         return p;
                     }
                 }
@@ -217,6 +243,17 @@ public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistor
         } catch (VerificationException e) {
             throw new StoreException(StoreException.Type.UNAVAILABLE, "apple signature check failed", e);
         }
+    }
+
+    /**
+     * 갱신 정보와 구독 상태 값(raw)을 p에 적는다. 결제 재시도(상태 3)는 권한이 없다.
+     * 유예(상태 4)에도 애플은 결제를 재시도하지만 그때는 권한이 있어 재시도로 두지 않는다.
+     */
+    static void applyRenewal(Purchase p, Integer rawStatus, JWSRenewalInfoDecodedPayload r) {
+        p.autoRenew = r.getAutoRenewStatus() == AutoRenewStatus.ON;
+        p.graceUntil = ms(r.getGracePeriodExpiresDate());
+        p.billingRetry = rawStatus != null && rawStatus == 3;
+        p.priceChange = priceChange(r.getRawPriceIncreaseStatus());
     }
 
     private JWSRenewalInfoDecodedPayload decodeRenewal(String jws) throws VerificationException {
