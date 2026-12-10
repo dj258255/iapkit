@@ -11,6 +11,7 @@
 
 ## 다음 판(아직 태그 없음)
 
+- 문서: `SECURITY.md`, `CONTRIBUTING.md` 추가. Java 시험 `ShelfTest`를 `TargetTest`로 바꾸고 시험 상품 ID를 `com.example.item.*`로(동작 그대로)
 - 단독 서버(`standalone/`, 이슈 #51): Docker Compose로 켜는 선택 사항. 공유 비밀 헤더 인증, 앱 서버용 권한·수량 조회와 멱등 차감. 기본은 라이브러리 방식이다([`docs/standalone.md`](docs/standalone.md)). 깨지는 변경 없음, DB 변경 없음(차감 테이블 `iapsrv_spends`는 단독 서버가 만든다)
 
 ## v0.3.0 (2026-12-10)

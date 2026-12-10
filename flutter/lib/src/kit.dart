@@ -35,7 +35,7 @@ class IapKit {
   static IapApi? _api;
   static IapStorage? _storage;
 
-  /// 한 번 사는 상품을 대상 없이 살 때 쓸 대상(책장 한켠: 지금 책장의 연도). 대상이 없는 앱은 빈 값 그대로 둔다
+  /// 한 번 사는 상품을 대상 없이 살 때 쓸 대상(예: 지금 보는 연도). 대상이 없는 앱은 빈 값 그대로 둔다
   static String Function() defaultTarget = () => '';
 
   /// 앱이 바꾼 문구. 없는 키는 defaultMessages를 쓴다

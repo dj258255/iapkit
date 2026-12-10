@@ -211,17 +211,17 @@ public class IapLedger {
         String order = orderId(kind, p);
         int n = named.update("""
                 INSERT INTO iap_purchases
-                (route,transaction_id,original_id,user_id,account_token,product_id,kind,env,state,purchased_at,currency,price_milli,country,confirmed_at,target,order_id)
+                (route,transaction_id,original_id,user_id,account_token,product_id,kind,env,state,purchased_at,currency,price_milli,country,confirmed_at,target,order_id,offer_kind)
                 VALUES(:route,:key,:orig,%USER%,nullif(:account,'')::uuid,:product,:kind,:env,'paid',:at,nullif(:currency,''),nullif(CAST(:price AS bigint),0),nullif(:country,''),
                   CASE WHEN :acked THEN now() END,
                   CASE WHEN :kind='product' AND (%NOUSER% OR :targeted) THEN NULL
                        WHEN :kind='product' THEN '' END,
-                  nullif(:order,''))
+                  nullif(:order,''), nullif(CAST(:offer AS text),''))
                 ON CONFLICT (route,transaction_id) DO NOTHING""".replace("%USER%", users.insertUserSql()).replace("%NOUSER%", users.noUserSql()),
                 p().addValue("route", p.route).addValue("key", key).addValue("orig", p.originalTransactionId).addValue("user", users.bindUser(user))
                         .addValue("account", account).addValue("product", p.productId).addValue("kind", kind.value()).addValue("env", p.env.value())
                         .addValue("at", ts(p.purchasedAt)).addValue("currency", p.currency).addValue("price", p.priceMilli).addValue("country", p.country)
-                        .addValue("acked", p.acknowledged).addValue("targeted", targeted).addValue("order", order));
+                        .addValue("acked", p.acknowledged).addValue("targeted", targeted).addValue("order", order).addValue("offer", p.offerKind));
         if (n == 0 && !order.isEmpty()) {
             jdbc.update("UPDATE iap_purchases SET order_id=? WHERE route=? AND transaction_id=? AND order_id IS NULL", order, p.route, key);
         }
@@ -320,6 +320,14 @@ public class IapLedger {
         public State state = State.PAID;
         public Instant expiresAt, graceUntil;
         public boolean autoRenew;
+        /** 구독 예외 상황(이슈 #12~#14, #49). 기록과 고지용이고 권한 판정은 state와 만료 시각만 본다 */
+        public boolean billingRetry;
+        /** 이 회차의 혜택(Purchase.OFFER_FREE_TRIAL 등). 없으면 빈 값 */
+        public String offerKind = "";
+        /** 가격 변경 동의 상태(Purchase.PRICE_CHANGE_PENDING 등). 없으면 빈 값 */
+        public String priceChange = "";
+        /** 동의 기한 또는 새 가격 적용 예정 시각. 모르면 null */
+        public Instant priceDeadline;
         /** 0이 아니면 이만큼 전에 스토어에서 읽은 상태다. 그 뒤에 알림 처리가 고친 줄은 상태를 덮어쓰지 않고 주인만 바꾼다 */
         public Duration readAgo = Duration.ZERO;
     }
@@ -331,18 +339,22 @@ public class IapLedger {
         Double readAgo = s.readAgo != null && !s.readAgo.isZero() && !s.readAgo.isNegative() ? s.readAgo.toNanos() / 1e9 : null;
         String fresh = "(CAST(:readAgo AS float8) IS NULL OR iap_subscriptions.updated_at <= clock_timestamp() - make_interval(secs => CAST(:readAgo AS float8)))";
         List<String> set = new ArrayList<>(List.of("user_id=EXCLUDED.user_id"));
-        for (String col : List.of("product_id", "plan_id", "env", "state", "expires_at", "grace_until", "auto_renew", "latest_transaction_id")) {
+        for (String col : List.of("product_id", "plan_id", "env", "state", "expires_at", "grace_until", "auto_renew", "latest_transaction_id",
+                "billing_retry", "offer_kind", "price_change", "price_change_deadline")) {
             set.add(col + "=CASE WHEN " + fresh + " THEN EXCLUDED." + col + " ELSE iap_subscriptions." + col + " END");
         }
         named.update("""
                 INSERT INTO iap_subscriptions
-                (route,original_id,user_id,product_id,plan_id,env,state,expires_at,grace_until,auto_renew,latest_transaction_id)
-                VALUES(:route,:orig,:user,:product,:plan,:env,:state,:exp,:grace,:auto,nullif(:latest,''))
+                (route,original_id,user_id,product_id,plan_id,env,state,expires_at,grace_until,auto_renew,latest_transaction_id,
+                 billing_retry,offer_kind,price_change,price_change_deadline)
+                VALUES(:route,:orig,:user,:product,:plan,:env,:state,:exp,:grace,:auto,nullif(:latest,''),
+                  :retry,nullif(CAST(:offer AS text),''),nullif(CAST(:pchange AS text),''),:pdeadline)
                 ON CONFLICT (route,original_id) DO UPDATE SET\s""" + String.join(", ", set) + ", updated_at=now()",
                 p().addValue("route", s.route).addValue("orig", s.originalId).addValue("user", user).addValue("product", s.productId)
                         .addValue("plan", s.planId).addValue("env", s.env.value()).addValue("state", s.state.value())
                         .addValue("exp", ts(s.expiresAt)).addValue("grace", ts(s.graceUntil)).addValue("auto", s.autoRenew)
-                        .addValue("latest", s.latestTxnId).addValue("readAgo", readAgo));
+                        .addValue("latest", s.latestTxnId).addValue("readAgo", readAgo)
+                        .addValue("retry", s.billingRetry).addValue("offer", s.offerKind).addValue("pchange", s.priceChange).addValue("pdeadline", ts(s.priceDeadline)));
         if (!prev.isEmpty() && prev.get(0) != null && !prev.get(0).equals(user)) return prev.get(0);
         return null;
     }

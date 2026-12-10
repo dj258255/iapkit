@@ -1,4 +1,4 @@
-// 결제 키트 시험: 책장한켠 없이, 대상이 없는 앱(계정 전체에 붙는 상품)으로 돈다.
+// 결제 키트 시험: 특정 앱 없이, 대상이 없는 앱(계정 전체에 붙는 상품)으로 돈다.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iap_kit/iap_kit.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
