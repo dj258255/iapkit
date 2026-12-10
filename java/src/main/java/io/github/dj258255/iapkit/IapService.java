@@ -372,7 +372,7 @@ public class IapService {
         if (!targetMissing && !submitted.acknowledged && submitted.state == State.PAID) {
             boolean consume = asked.kind() == Kind.PRODUCT && bought.consume();
             try {
-                store.confirm(ref, submitted.productId, consume);
+                confirm(store, ref, submitted.productId, consume);
                 try {
                     ledger.markConfirmed(route, key);
                 } catch (RuntimeException e) {
@@ -540,6 +540,27 @@ public class IapService {
         } catch (RuntimeException e) {
             log.warn("iap refund cap check failed: {}", e.toString());
             return false;
+        }
+    }
+
+    /**
+     * 커밋 뒤 스토어 확인. 실패해도 스토어가 이미 확인(소비)됐다고 하면 끝난 것으로 보고 정상 반환한다(Go의 iapConfirmAfter와 같다).
+     * 앱 제출과 스토어 알림이 같은 거래를 거의 같이 처리하면 늦은 쪽의 소비를 구글이 400(productNotOwnedByUser)으로 거절한다.
+     * 소비해야 하는 구글 상품은 소비까지 됐어야 끝난 것이다. 한도 초과(429)는 다시 묻지 않고 그대로 던진다
+     */
+    void confirm(IapStore store, Ref ref, String productId, boolean consume) {
+        try {
+            store.confirm(ref, productId, consume);
+        } catch (RuntimeException e) {
+            if (IapRest.isRateLimit(e)) throw e;
+            boolean done;
+            try {
+                Purchase cur = store.lookup(ref);
+                done = consume && store.route().equals("google") ? cur.consumed : cur.acknowledged;
+            } catch (RuntimeException lookupFailed) {
+                throw e;
+            }
+            if (!done) throw e;
         }
     }
 

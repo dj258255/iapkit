@@ -699,7 +699,7 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 	defer cancelAfter()
 	if !targetMissing && !submitted.Acknowledged && submitted.State == iap.StatePaid {
 		consume := asked.Kind == iap.KindProduct && bought.Consume
-		if e := store.Confirm(after, ref, submitted.ProductID, consume); e != nil {
+		if e := iapConfirmAfter(ctx, store, ref, submitted.ProductID, consume); e != nil {
 			log.Printf("iap confirm failed (will retry): route=%s product=%s err=%v", route, submitted.ProductID, e)
 		} else if e = iapMarkConfirmed(after, s.DB, route, key); e != nil {
 			log.Printf("iap confirm not recorded: route=%s err=%v", route, e)

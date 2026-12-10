@@ -265,7 +265,7 @@ public class IapWorker {
         try {
             Purchase cur = store.lookup(ref);
             boolean done = consume && store.route().equals("google") ? cur.consumed : cur.acknowledged;
-            if (!done) store.confirm(ref, u.productId(), consume);
+            if (!done) svc.confirm(store, ref, u.productId(), consume);
             svc.ledger.markConfirmed(u.route(), u.key());
             return true;
         } catch (RuntimeException e) {

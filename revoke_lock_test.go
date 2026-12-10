@@ -230,6 +230,53 @@ func TestIAPConfirmRetryAlreadyConfirmed(t *testing.T) {
 	}
 }
 
+// 앱 제출과 구글 알림이 같은 거래를 거의 같이 소비하면 늦은 쪽은 400(productNotOwnedByUser)을 받는다(실기기 시험에서 본 로그).
+// 스토어에 다시 물어 이미 소비됐으면 대조를 기다리지 않고 그 자리에서 확인을 마친 것으로 적는다. 제출 경로와 알림 경로 둘 다
+func TestIAPConfirmLostRace(t *testing.T) {
+	e := newIAPEnv(t)
+	token, _ := e.user()
+	e.google.LoseRace = true
+	defer func() { e.google.LoseRace = false }()
+	confirmedAt := func(tok string) *time.Time {
+		t.Helper()
+		var at *time.Time
+		if err := e.db.QueryRow(e.ctx, "SELECT confirmed_at FROM iap_purchases WHERE route='google' AND transaction_id=$1", tok).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+
+	// 제출 경로: 지급하고, 확인 시각을 바로 적는다
+	tok := iapTestID(t, "tok")
+	e.google.Purchases[tok] = e.oneTimePurchase(tok, e.oneTimeToken(token, 2026))
+	if code, body := e.submit(token, "google", e.oneTime, tok, false); code != 200 || unitsIn(body, 2026) != 2 {
+		t.Fatalf("제출: %d %v", code, body)
+	}
+	if confirmedAt(tok) == nil {
+		t.Fatal("제출: 다른 쪽이 이미 소비한 구매가 미확인으로 남음")
+	}
+
+	// 알림 경로: 알림이 먼저 와서 지급하는 경우도 같다
+	tok2 := iapTestID(t, "tok2")
+	e.google.Purchases[tok2] = e.oneTimePurchase(tok2, e.oneTimeToken(token, 2026))
+	e.notify("google", iap.Notice{ID: iapTestID(t, "n"), Type: "product/1", Target: &iap.Ref{Kind: iap.KindProduct, ID: tok2}}, "Bearer pubsub")
+	e.sweep()
+	if confirmedAt(tok2) == nil {
+		t.Fatal("알림: 다른 쪽이 이미 소비한 구매가 미확인으로 남음")
+	}
+
+	// 스토어도 아직 소비 안 됐다고 하면(진짜 실패) 미확인으로 남겨 대조가 다시 시도하게 한다
+	e.google.LoseRace = false
+	e.google.ConfirmErr = errors.New("400 productNotOwnedByUser")
+	defer func() { e.google.ConfirmErr = nil }()
+	tok3 := iapTestID(t, "tok3")
+	e.google.Purchases[tok3] = e.oneTimePurchase(tok3, e.oneTimeToken(token, 2026))
+	e.submit(token, "google", e.oneTime, tok3, false)
+	if confirmedAt(tok3) != nil {
+		t.Fatal("스토어가 소비 안 됐다는데 확인 완료로 적음")
+	}
+}
+
 // 앱이 제출하기 전에 환불된 구글 거래의 알림은 원장에 거래가 없어 일부러 실패로 남는다. 사람이 할 일이 없으니 "알림 포기" 경보에서 뺀다
 func TestIAPGaveUpNoticesSkipsPreSubmitRefunds(t *testing.T) {
 	e := newIAPEnv(t)

@@ -280,6 +280,26 @@ class TargetTest extends IapTestBase {
     }
 
     @Test
+    void confirmLostRaceIsRecorded() throws Exception {
+        // 앱 제출과 스토어 알림이 같은 거래를 거의 같이 확인하면 늦은 쪽은 거절당한다. 스토어에 다시 물어 이미 끝났으면 바로 확인 완료로 적는다
+        String token = tokenOf("7");
+        var p = fakePurchase("apple", "lr-1", "com.example.item.1", token, 0);
+        p.acknowledged = false;
+        appleStore.purchases.put("lr-1", p);
+        appleStore.loseRace = true;
+        assertEquals(200, submit("7", "apple", "com.example.item.1", "lr-1", Map.of("target", "2026")).status());
+        assertEquals(0, count("SELECT count(*) FROM iap_purchases WHERE confirmed_at IS NULL"), "이미 확인된 거래가 미확인으로 남음");
+        // 스토어도 아직 확인 안 됐다고 하면(진짜 실패) 미확인으로 남긴다
+        appleStore.loseRace = false;
+        appleStore.confirmError = new RuntimeException("400");
+        var q = fakePurchase("apple", "lr-2", "com.example.item.1", token, 0);
+        q.acknowledged = false;
+        appleStore.purchases.put("lr-2", q);
+        assertEquals(200, submit("7", "apple", "com.example.item.1", "lr-2", Map.of("target", "2026")).status());
+        assertEquals(1, count("SELECT count(*) FROM iap_purchases WHERE confirmed_at IS NULL"));
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void refundNotificationRevokes() throws Exception {
         String token = tokenOf("7");

@@ -51,6 +51,8 @@ abstract class IapTestBase {
         appleStore.confirmed.clear();
         appleStore.lookupError = null;
         appleStore.confirmError = null;
+        appleStore.loseRace = false;
+        googleStore.loseRace = false;
         appleStore.delay = java.time.Duration.ZERO;
         googleStore.purchases.clear();
         googleStore.confirmed.clear();
