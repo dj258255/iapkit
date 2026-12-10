@@ -40,6 +40,9 @@ final class IapBacklog {
                   (SELECT count(*) FROM iap_purchases WHERE env='sandbox' AND purchased_at > now() - interval '30 days')::int AS "sandboxPurchases30Days",
                   (SELECT count(*) FROM iap_subscriptions s WHERE s.state='paid' AND s.env='production' AND coalesce(s.grace_until, s.expires_at) > now()
                     AND NOT EXISTS(SELECT 1 FROM iap_plans pl WHERE pl.route=s.route AND pl.product_id=s.product_id AND pl.plan_id=s.plan_id))::int AS "noPlan",
+                  (SELECT count(*) FROM iap_subscriptions WHERE state='paid' AND env='production' AND coalesce(grace_until, expires_at) > now()
+                    AND auto_renew AND price_change='pending')::int AS "priceIncreasePending",
+                  (SELECT count(*) FROM iap_subscriptions WHERE env='production' AND billing_retry AND state='inactive')::int AS "billingRetrySubscriptions",
                   (SELECT count(*) FROM iap_purchases WHERE kind='product' AND state='paid' AND env='production' AND refund_requested_at IS NULL
                     AND refund_attempts >= 20 AND (over_cap OR target IS NULL OR user_id IS NULL))::int AS "refundsGaveUp",
                   (SELECT count(*) FROM iap_notifications n WHERE n.result='failed' AND n.received_at <= now() - interval '8 days' AND n.received_at > now() - interval '30 days'
