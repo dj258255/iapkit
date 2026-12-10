@@ -320,7 +320,11 @@
 | `bad_request`, `unauthorized`, `not_found`, `iap_busy`, `internal_error`, `iap_store_off` | 같은 이름 |
 | `iap_resync_failed` | `iap_store_unavailable`(운영자 다시 묻기 실패) |
 
-기본 문구는 `rules.go`의 `DefaultMessages`(한국어). 구현은 같은 키 묶음을 지원해야 한다.
+기본 문구는 `rules.go`의 `DefaultMessages`(한국어)와 `DefaultMessagesEN`(영어)이다. 구현은 두 묶음에 같은 키를 두어야 한다(시험이 지킨다).
+- 서버 설정으로 묶음을 고른다: Go `Rules.Locale`, Java `iapkit.messages.locale` 또는 `IapRules.builder().locale(...)`. 값은 `ko`(기본) 또는 `en`이고, 모르는 값은 `ko`다
+- 순서: 앱이 준 `Messages` → 고른 묶음. 요청의 `Accept-Language`는 읽지 않는다(한 서버는 한 언어)
+- 응답 코드, 문구 키, 응답 모양은 언어와 상관없이 같다. 앱은 `code`로 분기한다
+- 앱 쪽 패키지의 `defaultMessages`도 같다: Flutter `IapKit.configure(locale: 'en')`, React Native `createIap({ locale: 'en' })`는 `defaultMessagesEn`을 쓴다
 
 근거: `purchase.go`, `kit.go`, `rules.go`, 앱 쪽 `flutter/lib/src/kit.dart`(`iapShouldFinish`)
 
