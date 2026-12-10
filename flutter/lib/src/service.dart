@@ -62,6 +62,11 @@ class IapService extends ChangeNotifier {
   /// 지금 버튼을 잠근 결제의 상품(구독 포함). 다른 상품의 옛 거래 이벤트가 이 결제의 버튼·결과·의도를 건드리지 않게 본다
   String? _active;
 
+  /// 이번 실행에서 결제 대기로 남은 상품. 대기 중에 같은 상품을 다시 사려다 스토어 창을 닫으면(구글 "Purchase already pending")
+  /// 취소 이벤트가 온다. 그때 대기 안내를 지우면 첫 결제가 사라진 것처럼 보여서, 다시 대기 안내를 보인다.
+  /// 결제가 끝나거나(구매·복원), 진행 중인 결제가 없을 때 그 상품의 취소·오류가 오면(대기 결제 자체가 끝남) 뺀다
+  final Set<String> _pendingProducts = {};
+
   /// 서버에 내는 중인 거래 수. 복원은 이것이 끝날 때까지 기다린다
   int _submitting = 0;
 
@@ -193,6 +198,7 @@ class IapService extends ChangeNotifier {
   /// 비워진 수량(0)으로 앱이 산 것을 닫는 일(예: 앱이 정한 상한을 맞추는 정리)이 돈다. 스토어 듣기는 그대로 둔다(앱 실행당 한 번)
   void reset() {
     _epoch++;
+    _pendingProducts.clear();
     // 앞 계정의 refresh가 아직 돌고 있어도 새 계정의 refresh가 돌 수 있게 푼다. 앞 계정의 응답은 세대가 달라 버린다
     loading = false;
     _refreshAgain = false;
@@ -351,7 +357,8 @@ class IapService extends ChangeNotifier {
             return;
           }
           if (e.code == 'iap_target_busy') {
-            _done(IapResult.retryLater, e.message);
+            // 실패가 아니라 앞 결제가 끝나기를 기다리는 상태다(이 기기의 결제 대기이거나 다른 기기의 결제). 앱이 오류처럼 보이지 않게 대기로 알린다
+            _done(IapResult.pending, e.message);
             return;
           }
           rethrow;
@@ -555,13 +562,18 @@ class IapService extends ChangeNotifier {
         // 결제가 아직 끝나지 않았다(편의점 결제, 보호자 승인 등). 끝나면 스토어가 다시 알려 주고 그때 서버에 낸다.
         // 결제 의도는 지우지 않는다. 앱을 닫아도 서버가 스토어 알림과 의도를 맞춰 대상을 찾는다(Rules.Keep, 기본 8일).
         // 버튼을 풀어 화면을 떠날 수 있게 한다
+        if (d.productID.isNotEmpty) _pendingProducts.add(d.productID);
         if (!_othersBusy(d.productID)) _done(IapResult.pending, IapKit.text('pending'));
         return;
       case PurchaseStatus.canceled:
         if (Platform.isIOS && d.pendingCompletePurchase) await _store.completePurchase(d);
+        final product = _eventProduct(d);
+        // 대기 중인 상품을 다시 사려다 닫았다: 앞 결제는 그대로 기다리는 중이다. 진행 중인 결제가 없을 때 온 취소는 대기 결제 자체가 끝난 것이다
+        final stillPending = busy && _pendingProducts.contains(product);
+        if (!busy) _pendingProducts.remove(product);
         // 지금 결제의 취소일 때만 의도를 푼다. 다른 상품의 옛 취소가 진행 중인 결제의 의도를 지우지 않게
-        if (_forgetBuying(_eventProduct(d))) unawaited(_release());
-        if (!_othersBusy(d.productID)) _done(IapResult.rejected, null);
+        if (_forgetBuying(product)) unawaited(_release());
+        if (!_othersBusy(d.productID)) _done(stillPending ? IapResult.pending : IapResult.rejected, stillPending ? IapKit.text('pending') : null);
         return;
       case PurchaseStatus.error:
         if (Platform.isIOS && d.pendingCompletePurchase) await _store.completePurchase(d);
@@ -574,6 +586,7 @@ class IapService extends ChangeNotifier {
         // 지금 결제의 대상·의도는 재제출이 끝난 뒤에 지운다. 먼저 지우면 지난 구매가 기본 대상으로 들어간다(리뷰 2026-12-01)
         var message = IapKit.text('not_paid');
         final product = _eventProduct(d);
+        if (!busy) _pendingProducts.remove(product);
         if (Platform.isAndroid && !_restoring) {
           final epoch = _epoch;
           final r = await _resubmitAndroid(force: true);
@@ -586,6 +599,7 @@ class IapService extends ChangeNotifier {
         return;
       case PurchaseStatus.purchased:
       case PurchaseStatus.restored:
+        _pendingProducts.remove(d.productID);
         final epoch = _epoch;
         _submitting++;
         final (IapResult, bool, String?) result;
