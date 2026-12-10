@@ -22,9 +22,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 
-/** 대상이 있는 앱(책장 한켠 같은 규칙: 연도 대상, 상한 3). Go의 purchase_test.go·store_test.go의 주요 사례 */
-@Import(ShelfTest.Rules.class)
-class ShelfTest extends IapTestBase {
+/** 대상이 있는 앱(예: 연도 같은 문자열 대상, 상한 3). Go의 purchase_test.go·store_test.go의 주요 사례 */
+@Import(TargetTest.Rules.class)
+class TargetTest extends IapTestBase {
     @Configuration
     static class Rules {
         @Bean
@@ -58,8 +58,8 @@ class ShelfTest extends IapTestBase {
         String token = (String) in.body().get("token");
         assertNotNull(reservation);
         assertEquals(token, tokenOf("7"), "계정 연결 값은 계정마다 하나");
-        appleStore.purchases.put("sh-1", fakePurchase("apple", "sh-1", "com.example.shelf.1", token, 0));
-        Resp r = submit("7", "apple", "com.example.shelf.1", "sh-1", Map.of("reservation", reservation));
+        appleStore.purchases.put("sh-1", fakePurchase("apple", "sh-1", "com.example.item.1", token, 0));
+        Resp r = submit("7", "apple", "com.example.item.1", "sh-1", Map.of("reservation", reservation));
         assertEquals(200, r.status(), r.body().toString());
         assertEquals("granted", r.body().get("status"));
         assertEquals("2026", r.body().get("target"));
@@ -74,20 +74,20 @@ class ShelfTest extends IapTestBase {
         assertEquals(400, intent("7", "1999", 1).status());
         assertEquals(400, intent("7", "", 1).status(), "대상이 필수인 앱");
         assertEquals(400, intent("7", "2026", 4).status(), "상한보다 많은 수량");
-        assertEquals(400, submit("7", "apple", "com.example.shelf.1", "x", Map.of("target", "abc")).status());
+        assertEquals(400, submit("7", "apple", "com.example.item.1", "x", Map.of("target", "abc")).status());
     }
 
     @Test
     void targetMissingIsNotConsumed() throws Exception {
         String token = tokenOf("7");
-        appleStore.purchases.put("sh-2", unacked(fakePurchase("apple", "sh-2", "com.example.shelf.1", token, 0)));
-        Resp r = submit("7", "apple", "com.example.shelf.1", "sh-2", null);
+        appleStore.purchases.put("sh-2", unacked(fakePurchase("apple", "sh-2", "com.example.item.1", token, 0)));
+        Resp r = submit("7", "apple", "com.example.item.1", "sh-2", null);
         assertEquals(422, r.status());
         assertEquals("iap_target_missing", err(r).get("code"));
         assertTrue(appleStore.confirmed.isEmpty(), "대상을 모르면 소비하지 않는다");
         assertEquals(1, count("SELECT count(*) FROM iap_purchases WHERE target IS NULL"));
         // 앱이 대상을 붙여 다시 내면 받는다
-        Resp again = submit("7", "apple", "com.example.shelf.1", "sh-2", Map.of("target", "2027"));
+        Resp again = submit("7", "apple", "com.example.item.1", "sh-2", Map.of("target", "2027"));
         assertEquals(200, again.status(), again.body().toString());
         assertEquals("already", again.body().get("status"));
         assertEquals("2027", again.body().get("target"));
@@ -112,8 +112,8 @@ class ShelfTest extends IapTestBase {
         assertEquals(204, call("POST", "/iap/intent/release", "8", Map.of("reservation", "nope")).status());
 
         // 3칸을 사고 나면 같은 대상은 더 못 산다
-        appleStore.purchases.put("sh-3", fakePurchase("apple", "sh-3", "com.example.shelf.3", token, 0));
-        assertEquals(200, submit("7", "apple", "com.example.shelf.3", "sh-3", Map.of("target", "2026")).status());
+        appleStore.purchases.put("sh-3", fakePurchase("apple", "sh-3", "com.example.item.3", token, 0));
+        assertEquals(200, submit("7", "apple", "com.example.item.3", "sh-3", Map.of("target", "2026")).status());
         Resp full = intent("7", "2026", 1);
         assertEquals(409, full.status());
         assertEquals("iap_cap_full", err(full).get("code"));
@@ -124,11 +124,11 @@ class ShelfTest extends IapTestBase {
     @SuppressWarnings("unchecked")
     void overCapIsRefundedNotGranted() throws Exception {
         String token = tokenOf("7");
-        appleStore.purchases.put("a-3", fakePurchase("apple", "a-3", "com.example.shelf.3", token, 0));
-        assertEquals(200, submit("7", "apple", "com.example.shelf.3", "a-3", Map.of("target", "2026")).status());
+        appleStore.purchases.put("a-3", fakePurchase("apple", "a-3", "com.example.item.3", token, 0));
+        assertEquals(200, submit("7", "apple", "com.example.item.3", "a-3", Map.of("target", "2026")).status());
         // 예약을 거치지 않고 한 칸을 더 샀다: 상한 초과. 애플은 개발자가 환불할 수 없다
-        appleStore.purchases.put("a-1", fakePurchase("apple", "a-1", "com.example.shelf.1", token, 0));
-        Resp r = submit("7", "apple", "com.example.shelf.1", "a-1", Map.of("target", "2026"));
+        appleStore.purchases.put("a-1", fakePurchase("apple", "a-1", "com.example.item.1", token, 0));
+        Resp r = submit("7", "apple", "com.example.item.1", "a-1", Map.of("target", "2026"));
         assertEquals(200, r.status());
         assertEquals(true, r.body().get("overCap"));
         assertEquals(false, r.body().get("autoRefund"));
@@ -136,12 +136,12 @@ class ShelfTest extends IapTestBase {
         assertEquals(1, count("SELECT count(*) FROM iap_notices WHERE kind='product_over_cap'"));
         // 구글은 서버가 환불을 요청한다
         String gtoken = tokenOf("9");
-        googleStore.purchases.put("g-3", fakePurchase("google", "g-3", "com.example.shelf.3", gtoken, 0));
-        assertEquals(200, submit("9", "google", "com.example.shelf.3", "g-3", Map.of("target", "2026")).status());
-        var over = fakePurchase("google", "GPA.1", "com.example.shelf.1", gtoken, 0);
+        googleStore.purchases.put("g-3", fakePurchase("google", "g-3", "com.example.item.3", gtoken, 0));
+        assertEquals(200, submit("9", "google", "com.example.item.3", "g-3", Map.of("target", "2026")).status());
+        var over = fakePurchase("google", "GPA.1", "com.example.item.1", gtoken, 0);
         over.originalTransactionId = "tok-over";
         googleStore.purchases.put("tok-over", over);
-        Resp g = submit("9", "google", "com.example.shelf.1", "tok-over", Map.of("target", "2026"));
+        Resp g = submit("9", "google", "com.example.item.1", "tok-over", Map.of("target", "2026"));
         assertEquals(200, g.status(), g.body().toString());
         assertEquals(true, g.body().get("overCap"));
         assertEquals(true, g.body().get("autoRefund"));
@@ -152,38 +152,38 @@ class ShelfTest extends IapTestBase {
     @Test
     void paidByOtherAccountGoesToOwner() throws Exception {
         String token7 = tokenOf("7");
-        appleStore.purchases.put("sh-o", unacked(fakePurchase("apple", "sh-o", "com.example.shelf.1", token7, 0)));
+        appleStore.purchases.put("sh-o", unacked(fakePurchase("apple", "sh-o", "com.example.item.1", token7, 0)));
         // 7이 결제했는데 8이 제출했다. 7의 결제 의도로 대상을 찾아 7에게 넣고 8에게는 409
         Resp in = intent("7", "2026", 1);
         assertEquals(200, in.status());
-        Resp r = submit("8", "apple", "com.example.shelf.1", "sh-o", null);
+        Resp r = submit("8", "apple", "com.example.item.1", "sh-o", null);
         assertEquals(409, r.status());
         assertEquals("iap_other_account", err(r).get("code"));
         assertEquals(1, count("SELECT count(*) FROM iap_purchases p JOIN users u ON u.id=p.user_id WHERE p.user_id=7 AND p.target='2026'"));
         // 이미 7의 것인 거래를 8이 다시 내도 옮기지 않는다
-        assertEquals(409, submit("8", "apple", "com.example.shelf.1", "sh-o", null).status());
+        assertEquals(409, submit("8", "apple", "com.example.item.1", "sh-o", null).status());
         assertEquals(1, appleStore.confirmed.size());
     }
 
     @Test
     void ownerGoneIsRefundedNotGranted() throws Exception {
         String token7 = tokenOf("7");
-        googleStore.purchases.put("tok-g", fakePurchase("google", "GPA.9", "com.example.shelf.1", token7, 0));
+        googleStore.purchases.put("tok-g", fakePurchase("google", "GPA.9", "com.example.item.1", token7, 0));
         googleStore.purchases.get("tok-g").originalTransactionId = "tok-g";
-        appleStore.purchases.put("ap-g", fakePurchase("apple", "ap-g", "com.example.shelf.1", token7, 0));
+        appleStore.purchases.put("ap-g", fakePurchase("apple", "ap-g", "com.example.item.1", token7, 0));
         call("GET", "/iap/me", "8", null); // 낸 사람 8 (사용자 줄 만들기)
         jdbc.update("DELETE FROM users WHERE id=7"); // 결제한 7이 탈퇴(계정 연결 값도 함께 지워진다)
-        Resp g = submit("8", "google", "com.example.shelf.1", "tok-g", null);
+        Resp g = submit("8", "google", "com.example.item.1", "tok-g", null);
         assertEquals(409, g.status());
         assertEquals("iap_owner_gone", err(g).get("code"));
         assertEquals(List.of("GPA.9"), googleStore.refunded);
         assertEquals(1, count("SELECT count(*) FROM iap_purchases WHERE user_id IS NULL AND target IS NULL"));
         assertTrue(googleStore.confirmed.isEmpty(), "주지 않은 거래는 소비하지 않는다");
         // 다시 내도 같은 답, 환불은 한 번만
-        assertEquals(409, submit("8", "google", "com.example.shelf.1", "tok-g", null).status());
+        assertEquals(409, submit("8", "google", "com.example.item.1", "tok-g", null).status());
         assertEquals(1, googleStore.refunded.size());
         // 애플은 사용자가 직접 환불을 요청해야 한다는 문구
-        Resp a = submit("8", "apple", "com.example.shelf.1", "ap-g", null);
+        Resp a = submit("8", "apple", "com.example.item.1", "ap-g", null);
         assertEquals(409, a.status());
         assertEquals("iap_owner_gone", err(a).get("code"));
         assertEquals(IapRules.DEFAULT_MESSAGES.get("iap_owner_apple"), err(a).get("message"));
@@ -193,13 +193,13 @@ class ShelfTest extends IapTestBase {
     void sweepRefundAsksStoreForOrderIdAndNeverSendsPurchaseToken() throws Exception {
         // 주문 ID가 없는 구매(프로모션 코드): 대조가 구매 토큰을 주문 ID처럼 환불 API에 보내면 안 된다. 스토어에 다시 물어 주문 ID가 없으면 그만둔다
         String token7 = tokenOf("7");
-        var promo = fakePurchase("google", "", "com.example.shelf.1", token7, 0);
+        var promo = fakePurchase("google", "", "com.example.item.1", token7, 0);
         promo.originalTransactionId = "tok-promo";
         promo.acknowledged = false; // 소비하지 않은 구매라야 대조가 다시 뽑는다
         googleStore.purchases.put("tok-promo", promo);
         call("GET", "/iap/me", "8", null);
         jdbc.update("DELETE FROM users WHERE id=7");
-        Resp g = submit("8", "google", "com.example.shelf.1", "tok-promo", null);
+        Resp g = submit("8", "google", "com.example.item.1", "tok-promo", null);
         assertEquals(409, g.status());
         assertTrue(googleStore.refunded.isEmpty());
         // 제출 때 이미 그만뒀다. 시도 횟수를 되돌려 대조가 다시 뽑게 한다
@@ -213,14 +213,14 @@ class ShelfTest extends IapTestBase {
     @Test
     void sweepRefundsUsingOrderIdFromStore() throws Exception {
         String token7 = tokenOf("7");
-        var p = fakePurchase("google", "GPA.77", "com.example.shelf.1", token7, 0);
+        var p = fakePurchase("google", "GPA.77", "com.example.item.1", token7, 0);
         p.originalTransactionId = "tok-77";
         p.acknowledged = false;
         googleStore.purchases.put("tok-77", p);
         call("GET", "/iap/me", "8", null);
         jdbc.update("DELETE FROM users WHERE id=7");
         googleStore.refundError = new RuntimeException("503");
-        assertEquals(409, submit("8", "google", "com.example.shelf.1", "tok-77", null).status());
+        assertEquals(409, submit("8", "google", "com.example.item.1", "tok-77", null).status());
         assertTrue(googleStore.refunded.isEmpty());
         googleStore.refundError = null;
         jdbc.update("UPDATE iap_purchases SET updated_at=now()-interval '3 hours', created_at=now()-interval '1 hour'");
@@ -232,7 +232,7 @@ class ShelfTest extends IapTestBase {
     @Test
     void concurrentSubmitGrantsOnce() throws Exception {
         String token = tokenOf("7");
-        appleStore.purchases.put("race", fakePurchase("apple", "race", "com.example.shelf.1", token, 0));
+        appleStore.purchases.put("race", fakePurchase("apple", "race", "com.example.item.1", token, 0));
         appleStore.delay = java.time.Duration.ofMillis(100); // 스토어 조회가 겹치게
         int n = 8;
         ExecutorService pool = Executors.newFixedThreadPool(n);
@@ -241,7 +241,7 @@ class ShelfTest extends IapTestBase {
         for (int i = 0; i < n; i++) {
             Callable<Resp> c = () -> {
                 go.await();
-                return submit("7", "apple", "com.example.shelf.1", "race", Map.of("target", "2026"));
+                return submit("7", "apple", "com.example.item.1", "race", Map.of("target", "2026"));
             };
             fs.add(pool.submit(c));
         }
@@ -264,11 +264,11 @@ class ShelfTest extends IapTestBase {
     @Test
     void confirmIsRetriedByWorker() throws Exception {
         String token = tokenOf("7");
-        var p = fakePurchase("apple", "cf-1", "com.example.shelf.1", token, 0);
+        var p = fakePurchase("apple", "cf-1", "com.example.item.1", token, 0);
         p.acknowledged = false;
         appleStore.purchases.put("cf-1", p);
         appleStore.confirmError = new RuntimeException("store down");
-        Resp r = submit("7", "apple", "com.example.shelf.1", "cf-1", Map.of("target", "2026"));
+        Resp r = submit("7", "apple", "com.example.item.1", "cf-1", Map.of("target", "2026"));
         assertEquals(200, r.status(), "확인이 실패해도 지급은 유지한다");
         assertEquals(1, count("SELECT count(*) FROM iap_purchases WHERE confirmed_at IS NULL"));
         // 대조는 1분 지난 거래부터 다시 본다
@@ -283,8 +283,8 @@ class ShelfTest extends IapTestBase {
     @SuppressWarnings("unchecked")
     void refundNotificationRevokes() throws Exception {
         String token = tokenOf("7");
-        appleStore.purchases.put("rf-1", fakePurchase("apple", "rf-1", "com.example.shelf.3", token, 0));
-        assertEquals(200, submit("7", "apple", "com.example.shelf.3", "rf-1", Map.of("target", "2026")).status());
+        appleStore.purchases.put("rf-1", fakePurchase("apple", "rf-1", "com.example.item.3", token, 0));
+        assertEquals(200, submit("7", "apple", "com.example.item.3", "rf-1", Map.of("target", "2026")).status());
         // 스토어가 환불했고 알림이 온다
         appleStore.purchases.get("rf-1").state = State.REVOKED;
         appleStore.purchases.get("rf-1").revokedAt = Instant.now();
@@ -299,7 +299,7 @@ class ShelfTest extends IapTestBase {
         assertTrue(((Map<String, Object>) me.body().get("unitsByTarget")).isEmpty());
         assertEquals(1, count("SELECT count(*) FROM iap_notices WHERE kind='product_refunded'"));
         // 환불된 거래를 다시 내면 환불됐다고 답한다
-        Resp again = submit("7", "apple", "com.example.shelf.3", "rf-1", Map.of("target", "2026"));
+        Resp again = submit("7", "apple", "com.example.item.3", "rf-1", Map.of("target", "2026"));
         assertEquals(409, again.status());
         assertEquals("iap_purchase_refunded", err(again).get("code"));
         // 애플의 환불 되돌림: 다시 paid로

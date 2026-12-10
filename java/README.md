@@ -133,7 +133,7 @@ tx.execute(st -> {
 
 - 알림 연결 시험(Probe: 애플 테스트 알림)과 그 실패 경보(`notificationProbeProblems`)
 - 거절한 알림 로그 제한(Go판의 `iapRejectLine`)
-- 책장한켠의 `Rules.Messages` 외 앱별 문구 연결 예시
+- `Rules.Messages` 외 앱별 문구 연결 예시
 - 지급 이벤트(`IapGrantedEvent`)는 만들지 않기로 했다(위 `IapLedger`로 대신)
 
 ## 사용자 번호가 UUID인 앱
@@ -167,7 +167,7 @@ TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/db?sslmode=disable' ./gradlew 
 
 - 시험 클래스마다 스키마를 새로 만든다
 - `ExampleFlowTest`: Go `example/app_test.go`와 같은 흐름
-- `ShelfTest`: 대상·상한이 있는 앱(결제 의도, 상한 넘김 환불, 다른 계정 결제, 탈퇴한 계정, 동시 제출, 확인 재시도, 환불 알림과 되돌림)
+- `TargetTest`: 대상·상한이 있는 앱(결제 의도, 상한 넘김 환불, 다른 계정 결제, 탈퇴한 계정, 동시 제출, 확인 재시도, 환불 알림과 되돌림)
 - `LedgerWalletTest`: 앱이 원장에서 잔액을 만드는 법
 - `example/`의 `ExampleAppTest`: 예제 서버의 전체 흐름(`./gradlew test`가 함께 돈다)
 - `SubscriptionFlowTest`: 구독 갱신·유예·해지 예약·만료·환불·복원, 알림이 먼저 오는 경우, 알림 재시도, 대조의 확인 표시
