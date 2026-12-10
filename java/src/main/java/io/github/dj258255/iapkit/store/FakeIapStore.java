@@ -17,6 +17,8 @@ public class FakeIapStore implements IapStore, IapNoticeParser, IapNoticeHistory
     public volatile RuntimeException lookupError;
     /** 값이 있으면 confirm이 실패한다 */
     public volatile RuntimeException confirmError;
+    /** 참이면 confirm이 실패하면서 거래를 확인·소비된 것으로 바꾼다(다른 쪽이 먼저 소비한 경쟁 흉내, 구글은 400 productNotOwnedByUser) */
+    public volatile boolean loseRace;
     /** confirm이 불린 Ref.id, 순서대로 */
     public final List<String> confirmed = new CopyOnWriteArrayList<>();
     /** noticeHistory가 돌려줄 알림 */
@@ -89,6 +91,14 @@ public class FakeIapStore implements IapStore, IapNoticeParser, IapNoticeHistory
     @Override
     public void confirm(Ref ref, String productId, boolean consume) {
         if (confirmError != null) throw confirmError;
+        if (loseRace) {
+            Purchase p = purchases.get(ref.id());
+            if (p != null) {
+                p.acknowledged = true;
+                p.consumed = true;
+            }
+            throw new RuntimeException("400 productNotOwnedByUser");
+        }
         confirmed.add(ref.id());
     }
 

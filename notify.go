@@ -362,11 +362,6 @@ func (s *Kit) iapSweep(jobCtx context.Context) (iapSweepResult, error) {
 			// 시작한 확인은 단계 마감과 상관없이 끝까지 한다(iapConfirmAfter). 구글에는 적용됐는데 응답 전에 끊기면
 			// 원장에는 미확인으로 남아 이미 소비한 구매에 다시 소비를 요청하게 된다
 			e := iapConfirmAfter(ctx, store, ref, u.ProductID, consume)
-			if e != nil && !iap.IsRateLimit(e) && iapAlreadyConfirmed(ctx, store, ref, consume) {
-				// 앞선 확인이 구글에는 적용됐는데 원장 기록만 실패한 경우다. 다시 요청하면 구글이 400(invalidPurchaseState)을 주니
-				// 스토어 상태를 보고 확인을 마친 것으로 적는다. 안 그러면 4일 동안 매 바퀴 다시 부르고 미확인 경보가 거짓으로 울린다
-				e = nil
-			}
 			if e != nil {
 				log.Printf("iap confirm retry failed: route=%s product=%s err=%v", u.Route, u.ProductID, e)
 				return
@@ -953,10 +948,19 @@ func iapAlreadyConfirmed(ctx context.Context, store iap.Store, ref iap.Ref, cons
 	return p.Acknowledged
 }
 
+//
+// 확인이 실패해도 스토어가 이미 확인(소비)됐다고 하면 끝난 것으로 본다(nil). 두 경우다.
+// (1) 앱 제출과 스토어 알림이 같은 거래를 거의 같이 처리해, 늦은 쪽의 소비를 구글이 400(productNotOwnedByUser)으로 거절한다
+// (2) 앞선 확인이 구글에는 적용됐는데 원장 기록만 실패해, 대조가 다시 요청하면 구글이 400(invalidPurchaseState)을 준다.
+// 안 그러면 늦은 쪽은 실패 로그를 남기고, 대조는 4일 동안 매 바퀴 다시 부르고 미확인 경보가 거짓으로 울린다
 func iapConfirmAfter(ctx context.Context, store iap.Store, ref iap.Ref, productID string, consume bool) error {
 	c, cancel := context.WithTimeout(context.WithoutCancel(ctx), iapStoreTimeout)
 	defer cancel()
-	return store.Confirm(c, ref, productID, consume)
+	err := store.Confirm(c, ref, productID, consume)
+	if err != nil && !iap.IsRateLimit(err) && iapAlreadyConfirmed(ctx, store, ref, consume) {
+		return nil
+	}
+	return err
 }
 
 // iapSyncRevoked는 제출에서 스토어가 환불이라고 답한 거래를 알림 처리와 같은 길로 반영한다.

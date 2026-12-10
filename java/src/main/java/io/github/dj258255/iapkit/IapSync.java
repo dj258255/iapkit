@@ -131,7 +131,7 @@ class IapSync {
         // 알림만으로 지급한 새 구독은 여기서 스토어 확인을 한다(앱이 꺼져 있어도 3일 기한을 지키게)
         if (granted[0] && cur.state == State.PAID && !cur.acknowledged) {
             try {
-                store.confirm(new Ref(Kind.SUBSCRIPTION, sub.originalId), cur.productId, false);
+                svc.confirm(store, new Ref(Kind.SUBSCRIPTION, sub.originalId), cur.productId, false);
                 ledger().markConfirmed(route, key);
             } catch (RuntimeException e) {
                 log.warn("iap confirm failed (will retry): route={} err={}", route, e.toString());
@@ -277,7 +277,7 @@ class IapSync {
         });
         if (r[0] && r[1] && !p.acknowledged) {
             try {
-                store.confirm(ref, p.productId, product.consume());
+                svc.confirm(store, ref, p.productId, product.consume());
                 ledger().markConfirmed(route, key);
             } catch (RuntimeException e) {
                 log.warn("iap confirm failed (will retry): route={} err={}", route, e.toString());
