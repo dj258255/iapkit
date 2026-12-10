@@ -65,6 +65,28 @@ class IapService extends ChangeNotifier {
   /// 서버에 내는 중인 거래 수. 복원은 이것이 끝날 때까지 기다린다
   int _submitting = 0;
 
+  /// 안드로이드: 서버가 끝내도 된다고 답하지 않은 구매가 있을 수 있는지(통신 끊김, 서버 오류, 확인 중 등).
+  /// 구매 스트림은 같은 구매를 다시 주지 않아서, 앱이 켜진 채로는 앱이 직접 다시 내야 한다. 구글은 3일(시험 구매 3분) 안에 확인되지 않으면 환불한다.
+  /// 서버는 앱 제출이나 스토어 알림으로 거래를 알기 때문에, 다시 내지 못하면 알림에만 기대게 된다
+  bool _unsent = false;
+
+  /// 다시 내기 백오프 타이머와 지금까지 쓴 횟수. 앱이 켜져 있는 동안만 돈다
+  Timer? _retryTimer;
+  int _retryCount = 0;
+
+  /// 실패 뒤 다시 내는 간격(합쳐서 약 7분 반). 연결이 돌아온 것을 알려 주는 이벤트가 없어서(새 의존성을 넣지 않는다) 짧게 시작해 두 배씩 늘린다.
+  /// 끝없이 두드리지 않고 배터리와 서버를 아낀다. 다 쓰면 앱이 다시 앞으로 올 때(onResume)나 다음 실행 때 이어서 본다
+  static const _retryDelays = [Duration(seconds: 15), Duration(seconds: 30), Duration(seconds: 60), Duration(seconds: 120), Duration(seconds: 240)];
+
+  /// 시험에서 플랫폼과 스토어 조회를 바꿔 끼운다
+  @visibleForTesting
+  bool? androidForTest;
+  @visibleForTesting
+  Future<List<GooglePlayPurchaseDetails>> Function()? pastPurchasesForTest;
+  @visibleForTesting
+  List<Duration>? retryDelaysForTest;
+  bool get _android => androidForTest ?? Platform.isAndroid;
+
   /// 결제·복원이 진행 중인지(버튼을 잠근다. 연타와 결제 중 계정 전환을 막는다)
   bool busy = false;
 
@@ -94,17 +116,51 @@ class IapService extends ChangeNotifier {
     await EntitlementStore.instance.restore();
     await refresh();
     if (Platform.isAndroid) unawaited(_resubmitAndroid());
-    if (first) {
-      _life = AppLifecycleListener(onResume: () {
-        // 결제창에서 돌아왔다: 스토어 결과는 구매 스트림이 준다. 끝내 오지 않으면 버튼이 잠긴 채 남지 않게 지켜본다
-        if (busy) {
-          _watchBusy();
-          return;
-        }
-        // 안드로이드: 다시 앞으로 올 때도 묻는다(결제 대기가 앱 밖에서 끝난 경우 등)
-        if (Platform.isAndroid) unawaited(_resubmitAndroid());
-      });
+    if (first) _life = AppLifecycleListener(onResume: _onResume);
+  }
+
+  void _onResume() {
+    // 결제창에서 돌아왔다: 스토어 결과는 구매 스트림이 준다. 끝내 오지 않으면 버튼이 잠긴 채 남지 않게 지켜본다
+    if (busy) {
+      _watchBusy();
+      return;
     }
+    if (!_android) return; // iOS: 끝내지 않은 거래는 스토어가 구매 스트림으로 다시 준다
+    // 안드로이드: 다시 앞으로 올 때도 묻는다(결제 대기가 앱 밖에서 끝난 경우 등)
+    if (!_unsent) {
+      unawaited(_resubmitAndroid());
+      return;
+    }
+    // 내지 못한 구매가 있다: 1분 제한 없이 바로 다시 낸다. 백오프는 처음부터 다시 센다. 이미 내는 중이면 겹치지 않는다
+    if (_submitting > 0) return;
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _retryCount = 0;
+    unawaited(_resubmitAndroid(force: true));
+  }
+
+  /// [_unsent]를 켜고 백오프 재시도를 건다. 이미 걸려 있으면 그대로 둔다
+  void _scheduleRetry() {
+    _unsent = true;
+    final delays = retryDelaysForTest ?? _retryDelays;
+    if (_retryTimer != null || _retryCount >= delays.length) return;
+    final epoch = _epoch;
+    _retryTimer = Timer(delays[_retryCount++], () {
+      _retryTimer = null;
+      if (epoch != _epoch || !_unsent) return; // 그사이 로그아웃했거나 이미 다 냈다
+      if (_submitting > 0) {
+        _scheduleRetry(); // 다른 제출이 도는 중이다. 겹치지 않게 다음 간격에 본다
+        return;
+      }
+      unawaited(_resubmitAndroid(force: true));
+    });
+  }
+
+  void _clearRetry() {
+    _unsent = false;
+    _retryCount = 0;
+    _retryTimer?.cancel();
+    _retryTimer = null;
   }
 
   /// 결제창이 닫히고 앱이 앞으로 왔는데 [_busyTimeout] 안에 스토어 결과(구매 스트림)가 오지 않으면 버튼 잠금을 푼다.
@@ -149,6 +205,7 @@ class IapService extends ChangeNotifier {
     _target = null;
     _reservation = null;
     _lastResubmit = null;
+    _clearRetry();
     _busyTimer?.cancel();
     _sheetUp = false;
     unawaited(_clearBuying()); // 앞 계정의 결제다
@@ -158,6 +215,7 @@ class IapService extends ChangeNotifier {
   @override
   void dispose() {
     _life?.dispose();
+    _retryTimer?.cancel();
     _busyTimer?.cancel();
     unawaited(_sub?.cancel());
     super.dispose();
@@ -174,10 +232,14 @@ class IapService extends ChangeNotifier {
     _lastResubmit = now;
     final epoch = _epoch;
     var sent = 0, left = 0;
+    var queried = false;
     _submitting++; // 내는 동안 복원과 잠금 타이머가 기다린다
     try {
-      final past = await _store.getPlatformAddition<InAppPurchaseAndroidPlatformAddition>().queryPastPurchases();
-      for (final p in past.pastPurchases) {
+      final past = pastPurchasesForTest != null
+          ? await pastPurchasesForTest!()
+          : (await _store.getPlatformAddition<InAppPurchaseAndroidPlatformAddition>().queryPastPurchases()).pastPurchases;
+      queried = true;
+      for (final p in past) {
         if (epoch != _epoch) break; // 그사이 로그아웃했다. 앞 계정의 구매를 새 계정으로 내지 않는다
         if (p.status != PurchaseStatus.purchased || p.billingClientPurchase.isAcknowledged) continue;
         final r = await _submit(p, restore: false);
@@ -185,10 +247,13 @@ class IapService extends ChangeNotifier {
         if (!r.$2) left++;
       }
     } catch (_) {
-      // 스토어에 닿지 못했다. 다음 실행에 다시 본다
+      // 스토어에 닿지 못했다. 내지 못한 구매가 있었다면 백오프로 다시 본다. 아니면 다음 실행에 본다
+      if (_unsent && epoch == _epoch) _scheduleRetry();
     } finally {
       _submitting--;
     }
+    // 스토어를 끝까지 보았고 남은 것이 없으면 다 냈다
+    if (queried && left == 0 && epoch == _epoch && _submitting == 0) _clearRetry();
     return (sent: sent, left: left);
   }
 
@@ -455,6 +520,12 @@ class IapService extends ChangeNotifier {
   @visibleForTesting
   Future<void> handleForTest(PurchaseDetails d) => _handle(d);
 
+  @visibleForTesting
+  void resumeForTest() => _onResume();
+
+  @visibleForTesting
+  bool get unsentForTest => _unsent;
+
   Future<void> _handle(PurchaseDetails d) async {
     switch (d.status) {
       case PurchaseStatus.pending:
@@ -510,6 +581,14 @@ class IapService extends ChangeNotifier {
 
   /// 구매 증거를 서버에 낸다. (결과, 거래를 끝내도 되는지, 사용자에게 보일 말)
   Future<(IapResult, bool, String?)> _submit(PurchaseDetails d, {required bool restore}) async {
+    final epoch = _epoch;
+    final r = await _submitOnce(d, restore: restore);
+    // 안드로이드: 서버가 끝내도 된다고 답하지 않았으면 앱이 켜져 있는 동안 다시 낸다(구매 스트림은 다시 주지 않는다)
+    if (_android && !r.$2 && epoch == _epoch) _scheduleRetry();
+    return r;
+  }
+
+  Future<(IapResult, bool, String?)> _submitOnce(PurchaseDetails d, {required bool restore}) async {
     final proof = d.verificationData.serverVerificationData;
     if (proof.isEmpty) return (IapResult.retryLater, false, IapKit.text('submit_failed'));
     final epoch = _epoch;

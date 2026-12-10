@@ -694,6 +694,92 @@ describe('결제창에서 돌아왔는데 결과가 오지 않을 때(버튼 잠
   });
 });
 
+describe('안드로이드: 제출이 실패한 구매를 앱이 켜진 채로 다시 내기', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** 통신이 끊긴 채 구매 이벤트가 와서 제출이 실패한 상태. online을 켜면 서버가 받아 준다 */
+  async function offline(route: 'google' | 'apple' = 'google') {
+    const h = harness(route);
+    const state = { online: false };
+    h.routes['GET /iap/me'] = () => ({ entitlements: [], products: [] });
+    h.routes['POST /iap/purchases'] = () => {
+      if (!state.online) throw new Error('network');
+      return ok();
+    };
+    h.store.unfinished = [{ productId: 'pro', proof: 'tok' }]; // 스토어에는 아직 확인 안 된 구매가 남아 있다
+    await h.iap.service.start();
+    await vi.advanceTimersByTimeAsync(0);
+    h.calls.length = 0;
+    await h.iap.service.handleEvent(bought('purchased'));
+    return { h, state, posts: () => bodiesOf(h, 'POST /iap/purchases').length };
+  }
+
+  test('onForeground: 실패한 구매가 있으면 1분 제한 없이 다시 내고, 지급되면 멈춘다', async () => {
+    const { h, state, posts } = await offline();
+    expect(posts()).toBe(1);
+    h.iap.service.onForeground(); // 아직 통신이 안 된다
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts()).toBe(2);
+    state.online = true;
+    h.iap.service.onForeground();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts()).toBe(3);
+    expect(h.iap.entitlements.has('pro')).toBe(true);
+    h.iap.service.onForeground(); // 다 냈다: 1분 제한이 다시 걸린다
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts()).toBe(3);
+  });
+
+  test('앞으로 오는 일이 없어도 백오프(15초, 30초, ...)로 다시 낸다', async () => {
+    const { h, state, posts } = await offline();
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(posts()).toBe(1);
+    state.online = true;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(posts()).toBe(2);
+    expect(h.iap.entitlements.has('pro')).toBe(true);
+    await vi.advanceTimersByTimeAsync(600_000); // 다 냈으니 더 두드리지 않는다
+    expect(posts()).toBe(2);
+  });
+
+  test('계속 실패해도 정해진 횟수(5번)까지만', async () => {
+    const { posts } = await offline();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(posts()).toBe(1 + 5);
+  });
+
+  test('로그아웃하면 다시 내지 않는다', async () => {
+    const { h, state, posts } = await offline();
+    h.iap.service.reset();
+    state.online = true;
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(posts()).toBe(1);
+  });
+
+  test('이미 내는 중이면 onForeground가 겹쳐 내지 않는다', async () => {
+    const { h, state, posts } = await offline();
+    state.online = true;
+    let release!: () => void;
+    h.routes['POST /iap/purchases'] = () => new Promise((r) => { release = () => r(ok()); });
+    h.iap.service.onForeground();
+    await vi.advanceTimersByTimeAsync(0);
+    h.iap.service.onForeground();
+    h.iap.service.onForeground();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts()).toBe(2);
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  test('애플: 다시 내기 타이머를 걸지 않는다(스토어가 이벤트로 다시 준다)', async () => {
+    const { h, posts } = await offline('apple');
+    h.iap.service.onForeground();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(posts()).toBe(1);
+  });
+});
+
 describe('상태 알림과 정리', () => {
   test('상태가 바뀔 때만 새 스냅샷을 주고 구독자에게 알린다', async () => {
     const h = harness();
