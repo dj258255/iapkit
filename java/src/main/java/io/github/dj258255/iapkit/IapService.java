@@ -1,0 +1,498 @@
+package io.github.dj258255.iapkit;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.dj258255.iapkit.IapLedger.Intent;
+import io.github.dj258255.iapkit.IapLedger.Owner;
+import io.github.dj258255.iapkit.IapLedger.ProductRow;
+import io.github.dj258255.iapkit.IapLedger.ReserveResult;
+import io.github.dj258255.iapkit.IapLedger.Sub;
+import io.github.dj258255.iapkit.IapLedger.TargetResult;
+import io.github.dj258255.iapkit.IapNotices.SubBefore;
+import io.github.dj258255.iapkit.store.IapChecks;
+import io.github.dj258255.iapkit.store.IapChecks.Verdict;
+import io.github.dj258255.iapkit.store.IapRefunder;
+import io.github.dj258255.iapkit.store.IapStore;
+import io.github.dj258255.iapkit.store.Kind;
+import io.github.dj258255.iapkit.store.Purchase;
+import io.github.dj258255.iapkit.store.Ref;
+import io.github.dj258255.iapkit.store.State;
+import io.github.dj258255.iapkit.store.StoreException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * 구매 제출·내 상태·결제 의도(Go판 purchase.go). HTTP와 떼어 놓았다.
+ *
+ * <p>원칙(Go판과 같다)
+ * <ul>
+ *   <li>앱이 보낸 값은 "무엇을 물어볼지"에만 쓴다. 지급 근거는 스토어에 다시 물어 받은 답이다.</li>
+ *   <li>스토어 조회(네트워크)는 트랜잭션 밖. DB 변경은 짧은 트랜잭션. 스토어 확인(acknowledge/consume)은 커밋 뒤.</li>
+ *   <li>같은 거래가 다시 와도 성공으로 답한다(앱이 거래를 끝내게). 유일 키 + ON CONFLICT DO NOTHING으로 한 번만 들어간다.</li>
+ * </ul>
+ */
+public class IapService {
+    private static final Logger log = LoggerFactory.getLogger(IapService.class);
+    /** 한 유저가 1분에 낼 수 있는 구매 제출 횟수(서버 한 대의 메모리에서만 센다) */
+    static final int SUBMIT_LIMIT = 30;
+    static final int RETENTION_YEARS = 5;
+
+    final IapLedger ledger;
+    final IapNotices notices;
+    final IapRules rules;
+    final IapProperties props;
+    final Map<String, IapStore> stores;
+    private final TransactionTemplate tx;
+    IapSync sync;
+
+    private final Map<Long, long[]> hits = new HashMap<>(); // user → {창 시작 ms, 횟수}
+
+    public IapService(IapLedger ledger, TransactionTemplate tx, IapRules rules, IapProperties props, Map<String, IapStore> stores, ObjectMapper json) {
+        this.ledger = ledger;
+        this.tx = tx;
+        this.rules = rules;
+        this.props = props;
+        this.stores = stores;
+        this.notices = new IapNotices(ledger, json);
+    }
+
+    public record SubmitRequest(String route, String productId, String proof, boolean restore, String target, String reservation) {}
+
+    public record IntentRequest(String target, int units) {}
+
+    // ---- 오류 ----
+
+    IapApiException bad() { return keyed(400, "bad_request", "bad_request"); }
+
+    IapApiException keyed(int status, String code, String key) { return new IapApiException(status, code, rules.message(key)); }
+
+    static IapApiException api(int status, String code, String msg) { return new IapApiException(status, code, msg); }
+
+    IapApiException unknownProduct() { return api(422, "iap_unknown_product", "판매하지 않는 상품이에요"); }
+
+    IapApiException tooMany() { return api(429, "iap_too_many", "요청이 너무 많아요. 잠시 뒤 다시 시도해 주세요"); }
+
+    // ---- 제한 ----
+
+    synchronized boolean allow(long user, long nowMs) {
+        if (hits.size() > 10000) hits.values().removeIf(h -> nowMs - h[0] >= 60_000);
+        long[] h = hits.get(user);
+        if (h == null || nowMs - h[0] >= 60_000) h = new long[] {nowMs, 0};
+        h[1]++;
+        hits.put(user, h);
+        return h[1] <= SUBMIT_LIMIT;
+    }
+
+    // ---- 트랜잭션 ----
+
+    /** 결제 트랜잭션: 제한 시간(lock 5s, statement 10s, idle-in-tx 30s)을 이 트랜잭션에만 건다 */
+    <T> T inTx(java.util.function.Supplier<T> body) {
+        return tx.execute(status -> {
+            ledger.applyTimeouts();
+            return body.get();
+        });
+    }
+
+    // ---- GET /iap/me ----
+
+    public IapReply me(long user) {
+        String token = inTx(() -> ledger.accountToken(user));
+        Map<String, Object> out = status(user);
+        out.put("accountToken", token);
+        out.put("unreadNotices", notices.unread(user, props.isAllowSandbox()));
+        List<Map<String, Object>> products = new ArrayList<>();
+        for (Map<String, Object> p : ledger.productList()) {
+            if (stores.containsKey((String) p.get("route"))) products.add(p);
+        }
+        out.put("products", products);
+        out.put("routes", stores.keySet().stream().sorted().toList());
+        return IapReply.ok(out);
+    }
+
+    /** 지금 가진 것을 테이블에서 계산한다. 따로 저장한 값이 없다 */
+    Map<String, Object> status(long user) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("entitlements", ledger.entitlements(user));
+        out.put("unitsByTarget", ledger.unitsByTarget(user, rules.cap()));
+        out.put("capPerTarget", rules.cap());
+        out.put("subscription", ledger.currentSubscription(user));
+        return out;
+    }
+
+    // ---- POST /iap/intent ----
+
+    public IapReply intent(long user, IntentRequest body) {
+        int units = body.units() == 0 ? 1 : body.units();
+        String target = rules.target(body.target());
+        if (target == null || (rules.targetRequired() && target.isEmpty()) || units < 1 || (rules.cap() > 0 && units > rules.cap())) throw bad();
+        if (!allow(user, System.currentTimeMillis())) throw tooMany();
+        return inTx(() -> {
+            ledger.lockUser(user);
+            int paid = ledger.targetPaid(user, target);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("target", target);
+            out.put("units", paid);
+            if (rules.cap() > 0 && paid >= rules.cap()) throw keyed(409, "iap_cap_full", "iap_cap_full");
+            if (rules.cap() > 0 && paid + units > rules.cap()) throw keyed(409, "iap_cap_full", "iap_cap_too_many");
+            if (rules.cap() > 0 || !target.isEmpty()) {
+                ReserveResult r = ledger.reserve(user, target, units, paid, rules.cap(), rules.hold(), rules.keep());
+                if (r.reservation() == null) {
+                    long secs = (long) Math.ceil(r.waitFor().toNanos() / 1e9);
+                    Map<String, Object> err = new LinkedHashMap<>();
+                    err.put("error", Map.of("code", "iap_target_busy", "message", rules.message("iap_target_busy")));
+                    err.put("retryAfter", secs);
+                    return new IapReply(409, err, Map.of("Retry-After", Long.toString(secs)));
+                }
+                out.put("reservation", r.reservation().id());
+                out.put("expiresAt", IapLedger.stamp(r.reservation().expiresAt()));
+            }
+            out.put("token", ledger.accountToken(user));
+            return IapReply.ok(out);
+        });
+    }
+
+    // ---- POST /iap/intent/release ----
+
+    public void release(long user, String reservation) {
+        ledger.releaseReservation(user, reservation);
+    }
+
+    // ---- POST /iap/purchases ----
+
+    /** 제출 한 번의 결과를 트랜잭션 밖으로 꺼내는 칸 */
+    private static final class Out {
+        String status = "granted";
+        long grantee;
+        String target = "";
+        boolean known;
+        boolean overCap;
+        /** 결제한 계정이 탈퇴한 거래: 커밋 뒤 환불하고 409로 답한다. 값은 record 여부 */
+        boolean ownerGone;
+    }
+
+    public IapReply submit(long user, SubmitRequest body) {
+        IapStore store = body.route() == null ? null : stores.get(body.route());
+        String askedTarget0 = rules.target(body.target());
+        if (store == null || body.productId() == null || body.productId().isEmpty() || body.proof() == null || body.proof().isEmpty()
+                || body.proof().length() > 16384 || askedTarget0 == null) {
+            throw bad();
+        }
+        final boolean targeted = rules.targetRequired();
+        if (!allow(user, System.currentTimeMillis())) throw tooMany();
+        final String route = store.route();
+
+        // 1. 우리 테이블로 상품 종류를 정한다
+        Set<String> products = ledger.productSet(route);
+        if (!products.contains(body.productId())) throw unknownProduct();
+        ProductRow asked = ledger.findProduct(route, body.productId());
+        List<String> tokens = ledger.userTokens(user);
+
+        // 2. 증거를 확인하고(애플은 서명) 스토어에 다시 묻는다. 트랜잭션 밖이다
+        Ref ref;
+        try {
+            ref = store.verify(asked.kind(), body.proof());
+        } catch (StoreException e) {
+            if (e.type() == StoreException.Type.WRONG_APP) throw api(422, "iap_purchase_rejected", "이 앱의 구매가 아니에요");
+            throw api(422, "iap_bad_proof", "구매 정보를 확인할 수 없어요");
+        }
+        long lookupStart = System.nanoTime(); // 이 뒤에 알림 처리가 고친 구독 줄은 이 요청이 읽은 옛 상태로 덮어쓰지 않는다
+        Purchase submitted;
+        Purchase current;
+        try {
+            submitted = store.lookup(ref);
+            current = submitted;
+            if (asked.kind() == Kind.SUBSCRIPTION) current = store.subscription(submitted.originalTransactionId);
+        } catch (StoreException e) {
+            throw storeError(route, e);
+        }
+
+        // 3. 이 요청에 지급해도 되는 거래인지 본다. 계정 문제는 주인을 확인한 뒤 트랜잭션 안에서 정한다
+        IapChecks.Expect expect = new IapChecks.Expect(store.appId(), products, tokens, props.isAllowSandbox());
+        boolean inactive = asked.kind() == Kind.SUBSCRIPTION && current.state == State.INACTIVE;
+        Purchase checked = current.copy();
+        if (inactive) checked.state = State.PAID; // 만료·보류된 구독도 기록은 한다. 상태만 빼고 나머지를 본다
+        Verdict verdict = IapChecks.check(checked, expect);
+        boolean wrongAccount = verdict == Verdict.WRONG_ACCOUNT;
+        switch (verdict) {
+            case OK, WRONG_ACCOUNT -> { }
+            case SANDBOX -> throw api(422, "iap_sandbox_not_allowed", "시험 환경의 구매는 받지 않아요");
+            case REVOKED -> {
+                // 스토어가 환불이라고 답했다. 알림을 놓쳤을 수 있으니 알림 처리와 같은 길로 원장·구독 줄을 고친다. 실패해도 409는 그대로 준다
+                sync.syncRevoked(store, asked.kind(), ref, checked.originalTransactionId);
+                throw api(409, "iap_purchase_refunded", "환불된 구매예요");
+            }
+            case UNKNOWN_PRODUCT -> {
+                log.warn("iap unknown product: route={} user={} product={}", route, user, checked.productId);
+                throw unknownProduct();
+            }
+            case NOT_PAID -> {
+                return IapReply.of(202, Map.of("status", "pending"));
+            }
+            default -> {
+                log.warn("iap rejected: route={} user={} reason={}", route, user, verdict);
+                throw api(422, "iap_purchase_rejected", "이 앱의 구매가 아니에요");
+            }
+        }
+        // 스토어가 알려 준 상품이 물어본 상품과 종류가 다르면 받지 않는다
+        ProductRow bought = asked;
+        if (!current.productId.equals(body.productId())) bought = ledger.findProduct(route, current.productId);
+        if (bought == null || bought.kind() != asked.kind()) throw api(422, "iap_purchase_rejected", "이 앱의 구매가 아니에요");
+        // 수량 구매(2개 이상)는 1칸 값만 주지 않게 받지 않는다. 소비하지 않으므로 구글이 3일 뒤 환불한다
+        if (submitted.quantity > 1) {
+            log.warn("iap quantity purchase rejected: route={} product={} quantity={}", route, submitted.productId, submitted.quantity);
+            throw api(422, "iap_purchase_rejected", "이 앱의 구매가 아니에요");
+        }
+
+        // 4. 짧은 트랜잭션: 주인 확인 → 원장 → 커밋
+        final Purchase cur = current;
+        final ProductRow boughtF = bought;
+        final ProductRow askedF = asked;
+        final Purchase sub = submitted;
+        final boolean inactiveF = inactive;
+        final String key = IapLedger.transactionKey(asked.kind(), submitted);
+        final Out out = new Out();
+        out.grantee = user;
+        inTx(() -> {
+            if (askedF.kind() == Kind.SUBSCRIPTION) {
+                // 같은 구독 1건을 다루는 다른 제출·알림 처리와 순서를 맞춘다. 사용자 줄 잠금보다 먼저 잡는다(순서가 엇갈리면 교착)
+                ledger.lockLine(route, cur.originalTransactionId);
+            }
+            ledger.lockUser(user);
+            if (askedF.kind() == Kind.SUBSCRIPTION) {
+                submitSubscription(user, body, store, route, cur, sub, wrongAccount, inactiveF, lookupStart, targeted, out);
+            } else {
+                submitProduct(user, body, store, route, key, sub, boughtF, wrongAccount, targeted, out);
+            }
+            return null;
+        });
+
+        if (out.ownerGone) {
+            // 결제한 계정이 탈퇴했다. 주지 않고 환불한다. 소비(확인)는 하지 않는다: 환불이 실패해도 정기 대조가 2일 뒤 다시 하고 3일 자동 환불이 받친다
+            log.info("iap owner gone: route={} submitter={}", route, user);
+            if (!(store instanceof IapRefunder)) throw ownerGone("apple");
+            if (refund(store, key, submitted.transactionId, false)) throw ownerGone("refunded");
+            throw ownerGone("later");
+        }
+
+        // 대상을 모르는 거래는 소비하지 않는다. 앱이 대상을 붙여 다시 낼 수 있고, 끝내 못 내면 서버가 2일 뒤 환불한다
+        boolean targetMissing = asked.kind() == Kind.PRODUCT && !out.known;
+
+        // 5. 커밋 뒤 스토어 확인. 실패해도 지급은 유지한다. 확인 안 된 줄은 정기 처리가 다시 시도한다
+        if (!targetMissing && !submitted.acknowledged && submitted.state == State.PAID) {
+            boolean consume = asked.kind() == Kind.PRODUCT && bought.consume();
+            try {
+                store.confirm(ref, submitted.productId, consume);
+                try {
+                    ledger.markConfirmed(route, key);
+                } catch (RuntimeException e) {
+                    log.warn("iap confirm not recorded: route={} err={}", route, e.toString());
+                }
+            } catch (RuntimeException e) {
+                log.warn("iap confirm failed (will retry): route={} product={} err={}", route, submitted.productId, e.toString());
+            }
+        }
+
+        // 6. 넘게 산 거래는 환불을 요청한다(구글만 된다). 소비한 뒤에 한다
+        boolean autoRefund = false;
+        if (out.overCap) autoRefund = refund(store, key, submitted.transactionId, true);
+
+        if (out.grantee != user) {
+            // 대상을 몰라 소비하지 않았어도 결제한 계정의 원장에는 남았다
+            throw api(409, "iap_other_account", rules.message("iap_granted_owner"));
+        }
+        if (targetMissing) {
+            log.warn("iap target missing (not consumed): route={} user={} product={}", route, user, submitted.productId);
+            throw api(422, "iap_target_missing", rules.message("iap_target_missing"));
+        }
+        Map<String, Object> reply = status(user);
+        reply.put("status", out.status);
+        if (out.known) {
+            reply.put("target", out.target);
+            if (out.overCap) {
+                reply.put("overCap", true); // 이 대상의 상한을 넘게 샀다. 주지 않고 환불한다
+                reply.put("autoRefund", autoRefund);
+            }
+        }
+        return IapReply.ok(reply);
+    }
+
+    private void submitSubscription(long user, SubmitRequest body, IapStore store, String route, Purchase current, Purchase submitted,
+                                    boolean wrongAccount, boolean inactive, long lookupStart, boolean targeted, Out out) {
+        Owner owner = ledger.subscriptionOwner(route, current.originalTransactionId);
+        boolean mine = owner.found() && owner.user() == user;
+        boolean taken = owner.found() && owner.user() != 0 && owner.user() != user;
+        // 다른 계정의 구독은 "구매 복원"일 때만 이 계정으로 옮긴다. 한 번에 한 계정만 가진다
+        if (!mine && (taken || wrongAccount) && !body.restore()) {
+            throw api(409, "iap_other_account", "다른 계정에 연결된 구매예요. 구독은 구매 복원으로 이 계정에 옮길 수 있어요");
+        }
+        if (mine) out.status = "already";
+        if (!mine && taken) log.info("iap subscription moved: route={} from={} to={}", route, owner.user(), user);
+        SubBefore before = notices.subBefore(route, current.originalTransactionId);
+        Sub s = new Sub();
+        s.route = route;
+        s.originalId = current.originalTransactionId;
+        s.productId = current.productId;
+        s.planId = current.planId;
+        s.env = current.env;
+        s.state = current.state;
+        s.expiresAt = current.expiresAt;
+        s.graceUntil = current.graceUntil;
+        s.autoRenew = current.autoRenew;
+        s.latestTxnId = current.transactionId;
+        s.readAgo = Duration.ofNanos(System.nanoTime() - lookupStart);
+        ledger.upsertSubscription(user, s);
+        notices.subscriptionChange(user, before, s, Instant.now());
+        // 새로 지급한 구독이면 결제 완료를 알린다(T3). 전에 지급한 것, 구매 복원, 만료된 구독은 알리지 않는다
+        if (!mine && !body.restore() && !inactive && current.state == State.PAID) {
+            notices.purchaseDone(user, Kind.SUBSCRIPTION, current, 0, "");
+        }
+        // 구글: 이 구독이 옛 구독을 대신한 것이면 옛 줄기를 끝낸다
+        ledger.endLinked(route, current.linkedId, current.originalTransactionId);
+        // 제출된 거래 자체도 원장에 남긴다. 이미 있으면 그대로 둔다
+        if (submitted.state == State.PAID) {
+            boolean inserted = ledger.recordPurchase(user, Kind.SUBSCRIPTION, submitted, targeted);
+            // 내 구독의 처음 보는 결제 거래(iOS는 갱신 거래를 앱에도 준다): 갱신 결제 완료를 알린다. 구매 복원은 알리지 않는다
+            if (inserted && mine && !body.restore()) notices.purchaseDone(user, Kind.SUBSCRIPTION, submitted, 0, "");
+        }
+        if (inactive) out.status = "inactive";
+    }
+
+    private void submitProduct(long user, SubmitRequest body, IapStore store, String route, String key, Purchase submitted, ProductRow bought,
+                               boolean wrongAccount, boolean targeted, Out out) {
+        Owner owner = ledger.purchaseOwner(route, key);
+        boolean mine = owner.found() && owner.user() == user;
+        // 주인 없는 줄인데 대상도 없으면 한 번도 주지 않은 거래다(결제한 계정이 탈퇴). 다시 내도 같은 답과 환불이다
+        if (owner.found() && owner.user() == 0 && ledger.purchaseTarget(route, key) == null) {
+            out.ownerGone = true;
+            return;
+        }
+        // 한 번 사는 상품은 다른 계정으로 옮기지 않는다
+        if (!mine && owner.found()) throw api(409, "iap_other_account", "다른 계정에 연결된 구매예요");
+        // 원장에 없는데 보관 기간보다 오래된 거래는 새로 주지 않는다(지운 거래가 다시 온 경우를 막는다)
+        if (!owner.found() && pastRetention(submitted.purchasedAt, Instant.now())) {
+            log.warn("iap product older than retention refused: route={} submitter={}", route, user);
+            throw api(409, "iap_too_old", "오래된 구매라 다시 반영할 수 없어요");
+        }
+        long grantee = user;
+        if (!owner.found() && wrongAccount) {
+            // 결제한 뒤 제출하기 전에 계정을 바꾼 경우다. 계정 연결 값으로 결제한 계정을 알면 그 계정에 넣는다
+            grantee = ledger.tokenOwner(submitted.accountToken);
+            if (grantee == 0 && !IapLedger.isUuid(submitted.accountToken)) {
+                // UUID 모양이 아니면 우리가 발급한 값이 아니다. 탈퇴로 보지 않고 남의 값으로 거절한다
+                throw api(409, "iap_other_account", "다른 계정에 연결된 구매예요");
+            }
+            if (grantee == 0) {
+                // 결제한 계정이 탈퇴했다. 주인 없이 원장에 남기고(거래 기록 보존) 커밋 뒤 환불한다
+                ledger.recordPurchase(0, Kind.PRODUCT, submitted, targeted);
+                out.ownerGone = true;
+                return;
+            }
+            log.info("iap product for other account: route={} submitter={} owner={}", route, user, grantee);
+        }
+        out.grantee = grantee;
+        boolean inserted = ledger.recordPurchase(grantee, Kind.PRODUCT, submitted, targeted);
+        if (!inserted) {
+            // 그사이 누가 넣었다. 같은 거래를 다른 계정이 동시에 냈으면 진 쪽은 여기서 멈춘다
+            Owner again = ledger.purchaseOwner(route, key);
+            if (again.user() != grantee) throw api(409, "iap_other_account", "다른 계정에 연결된 구매예요");
+            if (ledger.purchaseState(route, key).equals("revoked")) throw api(409, "iap_purchase_refunded", "환불된 구매예요");
+            out.status = "already";
+        }
+        // 어느 대상의 구매인지: 결제 의도에서 찾고, 없으면 앱이 보낸 대상을 쓴다. 다른 계정에 넣는 거래는 그 계정의 의도만 본다
+        String reservation = body.reservation();
+        String askedTarget = rules.target(body.target());
+        if (grantee != user) {
+            reservation = "";
+            askedTarget = "";
+        }
+        Intent intent = ledger.intentTarget(grantee, reservation, bought.units(), submitted.purchasedAt);
+        if (intent.known()) askedTarget = intent.target();
+        TargetResult tr = ledger.setTarget(route, key, askedTarget);
+        out.target = tr.target();
+        out.known = tr.known();
+        if (tr.known()) {
+            // 예약을 지나쳐 상한을 넘었으면 이 거래는 주지 않고 환불한다
+            out.overCap = ledger.settleCap(grantee, route, key, rules.cap());
+            if (out.overCap) log.warn("iap over cap: route={} user={} target={}", route, user, tr.target());
+            // 고지는 대상이 정해진 때 한 번: 새로 넣으면서 대상을 알았을 때, 또는 대상을 몰랐던 거래에 이번에 대상을 채웠을 때
+            if ((inserted || tr.filled()) && !body.restore()) notices.productGrant(grantee, submitted, bought.units(), tr.target(), out.overCap);
+        }
+        // 쓴 결제 의도를 지운다: 앱이 붙인 번호와 맞은 의도는 늘, 수량으로 찾은 의도는 이번에 넣었거나 채웠을 때만
+        boolean byNumber = intent.known() && reservation != null && !reservation.isEmpty() && intent.id().equalsIgnoreCase(reservation);
+        if (intent.known() && (byNumber || inserted || tr.filled())) ledger.releaseReservation(grantee, intent.id());
+    }
+
+    private IapApiException ownerGone(String how) { return api(409, "iap_owner_gone", rules.message("iap_owner_" + how)); }
+
+    private IapApiException storeError(String route, StoreException e) {
+        if (e.type() == StoreException.Type.NOT_FOUND) return api(404, "iap_purchase_not_found", "스토어에서 이 구매를 찾을 수 없어요");
+        log.warn("iap store lookup failed: route={} err={}", route, e.toString());
+        return api(503, "iap_store_unavailable", "스토어에서 구매를 확인하고 있어요. 잠시 뒤 다시 확인할게요");
+    }
+
+    static boolean pastRetention(Instant purchasedAt, Instant now) {
+        if (purchasedAt == null) return true; // 시각이 없으면 오래된 것으로 본다
+        return purchasedAt.isBefore(now.atZone(java.time.ZoneOffset.UTC).minusYears(RETENTION_YEARS).plusDays(1).toInstant());
+    }
+
+    // ---- 환불 요청(구글만) ----
+
+    /** 서버가 24시간에 요청한 환불 수가 상한 안인지. 세지 못하면 막는다(나간 돈은 되돌릴 수 없다) */
+    boolean refundAllowed() {
+        int limit = props.getRefundDailyCap();
+        if (limit <= 0) return false;
+        try {
+            Integer n = ledger.jdbc.queryForObject("SELECT count(*)::int FROM iap_purchases WHERE refund_requested_at > now() - interval '24 hours'", Integer.class);
+            return n != null && n < limit;
+        } catch (RuntimeException e) {
+            log.warn("iap refund cap check failed: {}", e.toString());
+            return false;
+        }
+    }
+
+    /**
+     * 주지 않은 거래의 환불을 스토어에 요청한다. DB 커밋 뒤에 부른다. 구글만 된다. 이미 요청했으면 다시 부르지 않고 true.
+     * overCap이면 넘김 거래(고지에 autoRefund를 적는다), 아니면 주지 않은 거래(탈퇴·대상 모름).
+     */
+    boolean refund(IapStore store, String key, String orderId, boolean overCap) {
+        if (!(store instanceof IapRefunder rf)) return false;
+        String route = store.route();
+        try {
+            List<Boolean> requested = ledger.jdbc.query("SELECT refund_requested_at IS NOT NULL FROM iap_purchases WHERE route=? AND transaction_id=?"
+                    + (overCap ? " AND over_cap" : ""), (rs, i) -> rs.getBoolean(1), route, key);
+            if (requested.isEmpty()) return false;
+            if (requested.get(0)) return true;
+            if (orderId == null || orderId.isEmpty()) {
+                // 주문 ID가 없으면(프로모션 코드 구매 등) 환불을 요청할 수 없다. 시도 상한으로 올려 대조에서 빼고 운영자가 처리한다
+                log.warn("iap refund needs manual handling: route={} (no order id)", route);
+                ledger.giveUpRefund(route, key);
+                return false;
+            }
+            if (!refundAllowed()) return false; // 하루 상한에 걸렸거나 세기만 하는 모드. 시도 횟수를 쓰지 않는다
+            boolean ok = true;
+            try {
+                rf.refund(orderId);
+            } catch (RuntimeException e) {
+                ok = false;
+                log.warn("iap refund failed (will retry): route={} err={}", route, e.toString());
+            }
+            ledger.noteRefundAttempt(route, key, ok, overCap);
+            if (ok && overCap) {
+                ledger.jdbc.update("UPDATE iap_notices SET params = jsonb_set(params, '{autoRefund}', 'true') WHERE kind=? AND dedupe_key=?",
+                        IapNotices.PRODUCT_OVER_CAP, IapNotices.overCapDedupe(route, key));
+            }
+            return ok;
+        } catch (RuntimeException e) {
+            log.warn("iap refund: route={} err={}", route, e.toString());
+            return false;
+        }
+    }
+}

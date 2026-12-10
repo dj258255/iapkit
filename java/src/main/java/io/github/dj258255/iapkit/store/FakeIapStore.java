@@ -1,0 +1,118 @@
+package io.github.dj258255.iapkit.store;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+/** 시험용 스토어. 스토어에 "있는" 거래를 미리 넣어 두고 쓴다. 스레드에 안전하다. */
+public class FakeIapStore implements IapStore, IapNoticeParser {
+    private final String route;
+    private final String appId;
+    /** Ref.id → 거래 */
+    public final Map<String, Purchase> purchases = new ConcurrentHashMap<>();
+    /** 값이 있으면 조회가 항상 이 오류로 실패한다(통신 장애 흉내) */
+    public volatile RuntimeException lookupError;
+    /** 값이 있으면 confirm이 실패한다 */
+    public volatile RuntimeException confirmError;
+    /** confirm이 불린 Ref.id, 순서대로 */
+    public final List<String> confirmed = new CopyOnWriteArrayList<>();
+    /** 조회가 이만큼 걸린다(느린 스토어, 동시 제출 시험용) */
+    public volatile Duration delay = Duration.ZERO;
+
+    public FakeIapStore(String route, String appId) {
+        this.route = route;
+        this.appId = appId;
+    }
+
+    @Override public String route() { return route; }
+
+    @Override public String appId() { return appId; }
+
+    /** 증거를 그대로 조회 대상으로 쓴다. "forged"로 시작하면 서명이 틀린 것으로 본다. */
+    @Override
+    public Ref verify(Kind kind, String proof) {
+        if (proof == null || proof.isEmpty() || proof.startsWith("forged")) {
+            throw new StoreException(StoreException.Type.BAD_PROOF, "fake: bad proof");
+        }
+        return new Ref(kind, proof);
+    }
+
+    private void slow() {
+        Duration d = delay;
+        if (d.isZero()) return;
+        try {
+            Thread.sleep(d.toMillis());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new StoreException(StoreException.Type.UNAVAILABLE, "interrupted", e);
+        }
+    }
+
+    @Override
+    public Purchase lookup(Ref ref) {
+        slow();
+        if (lookupError != null) throw lookupError;
+        Purchase p = purchases.get(ref.id());
+        if (p == null) throw new StoreException(StoreException.Type.NOT_FOUND, "fake " + ref.id());
+        return p.copy();
+    }
+
+    /** purchases에서 원 거래 ID가 같은 것 중 만료가 가장 늦은 것 */
+    @Override
+    public Purchase subscription(String originalId) {
+        slow();
+        if (lookupError != null) throw lookupError;
+        Purchase best = null;
+        for (Purchase p : purchases.values()) {
+            if (!p.originalTransactionId.equals(originalId)) continue;
+            if (best == null || (p.expiresAt != null && (best.expiresAt == null || p.expiresAt.isAfter(best.expiresAt)))) best = p;
+        }
+        if (best == null) throw new StoreException(StoreException.Type.NOT_FOUND, "fake subscription " + originalId);
+        return best.copy();
+    }
+
+    @Override
+    public void confirm(Ref ref, String productId, boolean consume) {
+        if (confirmError != null) throw confirmError;
+        confirmed.add(ref.id());
+    }
+
+    /**
+     * 본문을 JSON으로 읽는다: {"id","type","targetKind","targetId","originalId","orderId","test","voided"}.
+     * {"bad":"signature"}는 서명 확인 실패(일반 예외), {"app":"other"}는 다른 앱, 읽을 수 없는 본문은 형식 오류.
+     */
+    @Override
+    public Notice parseNotice(byte[] body) {
+        com.fasterxml.jackson.databind.JsonNode n;
+        try {
+            n = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body);
+        } catch (java.io.IOException e) {
+            throw new StoreException(StoreException.Type.BAD_NOTICE, "fake notice");
+        }
+        if (n == null || !n.isObject()) throw new StoreException(StoreException.Type.BAD_NOTICE, "fake notice");
+        if (n.has("bad")) throw new IllegalStateException("fake notice signature check failed");
+        if (n.has("app")) throw new StoreException(StoreException.Type.WRONG_APP, "fake notice");
+        if (!n.hasNonNull("id")) throw new StoreException(StoreException.Type.BAD_NOTICE, "fake notice");
+        Ref target = n.hasNonNull("targetId") ? new Ref(Kind.of(n.get("targetKind").asText()), n.get("targetId").asText()) : null;
+        return new Notice(route, n.get("id").asText(), n.path("type").asText(""), Env.PRODUCTION, java.time.Instant.now(), n.path("test").asBoolean(false),
+                target, n.path("originalId").asText(""), n.path("orderId").asText(""), n.path("voided").asBoolean(false));
+    }
+
+    /** 환불할 수 있는 스토어(구글)를 흉내 낸다. */
+    public static class Refundable extends FakeIapStore implements IapRefunder {
+        public final List<String> refunded = new ArrayList<>();
+        public volatile RuntimeException refundError;
+
+        public Refundable(String route, String appId) { super(route, appId); }
+
+        @Override
+        public synchronized void refund(String orderId) {
+            if (refundError != null) throw refundError;
+            if (orderId == null || orderId.isEmpty()) throw new StoreException(StoreException.Type.UNAVAILABLE, "fake: no order id");
+            refunded.add(orderId);
+        }
+    }
+}

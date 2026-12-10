@@ -1,0 +1,278 @@
+package io.github.dj258255.iapkit.store;
+
+import com.apple.itunes.storekit.client.APIError;
+import com.apple.itunes.storekit.client.APIException;
+import com.apple.itunes.storekit.client.AppStoreServerAPIClient;
+import com.apple.itunes.storekit.model.AutoRenewStatus;
+import com.apple.itunes.storekit.model.JWSRenewalInfoDecodedPayload;
+import com.apple.itunes.storekit.model.JWSTransactionDecodedPayload;
+import com.apple.itunes.storekit.model.LastTransactionsItem;
+import com.apple.itunes.storekit.model.ResponseBodyV2DecodedPayload;
+import com.apple.itunes.storekit.model.Status;
+import com.apple.itunes.storekit.model.StatusResponse;
+import com.apple.itunes.storekit.model.SubscriptionGroupIdentifierItem;
+import com.apple.itunes.storekit.model.TransactionInfoResponse;
+import com.apple.itunes.storekit.model.Type;
+import com.apple.itunes.storekit.verification.SignedDataVerifier;
+import com.apple.itunes.storekit.verification.VerificationException;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.time.Instant;
+import java.util.Locale;
+import java.util.function.Function;
+
+/**
+ * 애플 App Store Server API 어댑터(애플 공식 app-store-server-library). Go판 iap/apple.go와 같은 판단을 한다.
+ * 운영에 먼저 묻고 거래가 없으면 샌드박스에 묻는다(심사·TestFlight 결제가 샌드박스 거래라서).
+ *
+ * <p>이 클래스는 실제 애플 서버로 시험하지 못했다(키·루트 인증서·계정이 필요하다). 라이브러리 호출 중 문서로 확정하지 못한 곳은
+ * "확인 필요" 주석으로 표시했다.
+ * 옮기지 않은 것: 알림 이력 조회(빠진 알림 메우기), 테스트 알림 요청(Probe), 한도(429) 쉬기.
+ */
+public class AppleIapStore implements IapStore, IapNoticeParser {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AppleIapStore.class);
+    /** 운영·샌드박스 클라이언트와 서명 확인기 한 쌍 */
+    public record Side(AppStoreServerAPIClient client, SignedDataVerifier verifier) {}
+
+    private final String bundleId;
+    private final Side production;
+    private final Side sandbox; // 없을 수 있다
+    private final ObjectMapper json = new ObjectMapper();
+
+    public AppleIapStore(String bundleId, Side production, Side sandbox) {
+        this.bundleId = bundleId;
+        this.production = production;
+        this.sandbox = sandbox;
+    }
+
+    @Override public String route() { return "apple"; }
+
+    @Override public String appId() { return bundleId; }
+
+    /** 서명된 JWS를 운영 확인기로, 안 되면 샌드박스 확인기로 푼다 */
+    private JWSTransactionDecodedPayload decodeTransaction(String jws) throws VerificationException {
+        try {
+            return production.verifier().verifyAndDecodeTransaction(jws);
+        } catch (VerificationException e) {
+            if (sandbox == null) throw e;
+            return sandbox.verifier().verifyAndDecodeTransaction(jws); // 확인 필요: 환경이 달라 실패한 것과 서명이 틀린 것을 상태 코드로 가르면 더 정확하다
+        }
+    }
+
+    @Override
+    public Ref verify(Kind kind, String proof) {
+        JWSTransactionDecodedPayload t;
+        try {
+            t = decodeTransaction(proof);
+        } catch (VerificationException | RuntimeException e) {
+            throw new StoreException(StoreException.Type.BAD_PROOF, "apple: bad proof", e);
+        }
+        if (t == null || t.getTransactionId() == null || t.getTransactionId().isEmpty()) {
+            throw new StoreException(StoreException.Type.BAD_PROOF, "apple: no transaction id");
+        }
+        if (!bundleId.equals(t.getBundleId())) throw new StoreException(StoreException.Type.WRONG_APP, "apple: other app");
+        return new Ref(kind, t.getTransactionId());
+    }
+
+    private <T> T onSides(Function<Side, T> call) throws APIException, IOException {
+        try {
+            return callChecked(production, call);
+        } catch (APIException e) {
+            // 확인 필요: 운영에 없는 거래가 샌드박스 거래일 때 TRANSACTION_ID_NOT_FOUND(404)로 오는지(공식 문서의 권장 순서)
+            if (sandbox != null && notFound(e)) return callChecked(sandbox, call);
+            throw e;
+        }
+    }
+
+    private <T> T callChecked(Side s, Function<Side, T> call) throws APIException, IOException {
+        try {
+            return call.apply(s);
+        } catch (WrappedApi w) {
+            if (w.getCause() instanceof APIException a) throw a;
+            throw (IOException) w.getCause();
+        }
+    }
+
+    private static final class WrappedApi extends RuntimeException {
+        WrappedApi(Exception cause) { super(cause); }
+    }
+
+    private static boolean notFound(APIException e) {
+        APIError err = e.getApiError();
+        return e.getHttpStatusCode() == 404 || err == APIError.TRANSACTION_ID_NOT_FOUND || err == APIError.ORIGINAL_TRANSACTION_ID_NOT_FOUND;
+    }
+
+    private StoreException fail(String what, Exception e) {
+        if (e instanceof APIException a && notFound(a)) return new StoreException(StoreException.Type.NOT_FOUND, "apple " + what + ": not found", e);
+        return new StoreException(StoreException.Type.UNAVAILABLE, "apple " + what + " failed: " + e.getMessage(), e);
+    }
+
+    @Override
+    public Purchase lookup(Ref ref) {
+        try {
+            TransactionInfoResponse rsp = onSides(s -> {
+                try {
+                    return s.client().getTransactionInfo(ref.id());
+                } catch (APIException | IOException e) {
+                    throw new WrappedApi(e);
+                }
+            });
+            return fromApple(decodeTransaction(rsp.getSignedTransactionInfo()));
+        } catch (APIException | IOException e) {
+            throw fail("lookup", e);
+        } catch (VerificationException e) {
+            throw new StoreException(StoreException.Type.UNAVAILABLE, "apple signature check failed", e);
+        }
+    }
+
+    static Instant ms(Long v) { return v == null || v == 0 ? null : Instant.ofEpochMilli(v); }
+
+    /**
+     * 이 거래를 산 사람 본인의 것으로 볼지다(Go판 appleOwned와 같은 판단).
+     * PURCHASED와 빈 값은 본인 것. FAMILY_SHARED(가족이 산 것을 나눠 받음)와 모르는 값은 지급하지 않는다.
+     * 빈 값까지 막으면 돈을 낸 사람이 못 받으므로 본인 것으로 본다.
+     */
+    static boolean owned(String ownership) {
+        if (ownership == null || ownership.isEmpty() || "PURCHASED".equals(ownership)) return true;
+        if (!"FAMILY_SHARED".equals(ownership)) log.warn("iap apple: unknown inAppOwnershipType={} (not granted)", ownership);
+        return false;
+    }
+
+    static Purchase fromApple(JWSTransactionDecodedPayload t) {
+        Purchase p = new Purchase();
+        p.route = "apple";
+        p.env = com.apple.itunes.storekit.model.Environment.PRODUCTION.equals(t.getEnvironment()) ? Env.PRODUCTION : Env.SANDBOX; // 모르는 값은 매출에서 빠지는 쪽
+        p.state = State.PAID;
+        // 소모성 상품은 가족 공유가 되지 않아 소유 유형을 보지 않는다(모르는 값 때문에 돈을 낸 사람이 못 받는 일이 없게).
+        // 그 밖의 상품(구독 등)은 본인이 산 것이 아니면 지급하지 않는다. 원문 문자열로 본다(라이브러리가 모르는 새 값도 막히게)
+        if (!"Consumable".equals(t.getRawType()) && !owned(t.getRawInAppOwnershipType())) p.state = State.INACTIVE;
+        if (t.getRevocationDate() != null && t.getRevocationDate() != 0) p.state = State.REVOKED;
+        p.acknowledged = true;
+        p.transactionId = nz(t.getTransactionId());
+        p.originalTransactionId = nz(t.getOriginalTransactionId());
+        p.bundleId = nz(t.getBundleId());
+        p.productId = nz(t.getProductId());
+        p.accountToken = t.getAppAccountToken() == null ? "" : t.getAppAccountToken().toString().toLowerCase(Locale.ROOT);
+        p.purchasedAt = ms(t.getPurchaseDate());
+        p.expiresAt = ms(t.getExpiresDate());
+        p.revokedAt = ms(t.getRevocationDate());
+        p.currency = nz(t.getCurrency());
+        p.priceMilli = t.getPrice() == null ? 0 : t.getPrice(); // 애플은 이미 x1000 값으로 준다(확인 필요: 라이브러리 5.x의 단위)
+        p.country = IapCountry.of(t.getStorefront());
+        return p;
+    }
+
+    private static String nz(String s) { return s == null ? "" : s; }
+
+    /** 1 활성과 4 유예만 권한이 있다. 5는 환불. 모르는 값은 권한 없음 */
+    static State appleStatus(Status status, State fromTransaction) {
+        if (fromTransaction == State.REVOKED) return State.REVOKED;
+        if (status == Status.ACTIVE || status == Status.BILLING_GRACE_PERIOD) return State.PAID;
+        if (status == Status.REVOKED) return State.REVOKED;
+        return State.INACTIVE;
+    }
+
+    @Override
+    public Purchase subscription(String originalId) {
+        try {
+            StatusResponse rsp = onSides(s -> {
+                try {
+                    return s.client().getAllSubscriptionStatuses(originalId, null);
+                } catch (APIException | IOException e) {
+                    throw new WrappedApi(e);
+                }
+            });
+            if (rsp.getData() != null) {
+                for (SubscriptionGroupIdentifierItem group : rsp.getData()) {
+                    if (group.getLastTransactions() == null) continue;
+                    for (LastTransactionsItem item : group.getLastTransactions()) {
+                        if (!originalId.equals(item.getOriginalTransactionId())) continue;
+                        JWSTransactionDecodedPayload t = decodeTransaction(item.getSignedTransactionInfo());
+                        Purchase p = fromApple(t);
+                        p.state = appleStatus(item.getStatus(), p.state);
+                        JWSRenewalInfoDecodedPayload r = decodeRenewal(item.getSignedRenewalInfo());
+                        p.autoRenew = r.getAutoRenewStatus() == AutoRenewStatus.ON;
+                        p.graceUntil = ms(r.getGracePeriodExpiresDate());
+                        return p;
+                    }
+                }
+            }
+            throw new StoreException(StoreException.Type.NOT_FOUND, "apple subscription " + originalId + ": not in answer");
+        } catch (APIException | IOException e) {
+            throw fail("subscription", e);
+        } catch (VerificationException e) {
+            throw new StoreException(StoreException.Type.UNAVAILABLE, "apple signature check failed", e);
+        }
+    }
+
+    private JWSRenewalInfoDecodedPayload decodeRenewal(String jws) throws VerificationException {
+        try {
+            return production.verifier().verifyAndDecodeRenewalInfo(jws);
+        } catch (VerificationException e) {
+            if (sandbox == null) throw e;
+            return sandbox.verifier().verifyAndDecodeRenewalInfo(jws);
+        }
+    }
+
+    /** 애플은 개발자가 확인(acknowledge)하지 않는다. 앱이 거래를 끝낸다 */
+    @Override
+    public void confirm(Ref ref, String productId, boolean consume) {}
+
+    /** App Store Server Notifications V2 본문({"signedPayload": ...})을 확인하고 푼다 */
+    @Override
+    public Notice parseNotice(byte[] body) {
+        String signed;
+        try {
+            JsonNode n = json.readTree(body);
+            signed = n == null ? "" : n.path("signedPayload").asText("");
+        } catch (IOException e) {
+            throw new StoreException(StoreException.Type.BAD_NOTICE, "apple notice body");
+        }
+        if (signed.isEmpty()) throw new StoreException(StoreException.Type.BAD_NOTICE, "apple notice body");
+        ResponseBodyV2DecodedPayload payload;
+        try {
+            try {
+                payload = production.verifier().verifyAndDecodeNotification(signed);
+            } catch (VerificationException e) {
+                if (sandbox == null) throw e;
+                payload = sandbox.verifier().verifyAndDecodeNotification(signed);
+            }
+        } catch (VerificationException e) {
+            throw new IllegalStateException("apple notice signature check failed", e); // 서명 확인 실패: 5xx로 스토어가 다시 보내게
+        }
+        if (payload.getNotificationUUID() == null || payload.getNotificationUUID().isEmpty()) {
+            throw new StoreException(StoreException.Type.BAD_NOTICE, "apple notice id missing");
+        }
+        String type = payload.getRawNotificationType() == null ? "" : payload.getRawNotificationType();
+        if (payload.getRawSubtype() != null && !payload.getRawSubtype().isEmpty()) type += "/" + payload.getRawSubtype();
+        boolean test = "TEST".equals(payload.getRawNotificationType());
+        String bundle = payload.getData() == null ? null : payload.getData().getBundleId();
+        String envName = payload.getData() == null ? null : payload.getData().getRawEnvironment();
+        if (bundle == null || bundle.isEmpty()) { // 묶음 알림(갱신일 일괄 연장 등)은 data 대신 summary에 있다
+            if (payload.getSummary() != null) {
+                bundle = payload.getSummary().getBundleId();
+                envName = payload.getSummary().getRawEnvironment();
+            }
+        }
+        if (!bundleId.equals(bundle)) throw new StoreException(StoreException.Type.WRONG_APP, "apple notice: other app");
+        Env env = "Production".equalsIgnoreCase(envName) ? Env.PRODUCTION : Env.SANDBOX;
+        Ref target = null;
+        String original = "";
+        String signedTxn = payload.getData() == null ? null : payload.getData().getSignedTransactionInfo();
+        if (signedTxn != null && !signedTxn.isEmpty()) {
+            try {
+                JWSTransactionDecodedPayload t = decodeTransaction(signedTxn);
+                if (t.getType() == Type.AUTO_RENEWABLE_SUBSCRIPTION) {
+                    target = new Ref(Kind.SUBSCRIPTION, t.getTransactionId());
+                    original = nz(t.getOriginalTransactionId());
+                } else {
+                    target = new Ref(Kind.PRODUCT, t.getTransactionId());
+                }
+            } catch (VerificationException e) {
+                throw new IllegalStateException("apple notice transaction signature check failed", e);
+            }
+        }
+        return new Notice("apple", payload.getNotificationUUID(), type, env, ms(payload.getSignedDate()), test, target, original, "", false);
+    }
+}

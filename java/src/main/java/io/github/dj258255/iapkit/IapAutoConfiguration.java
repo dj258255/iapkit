@@ -1,0 +1,108 @@
+package io.github.dj258255.iapkit;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.dj258255.iapkit.store.IapStore;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
+import org.springframework.boot.autoconfigure.jdbc.DataSourceAutoConfiguration;
+import org.springframework.boot.autoconfigure.jdbc.JdbcTemplateAutoConfiguration;
+import org.springframework.boot.autoconfigure.transaction.TransactionAutoConfiguration;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.context.SmartLifecycle;
+import org.springframework.context.annotation.Bean;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * iapkit.enabled=true일 때 빈을 등록한다. 앱의 DataSource와 트랜잭션 매니저를 그대로 쓴다.
+ * 앱이 줘야 하는 것: IapUserResolver(필수), IapStore 빈(0개 이상), IapRules·IapCatalog·IapAdminCheck(선택).
+ */
+@AutoConfiguration(after = {DataSourceAutoConfiguration.class, JdbcTemplateAutoConfiguration.class, TransactionAutoConfiguration.class})
+@EnableConfigurationProperties(IapProperties.class)
+@ConditionalOnProperty(prefix = "iapkit", name = "enabled", havingValue = "true")
+@ConditionalOnBean({JdbcTemplate.class, PlatformTransactionManager.class})
+public class IapAutoConfiguration {
+
+    @Bean
+    @ConditionalOnMissingBean
+    IapUsers iapUsers(IapProperties props) { return IapUsers.of(props.getUsers().getTable(), props.getUsers().getId()); }
+
+    @Bean
+    @ConditionalOnMissingBean
+    IapRules iapRules() { return IapRules.none(); }
+
+    @Bean
+    @ConditionalOnMissingBean
+    IapLedger iapLedger(JdbcTemplate jdbc, IapUsers users, IapProperties props) { return new IapLedger(jdbc, users, props.isAllowSandbox()); }
+
+    @Bean
+    IapService iapService(IapLedger ledger, PlatformTransactionManager txm, IapRules rules, IapProperties props, ObjectProvider<IapStore> stores, ObjectMapper json) {
+        Map<String, IapStore> byRoute = new LinkedHashMap<>();
+        stores.orderedStream().forEach(s -> byRoute.put(s.route(), s));
+        IapService svc = new IapService(ledger, new TransactionTemplate(txm), rules, props, byRoute, json);
+        svc.sync = new IapSync(svc);
+        return svc;
+    }
+
+    @Bean
+    IapNotifications iapNotifications(IapService svc) { return new IapNotifications(svc); }
+
+    @Bean
+    IapWorker iapWorker(IapService svc, IapNotifications notifications, DataSource ds) { return new IapWorker(svc, notifications, ds); }
+
+    /** 앱이 제공한 IapUserResolver. 없으면 모든 요청이 401이다 */
+    @Bean
+    @ConditionalOnWebApplication
+    IapController iapController(IapService svc, IapNotifications notifications, ObjectProvider<IapUserResolver> users,
+                                ObjectProvider<IapPushAuth> pushAuth, ObjectMapper json) {
+        return new IapController(svc, notifications, users.getIfAvailable(() -> req -> java.util.Optional.empty()), pushAuth.getIfAvailable(), json);
+    }
+
+    @Bean
+    @ConditionalOnWebApplication
+    IapController.Errors iapErrors(IapRules rules) { return new IapController.Errors(rules); }
+
+    /** 모든 빈이 만들어진 뒤(앱의 마이그레이션이 끝난 뒤) 키트 마이그레이션과 상품 등록을 한다 */
+    @Bean
+    SmartInitializingSingleton iapInitializer(JdbcTemplate jdbc, PlatformTransactionManager txm, IapUsers users, IapProperties props, ObjectProvider<IapCatalog> catalog) {
+        return () -> {
+            TransactionTemplate tx = new TransactionTemplate(txm);
+            if (props.isMigrate()) new IapMigrator(jdbc, tx, users).migrate();
+            IapCatalog c = catalog.getIfAvailable();
+            if (c != null) new IapCatalogSeeder(jdbc, tx).seed(c);
+        };
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "iapkit", name = "worker", havingValue = "true", matchIfMissing = true)
+    SmartLifecycle iapWorkerLifecycle(IapWorker worker) {
+        return new SmartLifecycle() {
+            private ScheduledExecutorService pool;
+
+            @Override public void start() {
+                pool = Executors.newSingleThreadScheduledExecutor(r -> {
+                    Thread t = new Thread(r, "iapkit-worker");
+                    t.setDaemon(true);
+                    return t;
+                });
+                pool.scheduleWithFixedDelay(worker::sweepOnce, 60, 60, TimeUnit.SECONDS);
+            }
+
+            @Override public void stop() { if (pool != null) pool.shutdownNow(); }
+
+            @Override public boolean isRunning() { return pool != null && !pool.isShutdown(); }
+        };
+    }
+}

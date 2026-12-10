@@ -1,0 +1,143 @@
+# iapkit-spring-boot-starter (Java판, 초기 판)
+
+> 초기 판이다. 운영에 쓰기 전에 검증이 필요하다. 애플·구글 실제 스토어와는 한 번도 통신해 보지 못했다(아래 "확인 안 된 것").
+
+Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같은 PostgreSQL 테이블, 같은 HTTP 경로·JSON·상태 코드·오류 코드를 쓴다.
+앱(Flutter, React Native 패키지)은 서버가 Go인지 Java인지 몰라도 된다.
+
+- 좌표: `io.github.dj258255:iapkit-spring-boot-starter` (아직 어디에도 배포하지 않았다)
+- Java 21, Spring Boot 3.5, Gradle(Kotlin DSL). JPA는 쓰지 않는다. `JdbcTemplate` + `TransactionTemplate`
+- 앱의 `DataSource`와 트랜잭션 매니저를 그대로 쓴다
+
+## 붙이는 법
+
+1. 의존성을 넣는다(`implementation("io.github.dj258255:iapkit-spring-boot-starter:…")`). 로컬이면 `./gradlew publishToMavenLocal`
+2. 앱 DB에 사용자 테이블을 둔다. 기본은 `users (id BIGINT PRIMARY KEY)`
+3. `application.properties`에 `iapkit.enabled=true`
+4. 앱이 빈을 준다
+   - `IapUserResolver`(필수): `HttpServletRequest` → `Optional<Long>`. 비면 401
+   - `IapCatalog`: 파는 상품(구독, 한 번 사는 상품, 요금제). 켤 때마다 `ON CONFLICT DO NOTHING`으로 없는 줄만 넣는다
+   - `IapRules`: 대상·상한·문구. 없으면 대상 없는 앱(`IapRules.none()`)
+   - `IapAdminCheck`: 운영자 확인. 받아 두기만 했다(운영자 경로는 아직 없다)
+5. 스토어: 아래 설정으로 실제 스토어를 켜거나, 앱이 `IapStore` 빈을 직접 준다(시험은 `FakeIapStore`)
+
+```java
+@Bean IapUserResolver resolver() { return req -> myAuth(req); }   // Optional<Long>
+@Bean IapCatalog catalog() {
+    return new IapCatalog(
+        List.of(new IapCatalog.Subscription("apple", "com.example.pro.monthly", "pro")),
+        List.of(new IapCatalog.OneTime("apple", "com.example.coins.100", 100)),
+        List.of(new IapCatalog.Plan("apple", "com.example.pro.monthly", "", "month")));
+}
+@Bean IapRules rules() {
+    return IapRules.builder().targetRequired(true).cap(3)
+        .validTarget(s -> s.matches("^(20[0-9]{2}|2[1-9][0-9]{2}|[3-9][0-9]{3})$")).build();
+}
+```
+
+시작 순서: 모든 빈이 만들어진 뒤(`SmartInitializingSingleton`) 키트 마이그레이션 → 상품 등록. 앱의 마이그레이션(Flyway 등)이 먼저 끝나 있다.
+
+## 설정 (`iapkit.*`)
+
+| 이름 | 뜻 | 기본 |
+|---|---|---|
+| `enabled` | 켠다. 꺼져 있으면 빈도 경로도 없다 | false |
+| `migrate` | 시작할 때 마이그레이션을 돌린다 | true |
+| `worker` | 1분마다 정기 대조를 돌린다 | true |
+| `allow-sandbox` | 샌드박스 거래에도 지급(TestFlight, 심사). 켜 두면 결제하지 않은 사람도 권한을 받는다 | false |
+| `refund-daily-cap` | 24시간에 서버가 스토어에 요청하는 환불 상한. 0이면 환불하지 않는다 | 20 |
+| `users.table`, `users.id` | 사용자 테이블과 BIGINT 키 칸. 소문자·숫자·`_`만, 테이블에는 스키마(`app.members`)를 붙일 수 있다 | `users`, `id` |
+| `apple.key-p8`, `key-id`, `issuer-id`, `bundle-id`, `app-apple-id`, `root-certs`, `online-checks` | 애플. 앞의 넷이 모두 있어야 켜진다. 루트 인증서(.cer)는 앱이 직접 넣는다 | |
+| `google.key-json`, `package-name` | 구글 서비스 계정 키와 패키지 | |
+| `google.push-audience`, `push-email` | 구글 알림(Pub/Sub 푸시) OIDC 확인 값. 없으면 `/iap/notifications/google`은 404 | |
+
+키 값은 저장소에 적지 않는다. 배포 환경의 설정으로만 준다.
+
+## HTTP 경로 (Go판과 같다)
+
+`GET /iap/me`, `POST /iap/intent`, `POST /iap/intent/release`, `POST /iap/purchases`, `GET /iap/notices`, `POST /iap/notices/read`, `POST /iap/notifications/apple`, `POST /iap/notifications/google`
+
+- 오류는 `{"error":{"code","message"}}`. 코드와 상태는 `docs/server.md`와 같다
+- 요청 본문은 1MiB까지. 넘으면 400(Go판의 `MaxBytesReader`와 같다). 구글 알림은 본문을 읽기 전에 인증부터 한다
+
+## 지급 후 앱 쪽 처리: 원장을 읽는 `IapLedger`
+
+이벤트로 지급을 알려 주지 않는다. 지급·회수 경로가 여러 갈래(제출, 알림이 먼저 온 경우, 대상을 나중에 채움, 환불, 애플의 환불 되돌림, 상한 넘김)라서 "정확히 한 번, 정확한 증감"을 보장하는 이벤트를 만들기 어렵다.
+대신 앱은 사본을 두지 않고 원장에서 합계를 읽는다. `IapLedger` 빈은 호출한 쪽의 `@Transactional`/`TransactionTemplate` 트랜잭션에 그대로 참여한다.
+
+| 메서드 | 뜻 |
+|---|---|
+| `void lockUser(long userId)` | 키트가 지급·환불 때 잡는 것과 같은 사용자 줄 잠금(`SELECT … FOR NO KEY UPDATE`, `users` 설정 반영). 트랜잭션 밖에서 부르면 예외 |
+| `int units(long userId, String target)` | 그 대상에서 환불되지 않고 상한을 넘지 않은 거래가 준 수량의 합. 대상이 없는 앱은 `""` |
+| `List<String> entitlements(long userId)` | 지금 유효한 구독 권한 |
+
+쓰면 줄어드는 잔액(코인 등)을 만드는 법
+
+- 앱은 자기 테이블에 쓴 양(`spent`)만 적는다. 잔액 = `units` − `spent`
+- 쓸 때는 한 트랜잭션에서 `lockUser` → `units` 읽기 → `spent` 갱신
+- 환불은 키트가 같은 사용자 줄을 잠그고 원장을 바꾸므로, 환불과 쓰기가 차례로 일어난다
+- 잠금 순서: 사용자 줄 잠금을 항상 먼저, 그다음 앱의 다른 줄. 이 순서를 어기면 교착이 날 수 있다
+- 잠금을 오래 잡지 않는다. 트랜잭션 안에서 외부 호출을 하지 않는다
+
+```java
+tx.execute(st -> {
+    ledger.lockUser(userId);
+    int bought = ledger.units(userId, "");
+    int spent = jdbc.queryForObject("SELECT spent FROM app_wallet WHERE user_id=?", Integer.class, userId);
+    if (bought - spent < amount) return false;
+    jdbc.update("UPDATE app_wallet SET spent = spent + ? WHERE user_id=?", amount, userId);
+    return true;
+});
+```
+
+시험(`LedgerWalletTest`)이 고정한 것: 100 구매 뒤 60 쓰기 성공/다시 60 거절, 여러 스레드가 동시에 60씩 써도 한 번만 성공, 환불 처리 뒤 `units` 감소가 앱 트랜잭션에서 보임.
+
+## Go판과 같은 것
+
+- 테이블: 저장소 맨 위 `migrations/*.sql` 한 벌을 빌드가 리소스로 넣는다(복사하지 않는다). 번호만 `iapkit_schema_history`에 기록, `{{users}}` 치환, 트랜잭션 advisory lock(`iapkit.migrate`), 새 번호가 있으면 시작 거부
+- Go판이 적용한 DB에 Java판을, Java판이 적용한 DB에 Go판을 붙일 수 있게 만들었다(기록 모양이 같다는 것까지만 시험했다. Go 프로세스와 실제로 섞어 돌려 보지는 않았다)
+- 동시성: 사용자 줄 `FOR NO KEY UPDATE`, 구독 단위 `pg_advisory_xact_lock(hashtextextended(...))`(키 문자열도 Go와 같다), 유일 제약 + `ON CONFLICT DO NOTHING`, `lock_timeout 5s`/`statement_timeout 10s`/`idle_in_transaction_session_timeout 30s`를 `set_config(..., true)`로 트랜잭션에만
+- 순서: 스토어 조회(트랜잭션 밖) → 짧은 트랜잭션(잠금, 원장, 지급) → 커밋 뒤 스토어 확인(acknowledge/consume)
+- 구매 제출의 판단 순서, 결제 의도(reservation), 상한 넘김 환불, 결제한 계정이 탈퇴한 거래, 다른 계정이 결제한 거래, 대상 모름 거래(소비하지 않음)
+
+## Go판과 다른 것
+
+- 설정: 환경 변수(`IAP_*`) 대신 Spring 설정(`iapkit.*`)
+- 사용자 확인: `Kit.Auth` 함수 대신 `IapUserResolver`
+- 사용자 줄이 없으면 `lockUser`가 `IapUserNotFoundException`을 던지고 HTTP는 404(Go는 `pgx.ErrNoRows`가 404)
+- 정기 대조는 한 바퀴 안에서 단계별 마감 시각과 스토어 한도(429) 쉬기가 없다. 단순한 순차 처리다
+- 스토어 호출에 15초 제한을 요청 단위로 걸지 않았다(구글 어댑터는 10초 연결·읽기 제한, 애플은 라이브러리 기본)
+- 정기 대조는 세션 advisory lock(`iapkit.sweep`, Go와 같은 이름)을 잡은 한 서버만 돈다. Go 서버와 Java 서버가 섞여 있어도 한쪽만 돈다
+- 요청 JSON을 읽는 규칙은 Jackson이다. 예: `units`에 `1.0`을 주면 Go는 거절하고 Jackson은 받는다(시험하지 않음)
+
+## 옮기지 않은 것
+
+- `GET /iap/purchases`(구매 내역), 사업자 정보(`seller`, `IAP_SELLER_JSON`)
+- 운영자 경로 전부(`/admin/iap/*`: 통계, 사용자, 조회, 월별, 다시 묻기)와 `IapAdminCheck` 사용
+- 스토어 목록으로 빠진 알림·환불 메우기(애플 알림 이력, 구글 무효 구매 목록)
+- 갱신 예정 고지(T4), 보관 기간 지난 기록 삭제(`retention.go`), 환불 상한 경보와 모든 `iap alert` 경보, `OnAlert`
+- 알림 연결 시험(Probe), 알림 침묵 감지, 거절한 알림 로그 제한
+- 스토어 한도(429) 쉬기(`Rester`), 단계 마감
+- 책장한켠의 `Rules.Messages` 외 앱별 문구 연결 예시, `StoresFromEnv`의 설정 문제 경보
+- 지급 이벤트(`IapGrantedEvent`)는 만들지 않기로 했다(위 `IapLedger`로 대신)
+
+## 확인 안 된 것
+
+- 애플·구글과 실제로 통신한 적이 없다. 어댑터는 컴파일과 변환 규칙 단위 시험(`StoreAdaptersTest`)만 했다. 어댑터 안에 `확인 필요:` 주석으로 표시했다
+  - 애플: `SignedDataVerifier` 생성자 인자 순서와 환경 처리, 운영 확인기가 샌드박스 JWS를 거부할 때의 오류로 가르는 방법, 운영에 거래가 없을 때 샌드박스로 넘기는 조건(404/`TRANSACTION_ID_NOT_FOUND`), 가격 단위, 알림의 환경 문자열
+  - 구글: `productsv2.getproductpurchasev2` 사용, 주문 조회(`orders.get`)의 `total`, 구독 acknowledge를 v1으로 하는 것, 환불의 `revoke=true`의 뜻, 무효 구매 알림의 `productType` 값(구독 1, 상품 2), Pub/Sub OIDC 확인이 Go판과 같은 검사인지
+- `FakeIapStore`로만 흐름을 시험했다. 정확한 구독 갱신·유예·해지 예약 알림 흐름은 시험이 얇다
+- Testcontainers로 PostgreSQL을 띄우는 경로는 이 환경(Docker 꺼짐)에서 실행하지 못했다. `TEST_DATABASE_URL`이 있으면 그 DB를, 없고 Docker도 안 되면 DB 시험을 건너뛴다
+
+## 시험
+
+```sh
+cd java
+TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/db?sslmode=disable' ./gradlew test
+```
+
+- 시험 클래스마다 스키마를 새로 만든다
+- `ExampleFlowTest`: Go `example/app_test.go`와 같은 흐름
+- `ShelfTest`: 대상·상한이 있는 앱(결제 의도, 상한 넘김 환불, 다른 계정 결제, 탈퇴한 계정, 동시 제출, 확인 재시도, 환불 알림과 되돌림)
+- `LedgerWalletTest`: 앱이 원장에서 잔액을 만드는 법
+- `MigrationTest`, `ChecksTest`, `StoreAdaptersTest`, `BodyLimitTest`
