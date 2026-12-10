@@ -396,6 +396,7 @@
 | `purchased_at`, `revoked_at` | |
 | `confirmed_at` | 스토어 확인(acknowledge, consume)을 마친 시각. 확인이 필요 없으면(애플, 이미 확인된 거래) 넣을 때 채운다 |
 | `currency`, `price_milli`, `country` | `currency`는 `^[A-Z]{3}$`, `country`는 `^[A-Z]{2}$`(ISO 3166-1 두 글자, 애플 세 글자 `KOR`은 서버가 바꿔 넣는다). 모르면 `NULL`. 지급 판단에 쓰지 않는다 |
+| `offer_kind` | 그 거래 회차에 적용된 혜택(006). `free_trial`, `intro_price`, `promotion`, 없으면 `NULL`. 체험 회차와 그 뒤 첫 유료 회차가 이 칸으로 갈린다. 지급 판단에 쓰지 않는다 |
 | `order_id` | 찾는 데만 쓰는 칸(005). 구글 한 번 사는 상품의 영수증 번호(GPA.…). 유일 키와 지급 판단은 `transaction_id`가 맡는다 |
 | `created_at`, `updated_at` | |
 
@@ -416,6 +417,9 @@
 | `grace_until` | 결제 실패 유예가 끝나는 시각. 유예 중이 아니면 `NULL` |
 | `auto_renew` | false면 해지 예약(만료일까지는 유효) |
 | `latest_transaction_id` | |
+| `billing_retry` | 결제 재시도 중(006). 애플 billing retry(상태 3), 구글 계정 보류(`ON_HOLD`)일 때 true. 이때 `state`는 `inactive`라 권한이 없다. 되살아나면 false. `NULL`은 이 칸이 생기기 전의 줄(false로 본다) |
+| `offer_kind` | 지금 회차의 혜택(006). 값은 `iap_purchases.offer_kind`와 같다. 체험·할인 중에도 `state`는 `paid`라 권한이 있다 |
+| `price_change`, `price_change_deadline` | 가격 변경 동의 상태(006). `pending`(인상에 동의 필요, 아직 동의 안 함), `agreed`(동의함), `notified`(동의가 필요 없는 인상), 없으면 `NULL`. `price_change_deadline`은 동의 기한 또는 새 가격 적용 예정 시각이고 스토어가 안 주면 `NULL`. 권한은 그대로다 |
 | `created_at`, `updated_at` | `updated_at`은 대조가 "방금 확인했다"를 표시하는 데도 쓴다 |
 
 - 인덱스: `(user_id)`
@@ -452,7 +456,7 @@
 - 계정이 살아 있는 사람의 거래·구독·고지는 지우지 않는다(산 것의 근거)
 - 지운 거래가 다시 오는 것을 막으려고 제출 경로가 `iap_too_old`를 쓴다([8.4](#84-한-번-사는-상품-제출))
 
-근거: `migrations/001~005`, `store.go`, `retention.go`, `notices.go`
+근거: `migrations/001~006`, `store.go`, `retention.go`, `notices.go`
 
 ## 6. 마이그레이션과 적용 기록
 
@@ -478,7 +482,7 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 - 적용 여부는 번호(`version`)만 본다. 이름은 기록용이다
 - 구현이 달라도 같은 DB를 쓸 수 있으려면 이 기록 모양과 락 키를 따른다
 
-현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸).
+현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다).
 
 근거: `migrate.go`, `users.go`, `migrations/`
 
@@ -667,11 +671,17 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 - **가족 공유**: 소모성(`Consumable`)이 아닌 거래는 `inAppOwnershipType`이 `PURCHASED`이거나 비어 있을 때만 본인 것으로 본다. `FAMILY_SHARED`(가족이 산 것을 나눠 받음), `ASSIGNED`(멀티시트), 그 밖의 모르는 값은 `inactive`로 두고 지급하지 않는다. 소모성은 가족 공유가 되지 않아 소유 유형을 보지 않는다(모르는 값 때문에 돈을 낸 사람이 못 받고 재전송만 되풀이되는 일이 없게)
 - 구독 상태: 구독 상태 조회 답의 줄기 중 물어본 원 거래 ID의 것을 고른다. 상태 `Active`, `GracePeriod`만 `paid`, `Revoked`는 `revoked`, 그 밖은 `inactive`. 거래 쪽이 `revoked`이면 `revoked`가 이긴다. 상태가 `paid`여도 소유 유형 검사에 걸리면 `inactive`로 다시 낮춘다
 - `autoRenew`: 갱신 정보의 `autoRenewStatus`가 켜짐일 때. `graceUntil`: 갱신 정보의 유예 만료 시각
+- `billingRetry`: 구독 상태가 `BillingRetry`(3)일 때만 true. 유예(4)에도 애플은 결제를 재시도하지만 권한이 있어 true로 두지 않는다
+- `offerKind`: 거래의 `offerDiscountType`이 `FREE_TRIAL`이면 `free_trial`, 아니면 `offerType` 1은 `intro_price`, 그 밖의 0이 아닌 값(프로모션 오퍼 2, 오퍼 코드 3, 윈백 4)은 `promotion`. 혜택이 없으면 빈 값
+- `priceChange`: 갱신 정보의 `priceIncreaseStatus`가 없으면 빈 값, 0은 `pending`, 1은 `agreed`. 알림 `PRICE_INCREASE`(부가 종류 `PENDING`, `ACCEPTED`)는 다른 알림처럼 "다시 물어보라"는 신호일 뿐이고 값은 다시 물은 답에서 읽는다
 - 확인(confirm)은 서버가 할 일이 없다(앱이 거래를 끝낸다). `acknowledged`는 항상 true
 
 구글
 
 - 구독 상태: `ACTIVE`, `IN_GRACE_PERIOD`, `CANCELED`(해지했지만 기간이 남음)는 `paid`, `PENDING`은 `pending`, 그 밖은 `inactive`. 유예 중이면 `graceUntil` = 만료 시각(구글이 유예 동안 만료 시각을 늘려 준다)
+- `billingRetry`: 구독 상태가 `ON_HOLD`(계정 보류)일 때 true. 상태는 `inactive`다. 일시정지(`PAUSED`)는 재시도가 아니다
+- `offerKind`: 구독 항목의 `offerPhase`가 `freeTrial`이면 `free_trial`, `introductoryPrice`면 `intro_price`. 그 밖에 `signupPromotion`이 있으면 `promotion`. 기본 가격 단계면 빈 값
+- `priceChange`: 자동 갱신 요금제의 `priceStepUpConsentDetails.state`(`PENDING` → `pending`, `CONFIRMED` → `agreed`)를 먼저 보고, 없으면 `priceChangeDetails`를 본다(모드 `PRICE_INCREASE`의 `OUTSTANDING` → `pending`, `CONFIRMED` → `agreed`, 모드 `OPT_OUT_PRICE_INCREASE`의 `OUTSTANDING`·`CONFIRMED` → `notified`. `APPLIED`, `CANCELED`, `PRICE_DECREASE`는 기록하지 않는다). 기한은 `consentDeadlineTime`, 없으면 `expectedNewPriceChargeTime`
 - 한 번 사는 상품 `purchaseState`: `PURCHASED` → `paid`, `PENDING` → `pending`, `CANCELLED` → `revoked`, 그 밖은 `inactive`. 상품 줄 항목이 정확히 1개여야 한다
 - 테스트 구매(`testPurchase`)는 샌드박스. 그 밖은 운영
 - 소비된 한 번 사는 상품(`CONSUMPTION_STATE_CONSUMED`)은 확인을 마친 것으로 본다(이미 소비한 구매에 확인을 다시 요청하면 구글이 400으로 거절)
@@ -718,8 +728,9 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 | `kind` | `template` | `dedupe_key` | 언제 |
 |---|---|---|---|
 | `purchase_done` | `T3` | `purchase_done:<route>:<거래 키>` | 새로 지급한 구독, 구독의 처음 보는 갱신 거래, 줬을 때의 한 번 사는 상품 |
+| `billing_retry` | `T16` | `billing_retry:<route>:<original_id>:<만료 시각>` | 결제 재시도 중이 새로 시작됨(`inactive`이고 `billing_retry`가 false에서 true). 재시도 기간 하나(같은 만료 시각)에 한 번이다. 이때 만료(`expired`)는 쓰지 않는다. 같은 권한의 다른 유효한 구독이 있으면 쓰지 않는다. `params.expiresAt` |
 | `payment_failed` | `T7` | `payment_failed:<route>:<original_id>:<유예 끝 시각>` | 유예가 새로 시작됨(유예 끝 시각이 전과 다름) |
-| `expired` | `T8` | `expired:<route>:<original_id>:<만료 시각>` | `paid`였는데 `inactive`가 됨. 방금 환불을 알렸거나(하루 안), 같은 권한의 다른 유효한 구독이 있으면 쓰지 않는다 |
+| `expired` | `T8` | `expired:<route>:<original_id>:<만료 시각>` | `paid`였는데 `inactive`가 됨(재시도가 아닐 때). 또는 결제 재시도 중이던 구독이 재시도 없이 `inactive`가 됨(재시도가 끝나 구독이 끝남). 방금 환불을 알렸거나(하루 안), 같은 권한의 다른 유효한 구독이 있으면 쓰지 않는다 |
 | `cancel_scheduled` | `T10` | `cancel_scheduled:<route>:<original_id>:<만료 시각>` | 자동 갱신이 켜져 있다가 꺼졌고 이용 기간이 남음 |
 | `subscription_refunded` | `T9` | `subscription_refunded:<route>:<original_id>:<거래 번호 또는 만료 시각>` | 구독이 `revoked`가 됨. 거래마다 한 번 |
 | `product_refunded` | `T9` | `product_refunded:<route>:<거래 키>` | 한 번 사는 상품이 `revoked`가 됨. 상한을 넘게 산 거래는 쓰지 않는다(넘김 고지로 알렸다) |

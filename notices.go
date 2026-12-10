@@ -28,12 +28,13 @@ const (
 	noticeProductRefunded = "product_refunded"      // T9 환불(한 번 사는 상품)
 	noticeRenewalUpcoming = "renewal_upcoming"      // T4 갱신 예정(연 구독)
 	noticeProductOverCap  = "product_over_cap"      // T15 대상의 상한을 넘게 사서 주지 않음, 환불(D1)
+	noticeBillingRetry    = "billing_retry"         // T16 결제 재시도 중(권한 없음). 결제 수단을 확인해 달라는 안내(이슈 #14)
 )
 
 var iapNoticeTemplate = map[string]string{
 	noticePurchaseDone: "T3", noticePaymentFailed: "T7", noticeExpired: "T8",
 	noticeCancelScheduled: "T10", noticeSubRefunded: "T9", noticeProductRefunded: "T9", noticeProductOverCap: "T15",
-	noticeRenewalUpcoming: "T4",
+	noticeRenewalUpcoming: "T4", noticeBillingRetry: "T16",
 }
 
 // iapStamp는 고지의 값과 유일 키에 쓰는 시각 표기다(UTC, 초 단위). SQL 쪽 표기(iapStampSQL)와 같아야 같은 일이 한 줄로 모인다.
@@ -125,6 +126,8 @@ type iapSubBefore struct {
 	state     iap.State
 	grace     time.Time // 유예 중이 아니었으면 zero
 	autoRenew bool
+	// 결제 재시도 중이었는가. 이 칸이 생기기 전의 줄(NULL)은 아니었던 것으로 본다
+	billingRetry bool
 }
 
 // iapSubBeforeOf는 구독 줄의 지금 값을 읽고 잠근다. 같은 트랜잭션에서 줄을 고친 뒤 iapNoteSubscriptionChange에 넘긴다.
@@ -134,8 +137,8 @@ func iapSubBeforeOf(ctx context.Context, tx pgx.Tx, route iap.Route, originalID 
 		user  userID
 		grace *time.Time
 	)
-	err := tx.QueryRow(ctx, "SELECT user_id, state, grace_until, auto_renew FROM iap_subscriptions WHERE route=$1 AND original_id=$2 FOR UPDATE",
-		string(route), originalID).Scan(&user, &b.state, &grace, &b.autoRenew)
+	err := tx.QueryRow(ctx, "SELECT user_id, state, grace_until, auto_renew, coalesce(billing_retry, false) FROM iap_subscriptions WHERE route=$1 AND original_id=$2 FOR UPDATE",
+		string(route), originalID).Scan(&user, &b.state, &grace, &b.autoRenew, &b.billingRetry)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return iapSubBefore{}, nil
 	}
@@ -155,6 +158,8 @@ func iapSubBeforeOf(ctx context.Context, tx pgx.Tx, route iap.Route, originalID 
 //   - 환불(T9): revoked가 됐다
 //   - 만료(T8): paid였는데 inactive가 됐다. 방금 환불을 알린 구독이면 만료는 따로 알리지 않는다
 //   - 결제 실패(T7): 유예가 새로 시작됐다(유예 종료 시각이 전과 다르다)
+//   - 결제 수단 확인(T16): 결제 재시도 중이 새로 시작됐다. 재시도 기간 하나에 한 번이다(키에 만료 시각). 이때는 만료(T8)를 쓰지 않는다.
+//     재시도가 끝나 구독이 정말 끝났을 때(재시도 중이던 줄이 재시도 없이 inactive) 만료를 쓴다. 재시도 끝에 결제가 되살아나면 갱신 결제로 T3이 나간다
 //   - 해지 접수(T10): 자동 갱신이 켜져 있다가 꺼졌고 아직 이용 기간이 남았다
 func iapNoteSubscriptionChange(ctx context.Context, q dbtx, user userID, before iapSubBefore, s iapSubscription, now time.Time) error {
 	if !before.found || before.user.none() || before.user != user {
@@ -180,7 +185,15 @@ func iapNoteSubscriptionChange(ctx context.Context, q dbtx, user userID, before 
 			txn = iapStamp(s.ExpiresAt)
 		}
 		return iapWriteNotice(ctx, q, user, noticeSubRefunded, s.Env, "subscription_refunded:"+line+":"+txn, with("revokedAt", iapStamp(now)))
-	case s.State == iap.StateInactive && before.state == iap.StatePaid:
+	case s.State == iap.StateInactive && s.BillingRetry:
+		if before.billingRetry {
+			return nil // 같은 재시도 기간이다. 이미 알렸다
+		}
+		if covered, err := iapStillEntitled(ctx, q, user, s); err != nil || covered {
+			return err
+		}
+		return iapWriteNotice(ctx, q, user, noticeBillingRetry, s.Env, "billing_retry:"+line+":"+iapStamp(s.ExpiresAt), with("expiresAt", iapStamp(s.ExpiresAt)))
+	case s.State == iap.StateInactive && (before.state == iap.StatePaid || before.billingRetry):
 		if refunded, err := iapRecentlyRefunded(ctx, q, user, line); err != nil || refunded {
 			return err
 		}

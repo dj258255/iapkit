@@ -11,6 +11,13 @@
 
 ## 다음 판(아직 태그 없음)
 
+- 서버(Go): 구독 예외 상황을 구독 줄과 거래 줄에 남긴다(이슈 #12, #13, #14). 권한 판정은 그대로다
+  - 결제 재시도 중(애플 billing retry, 구글 계정 보류)을 만료와 구분해 `billing_retry`로 남긴다. 결제 수단 확인 고지 `billing_retry`(문구 번호 `T16`)를 재시도 기간마다 한 번 쓴다. 전에는 재시도가 시작될 때 만료 고지(`expired`, `T8`)가 나갔고, 이제는 재시도가 끝나 구독이 정말 끝날 때 나간다
+  - 무료 체험·할인을 `offer_kind`(`free_trial`, `intro_price`, `promotion`)로 남긴다. 체험 회차와 그 뒤 첫 유료 회차가 원장에서 갈린다
+  - 가격 인상 동의 상태를 `price_change`(`pending`, `agreed`, `notified`)로 남기고, `/admin/iap/stats`에 `priceIncreasePending`, `billingRetrySubscriptions`를 더했다. 고지는 쓰지 않는다
+  - `iap.Purchase`에 `BillingRetry`, `OfferKind`, `PriceChange`, `PriceChangeDeadline`이 생겼다(칸 추가라 기존 코드는 그대로 컴파일된다)
+- 앱 쪽: 고지 종류 `billing_retry`가 알림함에 새로 올 수 있다. 모르는 종류를 건너뛰지 않는 앱은 문구 `T16`을 준비해야 한다
+- DB: 마이그레이션 006(`iap_subscriptions`에 4칸, `iap_purchases`에 1칸. 모두 NULL 허용). Java 스타터는 이 칸을 아직 채우지 않는다(파일은 같이 적용된다)
 - 서버(Java): 사용자 번호가 UUID인 앱을 붙일 수 있다(이슈 #45). `iapkit.users.id-type=UUID`, `IapUserIdResolver`. 기본(BIGINT)은 그대로다
 - 서버(Java): `IapLedger.lockUser`, `units`, `entitlements`에 `Object` 인자 판이 생겼다(`Long`, `UUID`, UUID 글자). `long`을 넘기던 앱은 고칠 것이 없다
 - DB: 마이그레이션 파일은 바뀌지 않았고 새 번호도 없다. UUID 설정이면 Java 실행기가 SQL을 실행하기 전에 `user_id` 칸 정의의 `BIGINT`를 `UUID`로 바꾼다(Go판과 같은 규칙). 이미 적용된 DB는 바뀌지 않는다

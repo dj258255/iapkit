@@ -261,15 +261,15 @@ func iapRecordPurchase(ctx context.Context, q dbtx, user userID, kind iap.Kind, 
 	}
 	key, order := iapTransactionKey(kind, p), iapOrderID(kind, p)
 	tag, err := q.Exec(ctx, `INSERT INTO iap_purchases
-		(route,transaction_id,original_id,user_id,account_token,product_id,kind,env,state,purchased_at,currency,price_milli,country,confirmed_at,target,order_id)
+		(route,transaction_id,original_id,user_id,account_token,product_id,kind,env,state,purchased_at,currency,price_milli,country,confirmed_at,target,order_id,offer_kind)
 		VALUES($1,$2,$3,$4,nullif($5,'')::uuid,$6,$7,$8,'paid',$9,nullif($10,''),nullif($11,0),nullif($12,''),CASE WHEN $13 THEN now() END,
 			-- 주인 없이 넣는 거래(결제한 계정이 탈퇴)는 주지 않은 거래라 대상을 비운다(NULL). $16이 "주인 없음"이다
 			CASE WHEN $7='product' AND ($16 OR $14) THEN NULL
 			     WHEN $7='product' THEN '' END,
-			nullif($15,''))
+			nullif($15,''), nullif($17::text,''))
 		ON CONFLICT (route,transaction_id) DO NOTHING`,
 		string(p.Route), key, p.OriginalTransactionID, user, account, p.ProductID, string(kind), string(p.Env),
-		p.PurchasedAt, p.Currency, p.PriceMilli, p.Country, p.Acknowledged, targeted, order, user.none())
+		p.PurchasedAt, p.Currency, p.PriceMilli, p.Country, p.Acknowledged, targeted, order, user.none(), p.OfferKind)
 	if err != nil {
 		return false, err
 	}
@@ -363,6 +363,11 @@ type iapSubscription struct {
 	GraceUntil  time.Time // 유예 중이 아니면 zero
 	AutoRenew   bool
 	LatestTxnID string
+	// 구독 예외 상황(이슈 #12~#14). 기록과 고지용이고 권한 판정은 State와 만료 시각만 본다
+	BillingRetry  bool      // 결제 재시도 중(권한 없음)
+	OfferKind     string    // 이 회차의 혜택(iap.OfferFreeTrial 등). 없으면 빈 값
+	PriceChange   string    // 가격 변경 동의 상태(iap.PriceChangePending 등). 없으면 빈 값
+	PriceDeadline time.Time // 동의 기한 또는 새 가격 적용 예정 시각. 모르면 zero
 	// 0이 아니면 이만큼 전에 스토어에서 읽은 상태다. 그 뒤에 다른 곳(알림 처리)이 고친 줄은 상태를 덮어쓰지 않고
 	// 주인만 바꾼다. 읽고 잠그기 전에 환불 알림이 revoked로 바꿨는데 옛 paid로 되돌리는 일을 막는다
 	ReadAgo time.Duration
@@ -394,14 +399,17 @@ func iapUpsertSubscription(ctx context.Context, tx pgx.Tx, user userID, s iapSub
 		return col + "=CASE WHEN " + fresh + " THEN EXCLUDED." + col + " ELSE iap_subscriptions." + col + " END"
 	}
 	set := []string{"user_id=EXCLUDED.user_id"}
-	for _, col := range []string{"product_id", "plan_id", "env", "state", "expires_at", "grace_until", "auto_renew", "latest_transaction_id"} {
+	for _, col := range []string{"product_id", "plan_id", "env", "state", "expires_at", "grace_until", "auto_renew", "latest_transaction_id",
+		"billing_retry", "offer_kind", "price_change", "price_change_deadline"} {
 		set = append(set, pick(col))
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO iap_subscriptions
-		(route,original_id,user_id,product_id,plan_id,env,state,expires_at,grace_until,auto_renew,latest_transaction_id)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,nullif($11,''))
+		(route,original_id,user_id,product_id,plan_id,env,state,expires_at,grace_until,auto_renew,latest_transaction_id,
+		 billing_retry,offer_kind,price_change,price_change_deadline)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,nullif($11,''),$13,nullif($14::text,''),nullif($15::text,''),$16)
 		ON CONFLICT (route,original_id) DO UPDATE SET `+strings.Join(set, ", ")+`, updated_at=now()`,
-		string(s.Route), s.OriginalID, user, s.ProductID, s.PlanID, string(s.Env), string(s.State), s.ExpiresAt, grace, s.AutoRenew, s.LatestTxnID, readAgo)
+		string(s.Route), s.OriginalID, user, s.ProductID, s.PlanID, string(s.Env), string(s.State), s.ExpiresAt, grace, s.AutoRenew, s.LatestTxnID, readAgo,
+		s.BillingRetry, s.OfferKind, s.PriceChange, iapNullTime(s.PriceDeadline))
 	if err != nil {
 		return userID{}, err
 	}
@@ -611,8 +619,10 @@ func iapRefreshSubscription(ctx context.Context, q dbtx, s iapSubscription) (boo
 		grace = &s.GraceUntil
 	}
 	tag, err := q.Exec(ctx, `UPDATE iap_subscriptions SET product_id=$3, plan_id=$4, env=$5, state=$6, expires_at=$7, grace_until=$8,
-			auto_renew=$9, latest_transaction_id=nullif($10,''), updated_at=now()
-		WHERE route=$1 AND original_id=$2`, string(s.Route), s.OriginalID, s.ProductID, s.PlanID, string(s.Env), string(s.State), s.ExpiresAt, grace, s.AutoRenew, s.LatestTxnID)
+			auto_renew=$9, latest_transaction_id=nullif($10,''), billing_retry=$11, offer_kind=nullif($12::text,''),
+			price_change=nullif($13::text,''), price_change_deadline=$14, updated_at=now()
+		WHERE route=$1 AND original_id=$2`, string(s.Route), s.OriginalID, s.ProductID, s.PlanID, string(s.Env), string(s.State), s.ExpiresAt, grace, s.AutoRenew, s.LatestTxnID,
+		s.BillingRetry, s.OfferKind, s.PriceChange, iapNullTime(s.PriceDeadline))
 	return tag.RowsAffected() == 1, err
 }
 

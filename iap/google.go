@@ -251,7 +251,11 @@ func (g *Google) fromSubscription(token string, s *androidpublisher.Subscription
 	}
 	if item.AutoRenewingPlan != nil {
 		p.AutoRenew = item.AutoRenewingPlan.AutoRenewEnabled
+		p.PriceChange, p.PriceChangeDeadline = googlePriceChange(item.AutoRenewingPlan)
 	}
+	p.OfferKind = googleOfferKind(item)
+	// 계정 보류(ON_HOLD)는 결제가 계속 실패해 구독이 멈춘 상태다. 권한이 없고 사용자가 결제 수단을 고치면 되살아난다(알림 RECOVERED)
+	p.BillingRetry = s.SubscriptionState == "SUBSCRIPTION_STATE_ON_HOLD"
 	// 구글은 유예 중에 만료 시각을 유예가 끝나는 때까지 늘려 준다. 그 값이 곧 유예의 끝이다.
 	if s.SubscriptionState == "SUBSCRIPTION_STATE_IN_GRACE_PERIOD" {
 		p.GraceUntil = expires
@@ -263,6 +267,65 @@ func (g *Google) fromSubscription(token string, s *androidpublisher.Subscription
 		p.Env = EnvSandbox
 	}
 	return p, nil
+}
+
+// googleOfferKind는 구독 항목의 지금 혜택을 우리 값으로 줄인다. 혜택이 없으면 빈 값이다.
+//   - offerPhase(지금 단계): freeTrial은 무료 체험, introductoryPrice는 첫 구독 할인
+//   - signupPromotion(가입 때 적용한 프로모션 코드)이 있으면 프로모션이다. 단계가 기본 가격이어도 그 가입의 혜택으로 본다
+//   - 단계가 기본 가격(basePrice)이면 혜택 중이 아니다. offerDetails.offerId가 있어도 체험·할인 단계가 끝났으면 비운다
+//
+// 확인 필요: offerPhase 필드는 라이브러리 타입과 문서로 확인했고 실제 구글 응답으로는 보지 못했다.
+// 프로모션 코드 가입이 offerPhase를 어떻게 채우는지(체험이면 freeTrial로 올 것으로 보고 먼저 본다)도 확인하지 못했다
+func googleOfferKind(item *androidpublisher.SubscriptionPurchaseLineItem) string {
+	if ph := item.OfferPhase; ph != nil {
+		switch {
+		case ph.FreeTrial != nil:
+			return OfferFreeTrial
+		case ph.IntroductoryPrice != nil:
+			return OfferIntroPrice
+		}
+	}
+	if item.SignupPromotion != nil {
+		return OfferPromotion
+	}
+	return ""
+}
+
+// googlePriceChange는 자동 갱신 요금제의 가격 변경 정보를 우리 값과 기한으로 줄인다.
+// 구글에는 두 군데가 있다. priceStepUpConsentDetails(가격 인상에 동의가 필요한 경우의 동의 상태)를 먼저 보고,
+// 없으면 priceChangeDetails(마지막 가격 변경)를 본다.
+//   - step-up: PENDING은 동의 대기(기한은 consentDeadlineTime), CONFIRMED는 동의함(새 가격 적용 전). COMPLETED는 적용이 끝나 기록하지 않는다
+//   - priceChange: 모드가 PRICE_INCREASE(동의 필요)인 OUTSTANDING은 동의 대기, CONFIRMED는 동의함. OPT_OUT_PRICE_INCREASE(동의 없이 알림만)의 OUTSTANDING·CONFIRMED는 알림만 간 인상이다.
+//     PRICE_DECREASE, APPLIED, CANCELED는 기록하지 않는다. 기한은 expectedNewPriceChargeTime(새 가격이 적용될 예정 시각)이다
+//
+// 확인 필요: 값 이름은 라이브러리 타입의 주석으로 확인했고 실제 응답으로는 보지 못했다.
+// 두 필드가 한 인상에 모두 채워지는지, 동의를 안 했을 때 구독이 언제 끝나는지는 확인하지 못했다.
+// expectedNewPriceChargeTime을 동의 기한으로 읽는 것은 추정이다
+func googlePriceChange(plan *androidpublisher.AutoRenewingPlan) (string, time.Time) {
+	if sc := plan.PriceStepUpConsentDetails; sc != nil {
+		switch sc.State {
+		case "PENDING":
+			t, _ := rfcTime(sc.ConsentDeadlineTime)
+			return PriceChangePending, t
+		case "CONFIRMED":
+			t, _ := rfcTime(sc.ConsentDeadlineTime)
+			return PriceChangeAgreed, t
+		}
+	}
+	pc := plan.PriceChangeDetails
+	if pc == nil {
+		return "", time.Time{}
+	}
+	at, _ := rfcTime(pc.ExpectedNewPriceChargeTime)
+	switch {
+	case pc.PriceChangeMode == "PRICE_INCREASE" && pc.PriceChangeState == "OUTSTANDING":
+		return PriceChangePending, at
+	case pc.PriceChangeMode == "PRICE_INCREASE" && pc.PriceChangeState == "CONFIRMED":
+		return PriceChangeAgreed, at
+	case pc.PriceChangeMode == "OPT_OUT_PRICE_INCREASE" && (pc.PriceChangeState == "OUTSTANDING" || pc.PriceChangeState == "CONFIRMED"):
+		return PriceChangeNotified, at
+	}
+	return "", time.Time{}
 }
 
 func (g *Google) fromProduct(token string, r *androidpublisher.ProductPurchaseV2) (Purchase, error) {
