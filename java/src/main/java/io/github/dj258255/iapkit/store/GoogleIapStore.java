@@ -1,0 +1,275 @@
+package io.github.dj258255.iapkit.store;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.api.client.googleapis.json.GoogleJsonResponseException;
+import com.google.api.services.androidpublisher.AndroidPublisher;
+import com.google.api.services.androidpublisher.model.Order;
+import com.google.api.services.androidpublisher.model.ProductPurchaseV2;
+import com.google.api.services.androidpublisher.model.ProductPurchasesAcknowledgeRequest;
+import com.google.api.services.androidpublisher.model.SubscriptionPurchaseLineItem;
+import com.google.api.services.androidpublisher.model.SubscriptionPurchaseV2;
+import com.google.api.services.androidpublisher.model.SubscriptionPurchasesAcknowledgeRequest;
+import java.io.IOException;
+import java.time.Instant;
+import java.util.Base64;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * 구글 Play Developer API 어댑터(google-api-services-androidpublisher). Go판 iap/google.go와 같은 판단을 한다.
+ * 구독은 subscriptionsv2, 한 번 사는 상품은 productsv2(getproductpurchasev2)로 조회한다.
+ *
+ * <p>실제 구글 서버로 시험하지 못했다. 문서로 확정하지 못한 호출은 "확인 필요" 주석으로 표시했다.
+ * 옮기지 않은 것: 무효 구매 목록(voidedpurchases)으로 빠진 환불 메우기, 한도(429) 쉬기.
+ */
+public class GoogleIapStore implements IapStore, IapNoticeParser, IapRefunder {
+    private static final Logger log = LoggerFactory.getLogger(GoogleIapStore.class);
+    private static final String ACKNOWLEDGED = "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED";
+
+    private final AndroidPublisher api;
+    private final String packageName;
+    private final ObjectMapper json = new ObjectMapper();
+
+    public GoogleIapStore(AndroidPublisher api, String packageName) {
+        this.api = api;
+        this.packageName = packageName;
+    }
+
+    @Override public String route() { return "google"; }
+
+    @Override public String appId() { return packageName; }
+
+    /** 구글 구매 토큰은 추측할 수 없는 비밀 값이라 그대로 조회 대상이다 */
+    @Override
+    public Ref verify(Kind kind, String proof) {
+        if (proof == null || proof.isEmpty()) throw new StoreException(StoreException.Type.BAD_PROOF, "google: empty proof");
+        return new Ref(kind, proof);
+    }
+
+    private StoreException fail(String what, IOException e) {
+        if (e instanceof GoogleJsonResponseException g && (g.getStatusCode() == 404 || g.getStatusCode() == 410)) {
+            return new StoreException(StoreException.Type.NOT_FOUND, "google " + what + ": not found", e);
+        }
+        // URL에 구매 토큰이 들어 있을 수 있어 메시지에 원문을 싣지 않는다
+        return new StoreException(StoreException.Type.UNAVAILABLE, "google " + what + " failed: " + e.getClass().getSimpleName(), e);
+    }
+
+    @Override
+    public Purchase lookup(Ref ref) {
+        try {
+            if (ref.kind() == Kind.SUBSCRIPTION) {
+                SubscriptionPurchaseV2 s = api.purchases().subscriptionsv2().get(packageName, ref.id()).execute();
+                Purchase p = fromSubscription(ref.id(), s);
+                fillOrder(p, true);
+                return p;
+            }
+            // 확인 필요: 메서드 이름 getproductpurchasev2와 응답 모델 ProductPurchaseV2(공식 문서의 purchases.productsv2.getproductpurchasev2)
+            ProductPurchaseV2 r = api.purchases().productsv2().getproductpurchasev2(packageName, ref.id()).execute();
+            Purchase p = fromProduct(ref.id(), r);
+            fillOrder(p, false);
+            return p;
+        } catch (IOException e) {
+            throw fail("lookup", e);
+        }
+    }
+
+    @Override
+    public Purchase subscription(String originalId) { return lookup(new Ref(Kind.SUBSCRIPTION, originalId)); }
+
+    /** 주문 조회로 금액을 채운다. 실패해도 지급 판단과 무관하다(금액 없음) */
+    private void fillOrder(Purchase p, boolean subscription) {
+        if (p.state != State.PAID || p.transactionId.isEmpty()) return;
+        try {
+            Order o = api.orders().get(packageName, p.transactionId).execute();
+            if (o == null) return;
+            if (subscription) {
+                Instant t = time(o.getCreateTime());
+                if (t != null) p.purchasedAt = t;
+            }
+            if (o.getTotal() == null || o.getTotal().getCurrencyCode() == null || o.getTotal().getCurrencyCode().isEmpty()) return;
+            long units = o.getTotal().getUnits() == null ? 0 : o.getTotal().getUnits();
+            int nanos = o.getTotal().getNanos() == null ? 0 : o.getTotal().getNanos();
+            p.currency = o.getTotal().getCurrencyCode();
+            p.priceMilli = units * 1000 + nanos / 1_000_000; // 확인 필요: 주문 조회(orders.get)의 total 필드와 권한
+        } catch (IOException | RuntimeException e) {
+            log.warn("google order price unavailable: product={} err={}", p.productId, e.getClass().getSimpleName());
+        }
+    }
+
+    static Instant time(String s) {
+        if (s == null || s.isEmpty()) return null;
+        return Instant.parse(s);
+    }
+
+    Purchase fromSubscription(String token, SubscriptionPurchaseV2 s) {
+        if (s.getLineItems() == null || s.getLineItems().isEmpty()) throw new IllegalStateException("google 구독: 항목이 없음");
+        SubscriptionPurchaseLineItem item = s.getLineItems().get(0);
+        Instant latest = null;
+        for (SubscriptionPurchaseLineItem it : s.getLineItems()) {
+            Instant t = time(it.getExpiryTime());
+            if (t != null && (latest == null || t.isAfter(latest))) {
+                item = it;
+                latest = t;
+            }
+        }
+        Instant started = time(s.getStartTime());
+        Instant expires = time(item.getExpiryTime());
+        String order = item.getLatestSuccessfulOrderId();
+        for (SubscriptionPurchaseLineItem it : s.getLineItems()) {
+            if (order != null && !order.isEmpty()) break;
+            order = it.getLatestSuccessfulOrderId();
+        }
+        Purchase p = new Purchase();
+        p.route = "google";
+        p.transactionId = order == null ? "" : order;
+        p.originalTransactionId = token;
+        p.bundleId = packageName; // 응답에 패키지 이름이 없다. 우리 패키지로 물어서 받은 답이다
+        p.productId = item.getProductId() == null ? "" : item.getProductId();
+        p.state = subscriptionState(s.getSubscriptionState());
+        p.acknowledged = ACKNOWLEDGED.equals(s.getAcknowledgementState());
+        p.linkedId = s.getLinkedPurchaseToken() == null ? "" : s.getLinkedPurchaseToken();
+        p.env = Env.PRODUCTION;
+        p.purchasedAt = started;
+        p.expiresAt = expires;
+        p.country = IapCountry.of(s.getRegionCode());
+        if (item.getOfferDetails() != null && item.getOfferDetails().getBasePlanId() != null) p.planId = item.getOfferDetails().getBasePlanId();
+        if (item.getAutoRenewingPlan() != null && item.getAutoRenewingPlan().getAutoRenewEnabled() != null) p.autoRenew = item.getAutoRenewingPlan().getAutoRenewEnabled();
+        if ("SUBSCRIPTION_STATE_IN_GRACE_PERIOD".equals(s.getSubscriptionState())) p.graceUntil = expires;
+        if (s.getExternalAccountIdentifiers() != null && s.getExternalAccountIdentifiers().getObfuscatedExternalAccountId() != null) {
+            p.accountToken = s.getExternalAccountIdentifiers().getObfuscatedExternalAccountId();
+        }
+        if (s.getTestPurchase() != null) p.env = Env.SANDBOX;
+        return p;
+    }
+
+    Purchase fromProduct(String token, ProductPurchaseV2 r) {
+        if (r.getProductLineItem() == null || r.getProductLineItem().size() != 1) {
+            throw new IllegalStateException("google 상품: 항목이 " + (r.getProductLineItem() == null ? 0 : r.getProductLineItem().size()) + "개");
+        }
+        State state = State.INACTIVE;
+        if (r.getPurchaseStateContext() != null && r.getPurchaseStateContext().getPurchaseState() != null) {
+            switch (r.getPurchaseStateContext().getPurchaseState()) {
+                case "PURCHASED" -> state = State.PAID;
+                case "PENDING" -> state = State.PENDING;
+                case "CANCELLED" -> state = State.REVOKED;
+                default -> { }
+            }
+        }
+        var line = r.getProductLineItem().get(0);
+        Purchase p = new Purchase();
+        p.route = "google";
+        p.transactionId = r.getOrderId() == null ? "" : r.getOrderId();
+        p.originalTransactionId = token;
+        p.bundleId = packageName;
+        p.productId = line.getProductId() == null ? "" : line.getProductId();
+        p.accountToken = r.getObfuscatedExternalAccountId() == null ? "" : r.getObfuscatedExternalAccountId();
+        p.state = state;
+        p.acknowledged = ACKNOWLEDGED.equals(r.getAcknowledgementState());
+        p.env = Env.PRODUCTION;
+        p.purchasedAt = time(r.getPurchaseCompletionTime());
+        p.country = IapCountry.of(r.getRegionCode());
+        if (line.getProductOfferDetails() != null) {
+            if (line.getProductOfferDetails().getQuantity() != null) p.quantity = line.getProductOfferDetails().getQuantity();
+            if ("CONSUMPTION_STATE_CONSUMED".equals(line.getProductOfferDetails().getConsumptionState())) {
+                p.acknowledged = true;
+                p.consumed = true;
+            }
+        }
+        if (r.getTestPurchaseContext() != null) p.env = Env.SANDBOX;
+        return p;
+    }
+
+    static State subscriptionState(String s) {
+        if (s == null) return State.INACTIVE;
+        return switch (s) {
+            case "SUBSCRIPTION_STATE_ACTIVE", "SUBSCRIPTION_STATE_IN_GRACE_PERIOD", "SUBSCRIPTION_STATE_CANCELED" -> State.PAID;
+            case "SUBSCRIPTION_STATE_PENDING" -> State.PENDING;
+            default -> State.INACTIVE;
+        };
+    }
+
+    /** 구독은 acknowledge, 한 번 사는 상품은 consume(또는 acknowledge). 3일 안에 하지 않으면 구글이 환불한다 */
+    @Override
+    public void confirm(Ref ref, String productId, boolean consume) {
+        try {
+            if (ref.kind() == Kind.SUBSCRIPTION && !consume) {
+                // 확인 필요: 구독 acknowledge는 v1 purchases.subscriptions.acknowledge(상품 ID 필요). v2에는 별도 acknowledge가 없다는 점
+                api.purchases().subscriptions().acknowledge(packageName, productId, ref.id(), new SubscriptionPurchasesAcknowledgeRequest()).execute();
+            } else if (ref.kind() == Kind.PRODUCT && consume) {
+                api.purchases().products().consume(packageName, productId, ref.id()).execute();
+            } else if (ref.kind() == Kind.PRODUCT) {
+                api.purchases().products().acknowledge(packageName, productId, ref.id(), new ProductPurchasesAcknowledgeRequest()).execute();
+            } else {
+                throw new IllegalArgumentException("google 확인: 종류 " + ref.kind() + ", 소비 " + consume + "는 맞지 않는 조합");
+            }
+        } catch (IOException e) {
+            throw new StoreException(StoreException.Type.UNAVAILABLE, "google confirm " + productId + " failed: " + e.getClass().getSimpleName(), e);
+        }
+    }
+
+    @Override
+    public void refund(String orderId) {
+        if (orderId == null || orderId.isEmpty()) throw new IllegalArgumentException("google: 주문 ID가 없는 구매는 환불할 수 없다");
+        try {
+            api.orders().refund(packageName, orderId).setRevoke(true).execute(); // 확인 필요: revoke=true가 소비한 상품의 권한 회수까지 뜻하는지
+        } catch (IOException e) {
+            throw new StoreException(StoreException.Type.UNAVAILABLE, "google refund " + orderId + " failed: " + e.getClass().getSimpleName(), e);
+        }
+    }
+
+    /** Pub/Sub 푸시 본문({message:{data(base64), messageId}})을 푼다. 인증은 컨트롤러가 먼저 한다(IapPushAuth) */
+    @Override
+    public Notice parseNotice(byte[] body) {
+        JsonNode push;
+        try {
+            push = json.readTree(body);
+        } catch (IOException e) {
+            throw new StoreException(StoreException.Type.BAD_NOTICE, "google notice body");
+        }
+        String messageId = push == null ? "" : push.path("message").path("messageId").asText("");
+        if (messageId.isEmpty()) throw new StoreException(StoreException.Type.BAD_NOTICE, "google notice body");
+        JsonNode d;
+        try {
+            d = json.readTree(Base64.getDecoder().decode(push.path("message").path("data").asText("")));
+        } catch (IOException | IllegalArgumentException e) {
+            throw new StoreException(StoreException.Type.BAD_NOTICE, "google notice data");
+        }
+        Instant sent = null;
+        try {
+            sent = Instant.ofEpochMilli(Long.parseLong(d.path("eventTimeMillis").asText("")));
+        } catch (NumberFormatException ignored) {
+            // 시각을 모르면 비워 둔다
+        }
+        if (d.has("testNotification")) return new Notice("google", messageId, "test", null, sent, true, null, "", "", false);
+        if (!packageName.equals(d.path("packageName").asText(""))) throw new StoreException(StoreException.Type.WRONG_APP, "google notice: other app");
+        String type = "unknown", original = "", order = "";
+        Ref target = null;
+        boolean voided = false;
+        if (d.has("subscriptionNotification")) {
+            JsonNode s = d.get("subscriptionNotification");
+            type = "subscription/" + s.path("notificationType").asInt();
+            target = new Ref(Kind.SUBSCRIPTION, s.path("purchaseToken").asText(""));
+            original = target.id();
+        } else if (d.has("oneTimeProductNotification")) {
+            JsonNode o = d.get("oneTimeProductNotification");
+            type = "product/" + o.path("notificationType").asInt();
+            target = new Ref(Kind.PRODUCT, o.path("purchaseToken").asText(""));
+        } else if (d.has("voidedPurchaseNotification")) {
+            JsonNode v = d.get("voidedPurchaseNotification");
+            int productType = v.path("productType").asInt();
+            type = "voided/" + productType;
+            voided = true;
+            order = v.path("orderId").asText("");
+            // 확인 필요: productType 1이 구독, 2가 한 번 사는 상품이라는 값(Go판의 playstore.VoidedPurchaseProductTypeSubscription과 같은 값인지)
+            boolean sub = productType == 1;
+            target = new Ref(sub ? Kind.SUBSCRIPTION : Kind.PRODUCT, v.path("purchaseToken").asText(""));
+            if (sub) original = target.id();
+        } else if (d.has("pendingRefundReviewNotification")) {
+            type = "refund-review";
+            order = d.get("pendingRefundReviewNotification").path("orderId").asText("");
+        }
+        if (target != null && target.id().isEmpty()) target = null;
+        return new Notice("google", messageId, type, null, sent, false, target, original, order, voided);
+    }
+}

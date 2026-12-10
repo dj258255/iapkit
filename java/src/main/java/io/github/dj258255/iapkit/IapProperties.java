@@ -16,6 +16,56 @@ public class IapProperties {
     /** 1분마다 정기 대조(스토어 확인 재시도, 알림 처리, 환불 재요청)를 돌린다 */
     private boolean worker = true;
     private final Users users = new Users();
+    private final Apple apple = new Apple();
+    private final Google google = new Google();
+
+    /** 애플 App Store Server API. 키·번들 ID가 모두 있어야 애플 경로가 생긴다 */
+    public static class Apple {
+        /** .p8 키 내용(그대로 또는 base64). 저장소에 적지 않는다 */
+        private String keyP8;
+        private String keyId;
+        private String issuerId;
+        private String bundleId;
+        /** 운영 서명 확인에 필요한 앱의 Apple ID(App Store Connect). 운영 확인기에 필요 */
+        private Long appAppleId;
+        /** 애플 루트 인증서(.cer) 위치 목록(classpath: 또는 file:). 애플이 공개한 루트 CA를 앱이 직접 넣는다 */
+        private java.util.List<String> rootCerts = new java.util.ArrayList<>();
+        /** 인증서 해지 여부를 온라인으로 확인한다 */
+        private boolean onlineChecks = true;
+        public String getKeyP8() { return keyP8; }
+        public void setKeyP8(String v) { keyP8 = v; }
+        public String getKeyId() { return keyId; }
+        public void setKeyId(String v) { keyId = v; }
+        public String getIssuerId() { return issuerId; }
+        public void setIssuerId(String v) { issuerId = v; }
+        public String getBundleId() { return bundleId; }
+        public void setBundleId(String v) { bundleId = v; }
+        public Long getAppAppleId() { return appAppleId; }
+        public void setAppAppleId(Long v) { appAppleId = v; }
+        public java.util.List<String> getRootCerts() { return rootCerts; }
+        public void setRootCerts(java.util.List<String> v) { rootCerts = v; }
+        public boolean isOnlineChecks() { return onlineChecks; }
+        public void setOnlineChecks(boolean v) { onlineChecks = v; }
+    }
+
+    /** 구글 Play Developer API와 알림(Pub/Sub 푸시) 인증 */
+    public static class Google {
+        /** 서비스 계정 키 JSON(그대로 또는 base64) */
+        private String keyJson;
+        /** 패키지 이름 */
+        private String packageName;
+        /** Pub/Sub 푸시 OIDC 토큰의 audience와 서비스 계정 이메일. 둘 다 있어야 구글 알림 경로가 열린다 */
+        private String pushAudience;
+        private String pushEmail;
+        public String getKeyJson() { return keyJson; }
+        public void setKeyJson(String v) { keyJson = v; }
+        public String getPackageName() { return packageName; }
+        public void setPackageName(String v) { packageName = v; }
+        public String getPushAudience() { return pushAudience; }
+        public void setPushAudience(String v) { pushAudience = v; }
+        public String getPushEmail() { return pushEmail; }
+        public void setPushEmail(String v) { pushEmail = v; }
+    }
 
     public static class Users {
         /** 사용자 테이블. 스키마를 붙일 수 있다 */
@@ -39,5 +89,7 @@ public class IapProperties {
     public void setRefundDailyCap(int refundDailyCap) { this.refundDailyCap = refundDailyCap; }
     public boolean isWorker() { return worker; }
     public void setWorker(boolean worker) { this.worker = worker; }
+    public Apple getApple() { return apple; }
+    public Google getGoogle() { return google; }
     public Users getUsers() { return users; }
 }
