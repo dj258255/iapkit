@@ -214,11 +214,41 @@ func TestUUIDShelfSubmitGrantRefund(t *testing.T) {
 	if shelvesIn(e.me(token), 2026) != 0 {
 		t.Fatalf("환불 뒤 칸: %v", e.me(token)["unitsByTarget"])
 	}
-	if changed, _, err := e.srv.iapApplyPurchaseState(e.ctx, iap.RouteGoogle, key, iap.StatePaid, time.Time{}); err != nil || !changed {
-		t.Fatalf("환불 되돌림: %v %v", changed, err)
+	// 구글은 환불 표시를 되살리지 않는다(기존 규칙). 애플은 거래마다 환불 여부를 알려 주므로 환불과 되돌림이 모두 반영된다
+	txn := iapTestID(t, "atxn")
+	ap := e.shelfPurchase(txn, e.shelfToken(token, 2026))
+	ap.Route, ap.TransactionID, ap.Acknowledged = iap.RouteApple, txn, true
+	e.apple.Purchases[txn] = ap
+	if code, body := e.submit(token, "apple", e.shelf, txn, false); code != 200 || shelvesIn(body, 2026) != 2 {
+		t.Fatalf("애플 지급: %d %v", code, body)
 	}
+	ap.State = iap.StateRevoked
+	e.apple.Purchases[txn] = ap
+	e.notify("apple", iap.Notice{ID: iapTestID(t, "r2"), Type: "REFUND", Target: &iap.Ref{Kind: iap.KindProduct, ID: txn}}, "")
+	e.sweep()
+	if shelvesIn(e.me(token), 2026) != 0 {
+		t.Fatalf("애플 환불 뒤 칸: %v", e.me(token)["unitsByTarget"])
+	}
+	ap.State = iap.StatePaid
+	e.apple.Purchases[txn] = ap
+	e.notify("apple", iap.Notice{ID: iapTestID(t, "r3"), Type: "REFUND_REVERSED", Target: &iap.Ref{Kind: iap.KindProduct, ID: txn}}, "")
+	e.sweep()
 	if shelvesIn(e.me(token), 2026) != 2 {
-		t.Fatalf("되돌림 뒤 칸: %v", e.me(token)["unitsByTarget"])
+		t.Fatalf("애플 환불 되돌림 뒤 칸: %v", e.me(token)["unitsByTarget"])
+	}
+	// 구독 환불
+	orig, stxn := iapTestID(t, "orig"), iapTestID(t, "stxn")
+	e.apple.Purchases[stxn] = e.subscription(orig, stxn, e.accountToken(token), time.Now().Add(time.Hour))
+	if code, body := e.submit(token, "apple", e.plus, stxn, false); code != 200 || !plusIn(body) {
+		t.Fatalf("구독 지급: %d %v", code, body)
+	}
+	sp := e.apple.Purchases[stxn]
+	sp.State = iap.StateRevoked
+	e.apple.Purchases[stxn] = sp
+	e.notify("apple", iap.Notice{ID: iapTestID(t, "r4"), Type: "REFUND", Target: &iap.Ref{Kind: iap.KindSubscription, ID: stxn}, OriginalID: orig}, "")
+	e.sweep()
+	if plusIn(e.me(token)) {
+		t.Fatal("환불된 구독에 권한이 남음")
 	}
 }
 
