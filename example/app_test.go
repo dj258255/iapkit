@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -126,6 +127,47 @@ func TestExampleFlow(t *testing.T) {
 	}
 	if total != 100 {
 		t.Fatalf("코인 수량이 100이 아니다: %v", me)
+	}
+
+	// 5-1. 코인 쓰기: 100개 중 60개는 되고, 또 60개는 모자라서 안 된다. 서버에서 읽은 권한도 같다
+	if code, body := call("POST", "/spend", "7", map[string]any{"amount": 60}); code != 200 || body["left"] != float64(40) {
+		t.Fatalf("60개 쓰기 %d %v", code, body)
+	}
+	if code, body := call("POST", "/spend", "7", map[string]any{"amount": 60}); code != http.StatusConflict || body["left"] != float64(40) {
+		t.Fatalf("모자란데 쓰기 %d %v", code, body)
+	}
+	if list, err := kit.Entitlements(ctx, 7); err != nil || len(list) != 1 || list[0] != "pro" {
+		t.Fatalf("서버에서 읽은 권한 %v err=%v", list, err)
+	}
+
+	// 5-2. 동시에 여럿이 써도 잔액을 넘지 않는다: 100개를 가진 사용자에게 60개 쓰기 8건이 한꺼번에 오면 1건만 된다
+	_, me9 := call("GET", "/iap/me", "9", nil)
+	token9, _ := me9["accountToken"].(string)
+	fake.Purchases["coin-9"] = fakePurchase("coin-9", "com.example.coins.100", token9, 0)
+	if code, body := call("POST", "/iap/purchases", "9", map[string]any{"route": "apple", "productId": "com.example.coins.100", "proof": "coin-9"}); code != 200 {
+		t.Fatalf("동시 시험용 코인 제출 %d %v", code, body)
+	}
+	results := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		go func() {
+			_, err := spendCoins(ctx, db, kit, 9, 60)
+			results <- err
+		}()
+	}
+	okCount := 0
+	for i := 0; i < 8; i++ {
+		if err := <-results; err == nil {
+			okCount++
+		} else if !errors.Is(err, errNotEnough) {
+			t.Fatalf("동시 쓰기에서 뜻밖의 오류: %v", err)
+		}
+	}
+	if okCount != 1 {
+		t.Fatalf("동시에 쓴 8건 중 %d건이 됐다. 1건이어야 한다", okCount)
+	}
+	var spent int
+	if err := db.QueryRow(ctx, "SELECT spent FROM coin_spent WHERE user_id=9").Scan(&spent); err != nil || spent != 60 {
+		t.Fatalf("동시 쓰기 뒤 쓴 양 %d err=%v", spent, err)
 	}
 
 	// 6. 스토어에 없는 거래는 주지 않는다

@@ -187,6 +187,45 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `bad_request`, `unauthorized`, `not_found`, `iap_busy`, `internal_error`, `iap_store_off` | 같은 이름 |
 | `iap_resync_failed` | `iap_store_unavailable`(운영자 다시 묻기 실패) |
 
+## 앱의 트랜잭션과 함께 쓰기
+
+키트는 같은 프로세스, 같은 PostgreSQL을 쓰는 라이브러리다. 결제 트랜잭션은 키트 안에서 끝나고, 지급은 키트 테이블(원장)의 줄이다.
+
+### 기본: 사본을 두지 않는다
+
+- 앱은 산 것을 자기 테이블에 복사하지 않고 원장에서 읽는다
+  - 앱 화면: `GET /iap/me`의 `entitlements`, `unitsByTarget`
+  - 서버 코드: `kit.Entitlements(ctx, user)`, `kit.Units(ctx, tx, user, target)`
+- 사본이 없으면 "결제 기록은 있는데 지급은 안 됨" 같은 어긋남이 생기지 않는다. 환불, 애플의 환불 되돌림, 상한 넘김을 앱이 몰라도 된다
+
+### 지급과 같은 트랜잭션이 필요할 때(쓰면 줄어드는 잔액 등)
+
+키트는 지급 때 앱 코드를 부르지 않는다. 앱이 자기 트랜잭션을 키트 함수에 넘긴다.
+
+```go
+tx, _ := db.Begin(ctx)
+defer tx.Rollback(ctx)
+kit.LockUser(ctx, tx, user)                 // 1. 사용자 줄 잠금. 키트의 지급·환불과 같은 잠금
+bought, _ := kit.Units(ctx, tx, user, "")   // 2. 산 수량(환불·상한 넘김 제외)
+// 3. 앱 테이블: 쓴 양을 읽고, bought - spent >= amount면 쓴 양을 올린다
+tx.Commit(ctx)
+```
+
+- 앱 테이블에는 "쓴 양"만 적는다. 잔액 = `Units` − 쓴 양
+- 환불되면 `Units`가 줄어 잔액이 음수가 될 수 있다. 그 처리(더 못 쓰게, 계정 제한 등)는 앱이 정한다
+- 돌아가는 본보기: [`example/app.go`](../example/app.go)의 `spendCoins`, 동시 요청 시험은 `example/app_test.go`
+
+### 잠금 순서
+
+- 사용자 줄(`LockUser`)을 **가장 먼저** 잡는다. 앱의 다른 줄을 먼저 잠근 뒤 `LockUser`를 부르면 키트의 트랜잭션과 교착이 날 수 있다
+- `LockUser`를 쥔 트랜잭션에서 외부 호출(HTTP 등)을 하지 않는다. 그동안 그 사용자의 결제 제출과 환불이 기다린다(키트 쪽 대기 한도 5초, 넘으면 503으로 답하고 앱이 다시 낸다)
+- 잠금은 `FOR NO KEY UPDATE`다. 사용자를 FK로 가리키는 다른 테이블의 쓰기는 막지 않는다
+
+### 하지 않는 것
+
+- 지급 때 앱 코드를 부르는 콜백: 없다. 지급 경로가 여러 갈래(제출, 알림이 먼저 온 경우, 대상을 나중에 채움, 환불, 환불 되돌림, 상한 넘김)라 "정확히 한 번"을 보장하기 어렵고, 앱 코드가 결제 트랜잭션의 잠금 시간을 늘린다
+- 다른 DB: 사용자 테이블과 키트 테이블은 같은 PostgreSQL에 있어야 한다
+
 ## 테이블
 
 | 테이블 | 담는 것 |

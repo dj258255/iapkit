@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 	"time"
@@ -49,8 +50,14 @@ func build(ctx context.Context, db *pgxpool.Pool, stores map[iap.Route]iap.Store
 	kit := iapkit.New(db, stores, iapkit.Rules{}, sandbox)
 	kit.Auth = demoAuth(db)
 
+	// 앱의 테이블: 쓴 코인. 산 코인의 사본은 두지 않는다(원장에서 읽는다)
+	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS coin_spent (user_id BIGINT PRIMARY KEY REFERENCES users(id), spent INT NOT NULL DEFAULT 0)`); err != nil {
+		return nil, nil, err
+	}
+
 	mux := http.NewServeMux()
 	kit.Routes(mux)
+	mux.HandleFunc("POST /spend", spend(db, kit))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "iap": kit.Enabled()})
 	})
@@ -108,4 +115,64 @@ func fakePurchase(id, product, accountToken string, days int) iap.Purchase {
 		p.ExpiresAt, p.AutoRenew = time.Now().UTC().AddDate(0, 0, days), true
 	}
 	return p
+}
+
+var errNotEnough = errors.New("코인이 모자란다")
+
+// spendCoins는 코인을 쓴다. 결제 원장과 앱 테이블을 한 트랜잭션에서 다루는 본보기다.
+// 잔액 = 원장의 산 수량(kit.Units) − 쓴 양(coin_spent). 사용자 줄을 먼저 잠가서
+// 같은 사용자의 다른 쓰기, 키트의 지급·환불과 차례로 일어난다(동시에 두 번 써도 잔액을 넘지 않는다).
+func spendCoins(ctx context.Context, db *pgxpool.Pool, kit *iapkit.Kit, user int64, amount int) (left int, err error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	// 잠금 순서: 사용자 줄이 늘 먼저다
+	if err = kit.LockUser(ctx, tx, user); err != nil {
+		return 0, err
+	}
+	bought, err := kit.Units(ctx, tx, user, "")
+	if err != nil {
+		return 0, err
+	}
+	var spent int
+	if err = tx.QueryRow(ctx, `INSERT INTO coin_spent(user_id) VALUES ($1) ON CONFLICT (user_id) DO UPDATE SET user_id = EXCLUDED.user_id RETURNING spent`, user).Scan(&spent); err != nil {
+		return 0, err
+	}
+	// 환불로 산 수량이 줄면 잔액이 음수일 수 있다. 그때는 더 쓰지 못한다(이미 쓴 것을 어떻게 할지는 앱이 정한다)
+	if bought-spent < amount {
+		return bought - spent, errNotEnough
+	}
+	if _, err = tx.Exec(ctx, `UPDATE coin_spent SET spent = spent + $2 WHERE user_id = $1`, user, amount); err != nil {
+		return 0, err
+	}
+	return bought - spent - amount, tx.Commit(ctx)
+}
+
+// spend는 POST /spend {"amount":60} 이다. 응답 200 {"left":40}, 모자라면 409 {"error":"...", "left":n}
+func spend(db *pgxpool.Pool, kit *iapkit.Kit) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, ok := kit.Auth(w, r)
+		if !ok {
+			return
+		}
+		var in struct {
+			Amount int `json:"amount"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || in.Amount <= 0 {
+			http.Error(w, `{"error":"amount는 1 이상"}`, http.StatusBadRequest)
+			return
+		}
+		left, err := spendCoins(r.Context(), db, kit, user, in.Amount)
+		switch {
+		case errors.Is(err, errNotEnough):
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error(), "left": left})
+		case err != nil:
+			http.Error(w, `{"error":"db"}`, http.StatusInternalServerError)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{"left": left})
+		}
+	}
 }
