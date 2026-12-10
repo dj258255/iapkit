@@ -64,6 +64,8 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 - 오류는 `{"error":{"code","message"}}`. 코드와 상태는 `docs/server.md`와 같다
 - 요청 본문은 1MiB까지. 넘으면 400(Go판의 `MaxBytesReader`와 같다). 구글 알림은 본문을 읽기 전에 인증부터 한다
 
+붙인 앱의 전체 예: [`example/`](example/README.md)(가짜 스토어, `X-User` 인증, 코인 쓰기, curl 순서, 시험)
+
 ## 지급 후 앱 쪽 처리: 원장을 읽는 `IapLedger`
 
 이벤트로 지급을 알려 주지 않는다. 지급·회수 경로가 여러 갈래(제출, 알림이 먼저 온 경우, 대상을 나중에 채움, 환불, 애플의 환불 되돌림, 상한 넘김)라서 "정확히 한 번, 정확한 증감"을 보장하는 이벤트를 만들기 어렵다.
@@ -154,6 +156,7 @@ TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/db?sslmode=disable' ./gradlew 
 - `ExampleFlowTest`: Go `example/app_test.go`와 같은 흐름
 - `ShelfTest`: 대상·상한이 있는 앱(결제 의도, 상한 넘김 환불, 다른 계정 결제, 탈퇴한 계정, 동시 제출, 확인 재시도, 환불 알림과 되돌림)
 - `LedgerWalletTest`: 앱이 원장에서 잔액을 만드는 법
+- `example/`의 `ExampleAppTest`: 예제 서버의 전체 흐름(`./gradlew test`가 함께 돈다)
 - `SubscriptionFlowTest`: 구독 갱신·유예·해지 예약·만료·환불·복원, 알림이 먼저 오는 경우, 알림 재시도, 대조의 확인 표시
 - `FeaturesTest`: 구매 내역·사업자 정보, 갱신 예정 고지, 보관 기간 삭제, 한도 쉬기, 빠진 알림·환불 메우기, 경보, 단계 마감, 운영자 경로
 - `AppleOwnershipTest`: 가족 공유 등 본인 것이 아닌 거래는 지급하지 않는다(거래 조회와 구독 상태 조회 모두)

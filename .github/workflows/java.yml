@@ -1,11 +1,11 @@
 name: java
 
-# Java(Spring Boot) 판 시험. java/ 아래(와 같이 쓰는 migrations/)가 바뀔 때만 돈다
+# Java(Spring Boot) 판 시험. java/ 아래, 같이 쓰는 migrations/, 같은 DB를 함께 쓰는 확인(cross-check.sh)에 쓰는 Go 예제와 키트가 바뀔 때 돈다
 on:
   push:
-    paths: ['java/**', 'migrations/**', '.github/workflows/java.yml']
+    paths: ['java/**', 'migrations/**', '*.go', 'iap/**', 'example/**', 'go.mod', 'go.sum', '.github/workflows/java.yml']
   pull_request:
-    paths: ['java/**', 'migrations/**', '.github/workflows/java.yml']
+    paths: ['java/**', 'migrations/**', '*.go', 'iap/**', 'example/**', 'go.mod', 'go.sum', '.github/workflows/java.yml']
 
 jobs:
   test:
@@ -37,3 +37,14 @@ jobs:
         env:
           TEST_DATABASE_URL: postgres://test:test@localhost:5432/test?sslmode=disable
         run: ./gradlew test --console=plain
+      # Go판과 Java판 예제 서버를 같은 DB에 번갈아, 또 동시에 붙여 본다(java/example/cross-check.sh)
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: 예제 jar 만들기
+        run: ./gradlew :example:bootJar --console=plain
+      - name: Go판과 Java판이 같은 DB를 쓰는지
+        working-directory: .
+        env:
+          CROSS_DB_URL: postgres://test:test@localhost:5432
+        run: java/example/cross-check.sh
