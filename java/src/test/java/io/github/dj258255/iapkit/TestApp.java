@@ -21,7 +21,9 @@ public class TestApp {
     IapCatalog catalog() {
         return new IapCatalog(
                 List.of(new IapCatalog.Subscription("apple", "com.example.pro", "pro"), new IapCatalog.Subscription("google", "com.example.pro", "pro")),
-                List.of(new IapCatalog.OneTime("apple", "com.example.coins.100", 100), new IapCatalog.OneTime("google", "com.example.coins.100", 100)),
+                List.of(new IapCatalog.OneTime("apple", "com.example.coins.100", 100), new IapCatalog.OneTime("google", "com.example.coins.100", 100),
+                        new IapCatalog.OneTime("apple", "com.example.shelf.1", 1), new IapCatalog.OneTime("google", "com.example.shelf.1", 1),
+                        new IapCatalog.OneTime("apple", "com.example.shelf.3", 3), new IapCatalog.OneTime("google", "com.example.shelf.3", 3)),
                 List.of(new IapCatalog.Plan("apple", "com.example.pro", "", "month")));
     }
 

@@ -18,7 +18,6 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
@@ -43,6 +42,31 @@ public class IapController {
         this.json = json;
     }
 
+    /** 본문 한도(Go판 http.MaxBytesReader 1<<20과 같다). 넘으면 400 bad_request */
+    static final int MAX_BODY = 1 << 20;
+
+    /** Content-Length가 한도를 넘으면 읽지 않고 거절하고, 읽을 때도 한도+1바이트까지만 읽는다 */
+    byte[] readBody(HttpServletRequest req) {
+        if (req.getContentLengthLong() > MAX_BODY) throw service.bad();
+        try {
+            byte[] data = req.getInputStream().readNBytes(MAX_BODY + 1);
+            if (data.length > MAX_BODY) throw service.bad();
+            return data;
+        } catch (IOException e) {
+            throw service.bad();
+        }
+    }
+
+    <T> T decode(HttpServletRequest req, Class<T> type) {
+        try {
+            T v = json.readValue(readBody(req), type);
+            if (v == null) throw service.bad();
+            return v;
+        } catch (IOException e) {
+            throw service.bad();
+        }
+    }
+
     private long user(HttpServletRequest req) {
         return users.resolve(req).orElseThrow(() -> service.keyed(401, "unauthorized", "unauthorized"));
     }
@@ -57,20 +81,23 @@ public class IapController {
     ResponseEntity<Object> me(HttpServletRequest req) { return reply(service.me(user(req))); }
 
     @PostMapping("/iap/purchases")
-    ResponseEntity<Object> submit(HttpServletRequest req, @RequestBody IapService.SubmitRequest body) {
-        return reply(service.submit(user(req), body));
+    ResponseEntity<Object> submit(HttpServletRequest req) {
+        long user = user(req);
+        return reply(service.submit(user, decode(req, IapService.SubmitRequest.class)));
     }
 
     @PostMapping("/iap/intent")
-    ResponseEntity<Object> intent(HttpServletRequest req, @RequestBody IapService.IntentRequest body) {
-        return reply(service.intent(user(req), body));
+    ResponseEntity<Object> intent(HttpServletRequest req) {
+        long user = user(req);
+        return reply(service.intent(user, decode(req, IapService.IntentRequest.class)));
     }
 
     public record ReleaseRequest(String reservation) {}
 
     @PostMapping("/iap/intent/release")
-    ResponseEntity<Void> release(HttpServletRequest req, @RequestBody ReleaseRequest body) {
-        service.release(user(req), body.reservation());
+    ResponseEntity<Void> release(HttpServletRequest req) {
+        long user = user(req);
+        service.release(user, decode(req, ReleaseRequest.class).reservation());
         return ResponseEntity.noContent().build();
     }
 
@@ -101,8 +128,9 @@ public class IapController {
     public record ReadRequest(List<Long> ids, boolean all) {}
 
     @PostMapping("/iap/notices/read")
-    ResponseEntity<Object> noticesRead(HttpServletRequest req, @RequestBody ReadRequest body) {
+    ResponseEntity<Object> noticesRead(HttpServletRequest req) {
         long user = user(req);
+        ReadRequest body = decode(req, ReadRequest.class);
         if (body.ids() != null && body.ids().size() > 500) throw service.bad();
         if (body.all()) {
             service.ledger.jdbc.update("UPDATE iap_notices SET read_at=now() WHERE user_id=? AND read_at IS NULL", user);
@@ -114,26 +142,26 @@ public class IapController {
     }
 
     @PostMapping("/iap/notifications/apple")
-    ResponseEntity<Object> notifyApple(@RequestBody byte[] body) { return notify("apple", null, body); }
+    ResponseEntity<Object> notifyApple(HttpServletRequest req) { return notify("apple", req); }
 
     @PostMapping("/iap/notifications/google")
-    ResponseEntity<Object> notifyGoogle(HttpServletRequest req, @RequestBody byte[] body) {
-        return notify("google", req.getHeader(HttpHeaders.AUTHORIZATION), body);
+    ResponseEntity<Object> notifyGoogle(HttpServletRequest req) {
+        return notify("google", req);
     }
 
-    private ResponseEntity<Object> notify(String route, String authorization, byte[] body) {
+    private ResponseEntity<Object> notify(String route, HttpServletRequest req) {
         IapStore store = service.stores.get(route);
         if (store == null || !(store instanceof IapNoticeParser)) return ResponseEntity.status(404).build();
         if (route.equals("google")) {
             if (pushAuth == null) return ResponseEntity.status(404).build(); // 인증 설정이 없으면 구글 알림 경로를 열지 않는다
             try {
-                pushAuth.verify(authorization);
+                pushAuth.verify(req.getHeader(HttpHeaders.AUTHORIZATION)); // 본문을 읽기 전에 인증을 먼저 한다(Go판과 같은 순서)
             } catch (Exception e) {
                 notifications.countRejected(route, "auth");
                 throw service.keyed(401, "unauthorized", "unauthorized");
             }
         }
-        if (body.length > (1 << 20)) throw service.bad();
+        byte[] body = readBody(req);
         int status = notifications.receive(store, body);
         if (status == 400) throw service.bad();
         if (status == 500) throw new IapApiException(500, "iap_notification_unverified", "알림을 확인하지 못했어요");

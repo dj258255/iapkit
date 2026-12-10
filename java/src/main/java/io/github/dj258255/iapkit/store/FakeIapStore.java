@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** 시험용 스토어. 스토어에 "있는" 거래를 미리 넣어 두고 쓴다. 스레드에 안전하다. */
-public class FakeIapStore implements IapStore {
+public class FakeIapStore implements IapStore, IapNoticeParser {
     private final String route;
     private final String appId;
     /** Ref.id → 거래 */
@@ -78,6 +78,27 @@ public class FakeIapStore implements IapStore {
     public void confirm(Ref ref, String productId, boolean consume) {
         if (confirmError != null) throw confirmError;
         confirmed.add(ref.id());
+    }
+
+    /**
+     * 본문을 JSON으로 읽는다: {"id","type","targetKind","targetId","originalId","orderId","test","voided"}.
+     * {"bad":"signature"}는 서명 확인 실패(일반 예외), {"app":"other"}는 다른 앱, 읽을 수 없는 본문은 형식 오류.
+     */
+    @Override
+    public Notice parseNotice(byte[] body) {
+        com.fasterxml.jackson.databind.JsonNode n;
+        try {
+            n = new com.fasterxml.jackson.databind.ObjectMapper().readTree(body);
+        } catch (java.io.IOException e) {
+            throw new StoreException(StoreException.Type.BAD_NOTICE, "fake notice");
+        }
+        if (n == null || !n.isObject()) throw new StoreException(StoreException.Type.BAD_NOTICE, "fake notice");
+        if (n.has("bad")) throw new IllegalStateException("fake notice signature check failed");
+        if (n.has("app")) throw new StoreException(StoreException.Type.WRONG_APP, "fake notice");
+        if (!n.hasNonNull("id")) throw new StoreException(StoreException.Type.BAD_NOTICE, "fake notice");
+        Ref target = n.hasNonNull("targetId") ? new Ref(Kind.of(n.get("targetKind").asText()), n.get("targetId").asText()) : null;
+        return new Notice(route, n.get("id").asText(), n.path("type").asText(""), Env.PRODUCTION, java.time.Instant.now(), n.path("test").asBoolean(false),
+                target, n.path("originalId").asText(""), n.path("orderId").asText(""), n.path("voided").asBoolean(false));
     }
 
     /** 환불할 수 있는 스토어(구글)를 흉내 낸다. */
