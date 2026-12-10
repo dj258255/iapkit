@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** 시험용 스토어. 스토어에 "있는" 거래를 미리 넣어 두고 쓴다. 스레드에 안전하다. */
-public class FakeIapStore implements IapStore, IapNoticeParser {
+public class FakeIapStore implements IapStore, IapNoticeParser, IapNoticeHistory, IapVoidedLister {
     private final String route;
     private final String appId;
     /** Ref.id → 거래 */
@@ -19,6 +19,16 @@ public class FakeIapStore implements IapStore, IapNoticeParser {
     public volatile RuntimeException confirmError;
     /** confirm이 불린 Ref.id, 순서대로 */
     public final List<String> confirmed = new CopyOnWriteArrayList<>();
+    /** noticeHistory가 돌려줄 알림 */
+    public final List<Notice> history = new CopyOnWriteArrayList<>();
+    /** voided가 돌려줄 목록 */
+    public final List<VoidedPurchase> voidedList = new CopyOnWriteArrayList<>();
+    /** 값이 있으면 목록 조회(이력, 환불 목록)가 이 오류로 실패한다 */
+    public volatile RuntimeException listError;
+    /** 목록 조회가 불린 횟수 */
+    public final java.util.concurrent.atomic.AtomicInteger listCalls = new java.util.concurrent.atomic.AtomicInteger();
+    /** lookup·subscription이 불린 횟수 */
+    public final java.util.concurrent.atomic.AtomicInteger lookups = new java.util.concurrent.atomic.AtomicInteger();
     /** 조회가 이만큼 걸린다(느린 스토어, 동시 제출 시험용) */
     public volatile Duration delay = Duration.ZERO;
 
@@ -53,6 +63,7 @@ public class FakeIapStore implements IapStore, IapNoticeParser {
 
     @Override
     public Purchase lookup(Ref ref) {
+        lookups.incrementAndGet();
         slow();
         if (lookupError != null) throw lookupError;
         Purchase p = purchases.get(ref.id());
@@ -63,6 +74,7 @@ public class FakeIapStore implements IapStore, IapNoticeParser {
     /** purchases에서 원 거래 ID가 같은 것 중 만료가 가장 늦은 것 */
     @Override
     public Purchase subscription(String originalId) {
+        lookups.incrementAndGet();
         slow();
         if (lookupError != null) throw lookupError;
         Purchase best = null;
@@ -99,6 +111,28 @@ public class FakeIapStore implements IapStore, IapNoticeParser {
         Ref target = n.hasNonNull("targetId") ? new Ref(Kind.of(n.get("targetKind").asText()), n.get("targetId").asText()) : null;
         return new Notice(route, n.get("id").asText(), n.path("type").asText(""), Env.PRODUCTION, java.time.Instant.now(), n.path("test").asBoolean(false),
                 target, n.path("originalId").asText(""), n.path("orderId").asText(""), n.path("voided").asBoolean(false));
+    }
+
+    @Override
+    public History noticeHistory(java.time.Instant since) {
+        listCalls.incrementAndGet();
+        if (listError != null) throw listError;
+        List<PastNotice> out = new ArrayList<>();
+        for (Notice n : history) {
+            try {
+                out.add(new PastNotice(n, new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(java.util.Map.of("id", n.id()))));
+            } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+                throw new IllegalStateException(e);
+            }
+        }
+        return new History(out, 0);
+    }
+
+    @Override
+    public List<VoidedPurchase> voided(java.time.Instant since) {
+        listCalls.incrementAndGet();
+        if (listError != null) throw listError;
+        return new ArrayList<>(voidedList);
     }
 
     /** 환불할 수 있는 스토어(구글)를 흉내 낸다. */

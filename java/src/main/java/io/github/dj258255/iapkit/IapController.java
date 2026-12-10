@@ -80,6 +80,9 @@ public class IapController {
     @GetMapping("/iap/me")
     ResponseEntity<Object> me(HttpServletRequest req) { return reply(service.me(user(req))); }
 
+    @GetMapping("/iap/purchases")
+    ResponseEntity<Object> history(HttpServletRequest req) { return reply(service.purchases(user(req))); }
+
     @PostMapping("/iap/purchases")
     ResponseEntity<Object> submit(HttpServletRequest req) {
         long user = user(req);
@@ -169,7 +172,7 @@ public class IapController {
     }
 
     /** 이 컨트롤러의 오류를 Go판 오류 모양으로 바꾼다 */
-    @RestControllerAdvice(assignableTypes = IapController.class)
+    @RestControllerAdvice(assignableTypes = {IapController.class, IapAdminController.class})
     static class Errors {
         private final IapRules rules;
 

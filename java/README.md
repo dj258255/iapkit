@@ -18,7 +18,7 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
    - `IapUserResolver`(필수): `HttpServletRequest` → `Optional<Long>`. 비면 401
    - `IapCatalog`: 파는 상품(구독, 한 번 사는 상품, 요금제). 켤 때마다 `ON CONFLICT DO NOTHING`으로 없는 줄만 넣는다
    - `IapRules`: 대상·상한·문구. 없으면 대상 없는 앱(`IapRules.none()`)
-   - `IapAdminCheck`: 운영자 확인. 받아 두기만 했다(운영자 경로는 아직 없다)
+   - `IapAdminCheck`: 운영자 확인(`HttpServletRequest` → boolean). 없으면 `/admin/iap/*`는 모두 404
 5. 스토어: 아래 설정으로 실제 스토어를 켜거나, 앱이 `IapStore` 빈을 직접 준다(시험은 `FakeIapStore`)
 
 ```java
@@ -45,6 +45,8 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 | `migrate` | 시작할 때 마이그레이션을 돌린다 | true |
 | `worker` | 1분마다 정기 대조를 돌린다 | true |
 | `allow-sandbox` | 샌드박스 거래에도 지급(TestFlight, 심사). 켜 두면 결제하지 않은 사람도 권한을 받는다 | false |
+| `seller-json` | 앱에 보여 줄 사업자 정보(JSON 객체: name, owner, address, phone, email, bizNo, saleNo, host). 없으면 환경 변수 `IAP_SELLER_JSON`. 저장소에 적지 않는다 | |
+| `renewal-notice-days` | 갱신일 며칠 전부터 연 구독에 갱신 예정 고지(T4)를 쓰는지. 2~60 밖이면 14 | 14 |
 | `refund-daily-cap` | 24시간에 서버가 스토어에 요청하는 환불 상한. 0이면 환불하지 않는다 | 20 |
 | `users.table`, `users.id` | 사용자 테이블과 BIGINT 키 칸. 소문자·숫자·`_`만, 테이블에는 스키마(`app.members`)를 붙일 수 있다 | `users`, `id` |
 | `apple.key-p8`, `key-id`, `issuer-id`, `bundle-id`, `app-apple-id`, `root-certs`, `online-checks` | 애플. 앞의 넷이 모두 있어야 켜진다. 루트 인증서(.cer)는 앱이 직접 넣는다 | |
@@ -55,7 +57,9 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 
 ## HTTP 경로 (Go판과 같다)
 
-`GET /iap/me`, `POST /iap/intent`, `POST /iap/intent/release`, `POST /iap/purchases`, `GET /iap/notices`, `POST /iap/notices/read`, `POST /iap/notifications/apple`, `POST /iap/notifications/google`
+`GET /iap/me`, `GET /iap/purchases`, `POST /iap/intent`, `POST /iap/intent/release`, `POST /iap/purchases`, `GET /iap/notices`, `POST /iap/notices/read`, `POST /iap/notifications/apple`, `POST /iap/notifications/google`
+
+운영자 경로(`IapAdminCheck`가 true일 때만, 아니면 404): `GET /admin/iap/stats`, `GET /admin/iap/users/{id}`, `GET /admin/iap/lookup?order=`, `GET /admin/iap/monthly?month=YYYY-MM[&env=sandbox]`, `POST /admin/iap/purchases/{id}/resync`. 거래 ID·구매 토큰은 응답에 내지 않는다.
 
 - 오류는 `{"error":{"code","message"}}`. 코드와 상태는 `docs/server.md`와 같다
 - 요청 본문은 1MiB까지. 넘으면 400(Go판의 `MaxBytesReader`와 같다). 구글 알림은 본문을 읽기 전에 인증부터 한다
@@ -105,26 +109,36 @@ tx.execute(st -> {
 - 설정: 환경 변수(`IAP_*`) 대신 Spring 설정(`iapkit.*`)
 - 사용자 확인: `Kit.Auth` 함수 대신 `IapUserResolver`
 - 사용자 줄이 없으면 `lockUser`가 `IapUserNotFoundException`을 던지고 HTTP는 404(Go는 `pgx.ErrNoRows`가 404)
-- 정기 대조는 한 바퀴 안에서 단계별 마감 시각과 스토어 한도(429) 쉬기가 없다. 단순한 순차 처리다
+- 단계 마감은 항목 사이에서만 확인한다. 이미 시작한 스토어 호출은 끊지 못한다(Go판은 `context` 마감으로 끊는다)
+- 한도(429) 쉬기는 경로 하나에 한 값이다. Go판은 목록 조회(이력, 환불 목록)의 한도를 따로 센다. 애플 라이브러리 오류에는 `Retry-After`가 없어 애플은 기본 1분만 쉰다
+- 경보는 `OnAlert` 함수 대신 Spring 이벤트 `IapAlertEvent`로 발행한다(`@EventListener`로 받는다). 로그에는 "iap alert:"로 남는다
 - 스토어 호출에 15초 제한을 요청 단위로 걸지 않았다(구글 어댑터는 10초 연결·읽기 제한, 애플은 라이브러리 기본)
 - 정기 대조는 세션 advisory lock(`iapkit.sweep`, Go와 같은 이름)을 잡은 한 서버만 돈다. Go 서버와 Java 서버가 섞여 있어도 한쪽만 돈다
 - 요청 JSON을 읽는 규칙은 Jackson이다. 예: `units`에 `1.0`을 주면 Go는 거절하고 Jackson은 받는다(시험하지 않음)
 
+## 옮긴 것(Go판에만 있던 것)
+
+- `GET /iap/purchases`(구매 내역)와 사업자 정보(`/iap/me`의 `seller`)
+- 스토어 목록으로 빠진 알림·환불 메우기(`IapNoticeHistory`: 애플 알림 이력, `IapVoidedLister`: 구글 무효 구매 목록). 6시간에 한 번, 실패하면 15분 뒤
+- 갱신 예정 고지(T4, 연 구독만, 6시간에 한 번 찾고 같은 갱신은 한 번만 쓴다)
+- 보관 기간 지난 기록 삭제(탈퇴한 사람의 5년 지난 기록, 하루에 한 번, 1000줄씩)
+- 경보(`IapAlertEvent`, 종류마다 한 시간에 한 번)와 설정 문제 경보(구글 알림 인증 없음, 스토어 설정 일부만 있음)
+- 스토어 한도(429) 쉬기(`StoreException.Type.RATE_LIMITED`. 쉬는 동안 부르지 않고 시도 횟수도 쓰지 않는다), 단계 마감
+- 운영자 경로 5개
+
 ## 옮기지 않은 것
 
-- `GET /iap/purchases`(구매 내역), 사업자 정보(`seller`, `IAP_SELLER_JSON`)
-- 운영자 경로 전부(`/admin/iap/*`: 통계, 사용자, 조회, 월별, 다시 묻기)와 `IapAdminCheck` 사용
-- 스토어 목록으로 빠진 알림·환불 메우기(애플 알림 이력, 구글 무효 구매 목록)
-- 갱신 예정 고지(T4), 보관 기간 지난 기록 삭제(`retention.go`), 환불 상한 경보와 모든 `iap alert` 경보, `OnAlert`
-- 알림 연결 시험(Probe), 알림 침묵 감지, 거절한 알림 로그 제한
-- 스토어 한도(429) 쉬기(`Rester`), 단계 마감
-- 책장한켠의 `Rules.Messages` 외 앱별 문구 연결 예시, `StoresFromEnv`의 설정 문제 경보
+- 알림 연결 시험(Probe: 애플 테스트 알림)과 그 실패 경보(`notificationProbeProblems`)
+- 거절한 알림 로그 제한(Go판의 `iapRejectLine`)
+- 책장한켠의 `Rules.Messages` 외 앱별 문구 연결 예시
 - 지급 이벤트(`IapGrantedEvent`)는 만들지 않기로 했다(위 `IapLedger`로 대신)
 
 ## 확인 안 된 것
 
 - 애플·구글과 실제로 통신한 적이 없다. 어댑터는 컴파일과 변환 규칙 단위 시험(`StoreAdaptersTest`)만 했다. 어댑터 안에 `확인 필요:` 주석으로 표시했다
   - 애플: `SignedDataVerifier` 생성자 인자 순서와 환경 처리, 운영 확인기가 샌드박스 JWS를 거부할 때의 오류로 가르는 방법, 운영에 거래가 없을 때 샌드박스로 넘기는 조건(404/`TRANSACTION_ID_NOT_FOUND`), 가격 단위, 알림의 환경 문자열
+  - 애플 알림 이력(`getNotificationHistory`의 인자와 쪽 나누기, 운영 401일 때 샌드박스만 쓰는 판정), 429 응답을 `APIException`의 상태 코드로 가르는 것
+  - 구글: 무효 구매 목록(`voidedpurchases.list`의 `type=1`과 시간 인자), 한도 오류(429, 403의 사유)를 가르는 것
   - 구글: `productsv2.getproductpurchasev2` 사용, 주문 조회(`orders.get`)의 `total`, 구독 acknowledge를 v1으로 하는 것, 환불의 `revoke=true`의 뜻, 무효 구매 알림의 `productType` 값(구독 1, 상품 2), Pub/Sub OIDC 확인이 Go판과 같은 검사인지
 - `FakeIapStore`로만 흐름을 시험했다. 구독 갱신·유예·해지 예약·만료·환불·되돌림·복원 흐름은 `SubscriptionFlowTest`가 Go 시험의 사례를 옮겨 확인한다(가짜 스토어라 스토어의 실제 응답 모양은 확인하지 않는다)
 - Testcontainers로 PostgreSQL을 띄우는 경로는 이 환경(Docker 꺼짐)에서 실행하지 못했다. `TEST_DATABASE_URL`이 있으면 그 DB를, 없고 Docker도 안 되면 DB 시험을 건너뛴다
@@ -141,5 +155,6 @@ TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/db?sslmode=disable' ./gradlew 
 - `ShelfTest`: 대상·상한이 있는 앱(결제 의도, 상한 넘김 환불, 다른 계정 결제, 탈퇴한 계정, 동시 제출, 확인 재시도, 환불 알림과 되돌림)
 - `LedgerWalletTest`: 앱이 원장에서 잔액을 만드는 법
 - `SubscriptionFlowTest`: 구독 갱신·유예·해지 예약·만료·환불·복원, 알림이 먼저 오는 경우, 알림 재시도, 대조의 확인 표시
+- `FeaturesTest`: 구매 내역·사업자 정보, 갱신 예정 고지, 보관 기간 삭제, 한도 쉬기, 빠진 알림·환불 메우기, 경보, 단계 마감, 운영자 경로
 - `AppleOwnershipTest`: 가족 공유 등 본인 것이 아닌 거래는 지급하지 않는다(거래 조회와 구독 상태 조회 모두)
 - `MigrationTest`, `ChecksTest`, `StoreAdaptersTest`, `BodyLimitTest`

@@ -21,9 +21,9 @@ import org.slf4j.LoggerFactory;
  * 구독은 subscriptionsv2, 한 번 사는 상품은 productsv2(getproductpurchasev2)로 조회한다.
  *
  * <p>실제 구글 서버로 시험하지 못했다. 문서로 확정하지 못한 호출은 "확인 필요" 주석으로 표시했다.
- * 옮기지 않은 것: 무효 구매 목록(voidedpurchases)으로 빠진 환불 메우기, 한도(429) 쉬기.
+ * 한도(429, 또는 403의 한도 사유)는 {@link StoreException.Type#RATE_LIMITED}로 올린다.
  */
-public class GoogleIapStore implements IapStore, IapNoticeParser, IapRefunder {
+public class GoogleIapStore implements IapStore, IapNoticeParser, IapRefunder, IapVoidedLister {
     private static final Logger log = LoggerFactory.getLogger(GoogleIapStore.class);
     private static final String ACKNOWLEDGED = "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED";
 
@@ -47,7 +47,29 @@ public class GoogleIapStore implements IapStore, IapNoticeParser, IapRefunder {
         return new Ref(kind, proof);
     }
 
+    private static final java.util.Set<String> LIMIT_REASONS = java.util.Set.of("rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded");
+
+    /** 한도 초과면 쉴 시각을 담은 예외를, 아니면 null. 일부 API는 429 대신 403에 한도 사유를 쓴다 */
+    static StoreException rateLimit(String what, IOException e) {
+        if (!(e instanceof GoogleJsonResponseException g)) return null;
+        boolean limited = g.getStatusCode() == 429;
+        if (!limited && g.getStatusCode() == 403 && g.getDetails() != null && g.getDetails().getErrors() != null) {
+            limited = g.getDetails().getErrors().stream().anyMatch(it -> LIMIT_REASONS.contains(it.getReason()));
+        }
+        if (!limited) return null;
+        long after = 0;
+        try {
+            Object h = g.getHeaders() == null ? null : g.getHeaders().getRetryAfter();
+            if (h != null) after = Long.parseLong(h.toString().trim());
+        } catch (RuntimeException ignored) {
+            // 날짜 형식 등 읽을 수 없으면 모름(1분)
+        }
+        return StoreException.rateLimited("google " + what + ": rate limited", StoreException.restUntil(after, Instant.now()), e);
+    }
+
     private StoreException fail(String what, IOException e) {
+        StoreException limited = rateLimit(what, e);
+        if (limited != null) return limited;
         if (e instanceof GoogleJsonResponseException g && (g.getStatusCode() == 404 || g.getStatusCode() == 410)) {
             return new StoreException(StoreException.Type.NOT_FOUND, "google " + what + ": not found", e);
         }
@@ -204,6 +226,8 @@ public class GoogleIapStore implements IapStore, IapNoticeParser, IapRefunder {
                 throw new IllegalArgumentException("google 확인: 종류 " + ref.kind() + ", 소비 " + consume + "는 맞지 않는 조합");
             }
         } catch (IOException e) {
+            StoreException limited = rateLimit("confirm", e);
+            if (limited != null) throw limited;
             throw new StoreException(StoreException.Type.UNAVAILABLE, "google confirm " + productId + " failed: " + e.getClass().getSimpleName(), e);
         }
     }
@@ -214,8 +238,47 @@ public class GoogleIapStore implements IapStore, IapNoticeParser, IapRefunder {
         try {
             api.orders().refund(packageName, orderId).setRevoke(true).execute(); // 확인 필요: revoke=true가 소비한 상품의 권한 회수까지 뜻하는지
         } catch (IOException e) {
+            StoreException limited = rateLimit("refund", e);
+            if (limited != null) throw limited;
             throw new StoreException(StoreException.Type.UNAVAILABLE, "google refund " + orderId + " failed: " + e.getClass().getSimpleName(), e);
         }
+    }
+
+    /** 한 번에 넘길 쪽 수의 상한(한 쪽에 최대 1000건). 넘은 쪽은 이번에 받지 않는다 */
+    static final int VOIDED_PAGES = 20;
+
+    /**
+     * 구글이 since 이후에 환불·취소한 구매(구독 포함). 구글이 주는 목록은 최근 30일까지다.
+     * 확인 필요: voidedpurchases.list의 type=1(구독 포함)과 시간 인자(밀리초)의 의미는 문서로만 확인했고 실제 호출은 하지 못했다.
+     */
+    @Override
+    public java.util.List<VoidedPurchase> voided(Instant since) {
+        Instant now = Instant.now();
+        Instant limit = now.minus(java.time.Duration.ofDays(30)).plus(java.time.Duration.ofHours(1));
+        if (since.isBefore(limit)) since = limit;
+        java.util.List<VoidedPurchase> out = new java.util.ArrayList<>();
+        String token = null;
+        try {
+            for (int page = 0; page < VOIDED_PAGES; page++) {
+                var req = api.purchases().voidedpurchases().list(packageName)
+                        .setStartTime(since.toEpochMilli()).setEndTime(now.toEpochMilli()).setMaxResults(1000L).setType(1);
+                if (token != null) req.setToken(token);
+                var rsp = req.execute();
+                if (rsp.getVoidedPurchases() != null) {
+                    for (var v : rsp.getVoidedPurchases()) {
+                        if (v == null || v.getPurchaseToken() == null || v.getPurchaseToken().isEmpty()) continue;
+                        out.add(new VoidedPurchase(v.getPurchaseToken(), v.getOrderId() == null ? "" : v.getOrderId(),
+                                v.getVoidedTimeMillis() == null ? null : Instant.ofEpochMilli(v.getVoidedTimeMillis())));
+                    }
+                }
+                if (rsp.getTokenPagination() == null || rsp.getTokenPagination().getNextPageToken() == null
+                        || rsp.getTokenPagination().getNextPageToken().isEmpty()) break;
+                token = rsp.getTokenPagination().getNextPageToken();
+            }
+        } catch (IOException e) {
+            throw fail("voided list", e);
+        }
+        return out;
     }
 
     /** Pub/Sub 푸시 본문({message:{data(base64), messageId}})을 푼다. 인증은 컨트롤러가 먼저 한다(IapPushAuth) */

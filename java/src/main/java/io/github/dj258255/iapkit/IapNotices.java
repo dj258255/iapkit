@@ -149,4 +149,25 @@ class IapNotices {
         Integer n = ledger.jdbc.queryForObject("SELECT count(*)::int FROM iap_notices WHERE user_id=? AND read_at IS NULL AND (? OR env='production')", Integer.class, user, allowSandbox);
         return n == null ? 0 : n;
     }
+
+    /**
+     * 곧 갱신될 연 구독에 갱신 예정 고지(T4)를 쓴다. 쓴 줄 수를 돌려준다(Go판 iapNoteRenewals).
+     * 대상: 주인이 있고, 이용 중(paid)이고, 자동 갱신이 켜져 있고, 유예 중이 아니고, 만료일(다음 결제일)이 앞으로 days일 안이고,
+     * 요금제 주기가 연인 구독. 월 구독과 주기를 모르는 요금제(iap_plans에 줄이 없음)는 보내지 않는다.
+     * 유일 키에 만료일이 들어 있어서 갱신될 때마다 한 번씩 쓰인다. 해지했다가 다시 켜도 같은 갱신이면 다시 쓰지 않는다.
+     */
+    int noteRenewals(Instant now, int days) {
+        return ledger.jdbc.update("""
+                INSERT INTO iap_notices (user_id, kind, template, params, env, dedupe_key)
+                SELECT s.user_id, 'renewal_upcoming', 'T4',
+                    jsonb_build_object('route', s.route, 'productId', s.product_id, 'period', 'year',
+                        'expiresAt', to_char(s.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')),
+                    s.env,
+                    'renewal_upcoming:' || s.route || ':' || s.original_id || ':' || to_char(s.expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')
+                FROM iap_subscriptions s
+                JOIN iap_plans pl ON pl.route=s.route AND pl.product_id=s.product_id AND pl.plan_id=s.plan_id AND pl.period='year'
+                WHERE s.user_id IS NOT NULL AND s.state='paid' AND s.auto_renew AND s.grace_until IS NULL
+                  AND s.expires_at > ? AND s.expires_at <= ?::timestamptz + make_interval(days => ?)
+                ON CONFLICT (user_id, dedupe_key) DO NOTHING""", IapLedger.ts(now), IapLedger.ts(now), days);
+    }
 }

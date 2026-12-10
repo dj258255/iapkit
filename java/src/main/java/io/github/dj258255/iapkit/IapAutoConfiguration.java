@@ -8,6 +8,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -48,19 +49,46 @@ public class IapAutoConfiguration {
     IapLedger iapLedger(JdbcTemplate jdbc, IapUsers users, IapProperties props) { return new IapLedger(jdbc, users, props.isAllowSandbox()); }
 
     @Bean
-    IapService iapService(IapLedger ledger, PlatformTransactionManager txm, IapRules rules, IapProperties props, ObjectProvider<IapStore> stores, ObjectMapper json) {
+    IapService iapService(IapLedger ledger, PlatformTransactionManager txm, IapRules rules, IapProperties props, ObjectProvider<IapStore> stores, ObjectMapper json,
+                          ObjectProvider<IapPushAuth> pushAuth) {
         Map<String, IapStore> byRoute = new LinkedHashMap<>();
         stores.orderedStream().forEach(s -> byRoute.put(s.route(), s));
         IapService svc = new IapService(ledger, new TransactionTemplate(txm), rules, props, byRoute, json);
         svc.sync = new IapSync(svc);
+        svc.configProblems = configProblems(props, byRoute, pushAuth.getIfAvailable() != null);
+        for (String p : svc.configProblems) LoggerFactory.getLogger(IapAutoConfiguration.class).error("iap alert: {}", p);
         return svc;
+    }
+
+    /** 켤 때 찾은 설정 문제(Go판의 iapConfigProblems). 경보와 운영자 통계에 나온다 */
+    static java.util.List<String> configProblems(IapProperties props, Map<String, IapStore> stores, boolean hasPushAuth) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        IapProperties.Apple a = props.getApple();
+        int apple = count(a.getKeyP8(), a.getKeyId(), a.getIssuerId(), a.getBundleId());
+        if (apple > 0 && apple < 4) out.add("apple store settings incomplete (key-p8, key-id, issuer-id, bundle-id are all required): apple route is off");
+        IapProperties.Google g = props.getGoogle();
+        int google = count(g.getKeyJson(), g.getPackageName());
+        if (google == 1) out.add("google store settings incomplete (key-json and package-name are both required): google route is off");
+        if (stores.containsKey("google") && !hasPushAuth) {
+            // 구글 알림 주소가 열리지 않는다. 환불·갱신은 6시간마다 도는 메우기와 구독 재조회로만 따라온다
+            out.add("google push auth not configured (iapkit.google.push-audience, push-email): google notifications route is off");
+        }
+        return java.util.List.copyOf(out);
+    }
+
+    private static int count(String... v) {
+        int n = 0;
+        for (String s : v) if (s != null && !s.isBlank()) n++;
+        return n;
     }
 
     @Bean
     IapNotifications iapNotifications(IapService svc) { return new IapNotifications(svc); }
 
     @Bean
-    IapWorker iapWorker(IapService svc, IapNotifications notifications, DataSource ds) { return new IapWorker(svc, notifications, ds); }
+    IapWorker iapWorker(IapService svc, IapNotifications notifications, DataSource ds, org.springframework.context.ApplicationEventPublisher events) {
+        return new IapWorker(svc, notifications, ds, events::publishEvent);
+    }
 
     /** 앱이 제공한 IapUserResolver. 없으면 모든 요청이 401이다 */
     @Bean
@@ -68,6 +96,13 @@ public class IapAutoConfiguration {
     IapController iapController(IapService svc, IapNotifications notifications, ObjectProvider<IapUserResolver> users,
                                 ObjectProvider<IapPushAuth> pushAuth, ObjectMapper json) {
         return new IapController(svc, notifications, users.getIfAvailable(() -> req -> java.util.Optional.empty()), pushAuth.getIfAvailable(), json);
+    }
+
+    /** 운영자 경로. IapAdminCheck 빈이 없으면 모든 요청이 404다 */
+    @Bean
+    @ConditionalOnWebApplication
+    IapAdminController iapAdminController(IapService svc, IapNotifications notifications, ObjectProvider<IapAdminCheck> admin) {
+        return new IapAdminController(svc, notifications, admin.getIfAvailable());
     }
 
     @Bean

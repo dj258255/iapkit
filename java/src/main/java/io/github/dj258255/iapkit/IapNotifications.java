@@ -90,6 +90,10 @@ class IapNotifications {
         try {
             r = processInner(n);
         } catch (RuntimeException e) {
+            if (svc.rest.note(n.route(), e)) {
+                // 스토어가 한도에 걸렸다. 이 알림의 실패가 아니니 결과도 시도 횟수도 남기지 않고 쉬기가 끝난 뒤 다시 한다
+                return new String[] {"rested", "스토어 한도 초과로 쉬는 중"};
+            }
             log.warn("iap notification failed: route={} id={} err={}", n.route(), n.id(), e.toString());
             r = new String[] {"failed", String.valueOf(e.getMessage())};
         }
@@ -124,5 +128,14 @@ class IapNotifications {
         if (kind == Kind.SUBSCRIPTION && !n.originalId().isEmpty()) notes.add(svc.sync.syncSubscription(store, n.originalId()));
         notes.add(svc.sync.syncPurchase(store, new Ref(kind, n.targetId())));
         return new String[] {"processed", String.join("; ", notes)};
+    }
+
+    /** 밀린 일의 숫자(Go판 iapBacklog). DB에서 세는 값에 서버가 들고 있는 값(설정 문제, 환불 상한, 거절한 알림 수)을 더한다 */
+    Map<String, Object> backlog() {
+        Map<String, Object> b = IapBacklog.now(ledger().jdbc);
+        if (!svc.configProblems.isEmpty()) b.put("configProblems", svc.configProblems);
+        b.put("refundDailyCap", svc.props.getRefundDailyCap());
+        if (!rejected.isEmpty()) b.put("rejectedNotificationsSinceStart", new java.util.TreeMap<>(rejected));
+        return b;
     }
 }
