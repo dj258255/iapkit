@@ -38,6 +38,25 @@ public class Purchase {
     public long priceMilli;
     /** ISO 3166-1 두 글자. 모르면 빈 값 */
     public String country = "";
+    // 아래는 구독 예외 상황(이슈 #12~#14, #49)이다. 지급 판단에 쓰지 않는다. 기록과 고지, 운영 통계용이다
+
+    /** 결제 재시도 중(애플 billing retry, 구글 계정 보류). 권한은 없다(state는 INACTIVE). subscription()으로 물었을 때만 믿는다 */
+    public boolean billingRetry;
+    /** 이 회차에 적용된 혜택(OFFER_FREE_TRIAL 등). 없으면 빈 값 */
+    public String offerKind = "";
+    /** 가격 변경 동의 상태(PRICE_CHANGE_PENDING 등). 없으면 빈 값 */
+    public String priceChange = "";
+    /** 동의 기한 또는 새 가격이 적용될 예정 시각. 모르면 null */
+    public Instant priceChangeDeadline;
+
+    /** 구독 회차에 적용된 혜택(offerKind). DB의 offer_kind 칸에 이 문자열이 그대로 들어간다 */
+    public static final String OFFER_FREE_TRIAL = "free_trial";
+    public static final String OFFER_INTRO_PRICE = "intro_price";
+    public static final String OFFER_PROMOTION = "promotion";
+    /** 가격 변경 동의 상태(priceChange). DB의 price_change 칸에 이 문자열이 그대로 들어간다 */
+    public static final String PRICE_CHANGE_PENDING = "pending";
+    public static final String PRICE_CHANGE_AGREED = "agreed";
+    public static final String PRICE_CHANGE_NOTIFIED = "notified";
 
     public Purchase copy() {
         Purchase p = new Purchase();
@@ -47,6 +66,7 @@ public class Purchase {
         p.expiresAt = expiresAt; p.revokedAt = revokedAt; p.graceUntil = graceUntil; p.autoRenew = autoRenew;
         p.acknowledged = acknowledged; p.consumed = consumed; p.linkedId = linkedId; p.currency = currency;
         p.priceMilli = priceMilli; p.country = country;
+        p.billingRetry = billingRetry; p.offerKind = offerKind; p.priceChange = priceChange; p.priceChangeDeadline = priceChangeDeadline;
         return p;
     }
 }
