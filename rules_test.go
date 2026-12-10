@@ -141,3 +141,35 @@ func TestIAPCommonErrorContract(t *testing.T) {
 		}
 	}
 }
+
+// 한국어·영어 기본 문구 묶음의 키가 같고 비어 있지 않다. Locale 기본(빈 값)은 한국어 그대로다
+func TestIAPDefaultMessagesLocales(t *testing.T) {
+	for k := range DefaultMessages {
+		if DefaultMessagesEN[k] == "" {
+			t.Errorf("영어 묶음에 %q 없음", k)
+		}
+	}
+	for k, v := range DefaultMessagesEN {
+		if v == "" || DefaultMessages[k] == "" {
+			t.Errorf("한국어 묶음에 %q 없음 또는 빈 문구", k)
+		}
+	}
+	for k := range DefaultMessages {
+		if got := (Rules{}).message(k); got != DefaultMessages[k] {
+			t.Errorf("기본 Locale이 한국어가 아님: %q", k)
+		}
+		if got := (Rules{Locale: "ko"}).message(k); got != DefaultMessages[k] {
+			t.Errorf("ko: %q", k)
+		}
+		if got := (Rules{Locale: "fr"}).message(k); got != DefaultMessages[k] {
+			t.Errorf("모르는 Locale은 한국어: %q", k)
+		}
+		if got := (Rules{Locale: "en"}).message(k); got != DefaultMessagesEN[k] {
+			t.Errorf("en: %q", k)
+		}
+	}
+	// 앱이 준 문구가 영어 묶음보다 앞선다
+	if got := (Rules{Locale: "en", Messages: map[string]string{"unauthorized": "x"}}).message("unauthorized"); got != "x" {
+		t.Errorf("Messages 우선 아님: %q", got)
+	}
+}

@@ -19,9 +19,20 @@ public class IapProperties {
     private String sellerJson;
     /** 갱신일 며칠 전부터 연 구독에 갱신 예정 고지(T4)를 쓸지. 2~60, 기본 14(한국). 벗어나면 14 */
     private int renewalNoticeDays = 14;
+    private final Messages messages = new Messages();
     private final Users users = new Users();
     private final Apple apple = new Apple();
     private final Google google = new Google();
+
+    public Messages getMessages() { return messages; }
+
+    /** 오류 문구 설정(iapkit.messages.*) */
+    public static class Messages {
+        /** 기본 오류 문구의 언어. ko(기본) 또는 en. 서버 하나가 한 언어를 쓴다. 앱이 IapRules 빈을 직접 만들면 Builder.locale로 정한다 */
+        private String locale = "ko";
+        public String getLocale() { return locale; }
+        public void setLocale(String v) { locale = v; }
+    }
 
     /** 애플 App Store Server API. 키·번들 ID가 모두 있어야 애플 경로가 생긴다 */
     public static class Apple {

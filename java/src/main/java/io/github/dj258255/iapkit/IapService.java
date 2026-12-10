@@ -59,6 +59,9 @@ public class IapService {
     /** 켤 때 찾은 설정 문제. 경보와 운영자 통계에 나온다 */
     volatile List<String> configProblems = List.of();
 
+    /** 운영 지표(이슈 #52). 자동 설정이 채운다. 없으면 아무 일도 하지 않는다 */
+    volatile IapMetrics metrics = IapMetrics.NOOP;
+
     private final Map<Object, long[]> hits = new HashMap<>(); // user → {창 시작 ms, 횟수}
 
     public IapService(IapLedger ledger, TransactionTemplate tx, IapRules rules, IapProperties props, Map<String, IapStore> stores, ObjectMapper json) {

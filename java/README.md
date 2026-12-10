@@ -46,6 +46,7 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 | `worker` | 1분마다 정기 대조를 돌린다 | true |
 | `allow-sandbox` | 샌드박스 거래에도 지급(TestFlight, 심사). 켜 두면 결제하지 않은 사람도 권한을 받는다 | false |
 | `seller-json` | 앱에 보여 줄 사업자 정보(JSON 객체: name, owner, address, phone, email, bizNo, saleNo, host). 없으면 환경 변수 `IAP_SELLER_JSON`. 저장소에 적지 않는다 | |
+| `messages.locale` | 기본 오류 문구의 언어. `ko` 또는 `en`(Go판 `Rules.Locale`, 같은 영어 문구). 모르는 값은 `ko`. 앱이 `IapRules` 빈을 직접 만들면 이 설정은 쓰이지 않고 `IapRules.builder().locale("en")`로 정한다 | `ko` |
 | `renewal-notice-days` | 갱신일 며칠 전부터 연 구독에 갱신 예정 고지(T4)를 쓰는지. 2~60 밖이면 14 | 14 |
 | `refund-daily-cap` | 24시간에 서버가 스토어에 요청하는 환불 상한. 0이면 환불하지 않는다 | 20 |
 | `users.table`, `users.id` | 사용자 테이블과 키 칸. 소문자·숫자·`_`만, 테이블에는 스키마(`app.members`)를 붙일 수 있다 | `users`, `id` |
@@ -114,6 +115,7 @@ tx.execute(st -> {
 - 사용자 줄이 없으면 `lockUser`가 `IapUserNotFoundException`을 던지고 HTTP는 404(Go는 `pgx.ErrNoRows`가 404)
 - 단계 마감은 항목 사이에서만 확인한다. 이미 시작한 스토어 호출은 끊지 못한다(Go판은 `context` 마감으로 끊는다)
 - 한도(429) 쉬기는 경로 하나에 한 값이다. Go판은 목록 조회(이력, 환불 목록)의 한도를 따로 센다. 애플 라이브러리 오류에는 `Retry-After`가 없어 애플은 기본 1분만 쉰다
+- 운영 지표는 `Kit.Metrics` 대신 Micrometer로 낸다. 앱에 `MeterRegistry` 빈(예: `spring-boot-starter-actuator`)이 있을 때만 켜지고, 없으면 지표는 없다. Micrometer는 선택 의존성이라 키트가 끌어오지 않는다. 앱이 `IapMetrics` 빈을 직접 주면 그것을 쓴다. 이름은 Go와 같은 뜻의 점 표기(`iapkit.verify.requests` 등)이고, Prometheus로 내보내면 Go와 같은 글자(`iapkit_verify_requests_total`)가 된다(`docs/spec.md` 13장)
 - 경보는 `OnAlert` 함수 대신 Spring 이벤트 `IapAlertEvent`로 발행한다(`@EventListener`로 받는다). 로그에는 "iap alert:"로 남는다
 - 스토어 호출에 15초 제한을 요청 단위로 걸지 않았다(구글 어댑터는 10초 연결·읽기 제한, 애플은 라이브러리 기본)
 - 정기 대조는 세션 advisory lock(`iapkit.sweep`, Go와 같은 이름)을 잡은 한 서버만 돈다. Go 서버와 Java 서버가 섞여 있어도 한쪽만 돈다

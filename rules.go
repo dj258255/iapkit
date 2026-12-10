@@ -1,6 +1,9 @@
 package iapkit
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // Rules는 앱마다 다른 결제 규칙이다. 키트는 앱의 말(연도, 칸, 코인 같은 것)을 모르고 이 값만 본다(README.md "앱 규칙").
 //
@@ -24,8 +27,11 @@ type Rules struct {
 	//   - 구글 Pub/Sub 푸시: 받지 못한 메시지를 기본 7일 보관하며 다시 보낸다
 	//   - 결제가 늦게 끝나는 경우: 애플 보호자 승인 24시간, 구글 현금 결제 대기는 최대 48시간이라는 안내
 	Keep time.Duration
-	// Messages는 오류 코드별 사용자 문구다. 없는 코드는 DefaultMessages를 쓴다(앱 언어·말투에 맞춰 바꾼다)
+	// Messages는 오류 코드별 사용자 문구다. 없는 코드는 Locale이 고른 기본 문구를 쓴다(앱 언어·말투에 맞춰 바꾼다)
 	Messages map[string]string
+	// Locale은 기본 문구의 언어다. ""과 "ko"는 한국어(DefaultMessages), "en"은 영어(DefaultMessagesEN).
+	// 모르는 값은 한국어로 둔다. 서버 하나가 한 언어를 쓰며, 요청마다 언어를 바꾸지 않는다(이슈 #11 A안)
+	Locale string
 }
 
 // iapHoldDefault는 Rules.Hold가 0일 때 쓰는 예약 시간이다.
@@ -73,7 +79,15 @@ func (r Rules) message(code string) string {
 	if m, ok := r.Messages[code]; ok {
 		return m
 	}
-	return DefaultMessages[code]
+	return r.defaults()[code]
+}
+
+// defaults는 Locale이 고른 기본 문구 묶음이다.
+func (r Rules) defaults() map[string]string {
+	if strings.EqualFold(strings.TrimSpace(r.Locale), "en") {
+		return DefaultMessagesEN
+	}
+	return DefaultMessages
 }
 
 // DefaultMessages는 앱이 문구를 주지 않은 오류의 기본 문구다(대상·수량을 모르는 말로 쓴다).
@@ -96,4 +110,23 @@ var DefaultMessages = map[string]string{
 	"internal_error":    "서버 오류가 발생했어요",
 	"iap_store_off":     "이 스토어는 지금 꺼져 있어요",
 	"iap_resync_failed": "스토어에 다시 묻지 못했어요. 잠시 뒤 다시 해 주세요",
+}
+
+// DefaultMessagesEN은 DefaultMessages의 영어 묶음이다. 키는 같아야 한다(시험이 지킨다). Rules.Locale = "en"으로 고른다.
+var DefaultMessagesEN = map[string]string{
+	"iap_cap_full":       "You can't buy any more",
+	"iap_cap_too_many":   "That is more than the remaining amount",
+	"iap_target_busy":    "Another device is paying right now. Please try again in a moment",
+	"iap_target_missing": "We can't tell what this purchase is for. Contact support and we'll check",
+	"iap_granted_owner":  "We applied it to the account that paid. Sign in to that account to see it",
+	"iap_owner_refunded": "The account that paid was deleted, so you can't receive it. The payment will be refunded",
+	"iap_owner_later":    "The account that paid was deleted, so you can't receive it. The payment will be refunded within a few days",
+	"iap_owner_apple":    "The account that paid was deleted, so you can't receive it. Please request a refund in the App Store",
+	"bad_request":        "The request format is invalid",
+	"unauthorized":       "Sign-in required",
+	"not_found":          "Not found",
+	"iap_busy":           "Please try again in a moment",
+	"internal_error":     "A server error occurred",
+	"iap_store_off":      "This store is turned off right now",
+	"iap_resync_failed":  "Couldn't ask the store again. Please try again in a moment",
 }

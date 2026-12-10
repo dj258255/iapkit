@@ -129,8 +129,11 @@ public class IapWorker {
                 if (svc.rest.resting(n.route())) { resting++; continue; }
                 String[] r = notifications.process(n);
                 if (r[0].equals("rested")) { resting++; continue; }
-                if (r[0].equals("failed")) noticesFailed++;
-                else notices++;
+                svc.metrics.count(IapMetrics.NOTIFY_PROCESSED, "route", n.route(), "result", r[0]);
+                if (r[0].equals("failed")) {
+                    svc.metrics.count(IapMetrics.NOTIFY_RETRIES, "route", n.route());
+                    noticesFailed++;
+                } else notices++;
             }
         } catch (RuntimeException e) {
             log.warn("iap sweep notices stage failed: {}", e.toString());
@@ -225,7 +228,9 @@ public class IapWorker {
     /** 사람이 봐야 하는 밀린 일을 로그("iap alert:")와 이벤트로 알린다. 조건이 이어지는 동안 종류마다 한 시간에 한 번 */
     void raiseAlerts() {
         try {
-            for (IapAlertEvent a : IapBacklog.alerts(notifications.backlog())) {
+            java.util.Map<String, Object> backlog = notifications.backlog();
+            IapMetrics.backlog(svc.metrics, backlog);
+            for (IapAlertEvent a : IapBacklog.alerts(backlog)) {
                 long now = System.currentTimeMillis();
                 boolean fire;
                 synchronized (alertedAt) {

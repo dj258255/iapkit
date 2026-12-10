@@ -11,7 +11,9 @@
 
 ## 다음 판(아직 태그 없음)
 
+- 서버(Go, Java): 운영 지표(이슈 #52). Go는 `Kit.Metrics`(앱이 채우는 작은 인터페이스, nil이면 없음, 새 의존성 없음), Java는 `MeterRegistry` 빈이 있을 때 Micrometer로 낸다(선택 의존성). 이름과 뜻은 `docs/spec.md` 13장. 지급 판정은 그대로, 깨지는 변경 없음
 - 문서: `SECURITY.md`, `CONTRIBUTING.md` 추가. Java 시험 `ShelfTest`를 `TargetTest`로 바꾸고 시험 상품 ID를 `com.example.item.*`로(동작 그대로)
+- 기본 오류 문구에 영어 묶음을 더했다(이슈 #11). 서버(Go) `Rules.Locale: "en"`, Java `iapkit.messages.locale=en`, 앱 쪽 `locale: 'en'`으로 고른다. 기본은 한국어 그대로라 동작이 바뀌지 않는다. 문구 키·응답 코드는 그대로
 - 단독 서버(`standalone/`, 이슈 #51): Docker Compose로 켜는 선택 사항. 공유 비밀 헤더 인증, 앱 서버용 권한·수량 조회와 멱등 차감. 기본은 라이브러리 방식이다([`docs/standalone.md`](docs/standalone.md)). 깨지는 변경 없음, DB 변경 없음(차감 테이블 `iapsrv_spends`는 단독 서버가 만든다)
 
 ## v0.3.0 (2026-12-10)

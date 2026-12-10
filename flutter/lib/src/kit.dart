@@ -42,11 +42,12 @@ class IapKit {
   static Map<String, String> messages = const {};
 
   /// 앱을 켤 때 한 번 부른다(결제 화면보다 먼저)
-  static void configure({required bool enabled, required IapApi api, required IapStorage storage, Map<String, String> messages = const {}, String Function()? defaultTarget}) {
+  static void configure({required bool enabled, required IapApi api, required IapStorage storage, Map<String, String> messages = const {}, String locale = 'ko', String Function()? defaultTarget}) {
     IapKit.enabled = enabled;
     _api = api;
     _storage = storage;
     IapKit.messages = messages;
+    IapKit.locale = locale;
     if (defaultTarget != null) IapKit.defaultTarget = defaultTarget;
   }
 
@@ -58,7 +59,12 @@ class IapKit {
 
   static IapStorage get storage => _storage ?? _memory;
 
-  static String text(String key) => messages[key] ?? defaultMessages[key] ?? key;
+  /// 기본 문구의 언어. 'ko'(기본) 또는 'en'. 모르는 값은 한국어
+  static String locale = 'ko';
+
+  static String text(String key) => messages[key] ?? _bundle()[key] ?? key;
+
+  static Map<String, String> _bundle() => locale.trim().toLowerCase() == 'en' ? defaultMessagesEn : defaultMessages;
 }
 
 // configure 전(시험 등)에는 메모리에 둔다
@@ -89,6 +95,31 @@ const defaultMessages = <String, String>{
   'status_active': '이용 중',
   'status_canceling': '해지 예약',
   'unfinished_left': '지난 결제를 아직 확인하지 못해 새 결제를 시작할 수 없어요. 잠시 뒤 다시 시도해 주세요.',
+};
+
+/// defaultMessages의 영어 묶음. 키는 같아야 한다(시험이 지킨다). IapKit.configure(locale: 'en')으로 고른다
+const defaultMessagesEn = <String, String>{
+  'start_failed': 'Couldn\'t start the payment. Please try again in a moment.',
+  'pending': 'It will be applied automatically once the payment completes. You can close this screen.',
+  'checking': 'Checking your payment. It will be applied automatically when done.',
+  'not_paid': 'The payment was not completed.',
+  'no_result': 'We didn\'t get the payment result. If you paid, it will be applied shortly.',
+  'submit_failed': 'Couldn\'t confirm the purchase. We\'ll keep checking when you reopen the app.',
+  'restored': 'Purchases restored.',
+  'nothing_to_restore': 'There are no purchases to restore.',
+  'restore_failed': 'Couldn\'t restore. Please try again in a moment.',
+  'expired': 'This purchase\'s subscription period has ended.',
+  'over_cap': 'You can\'t buy any more, so this payment was not applied. Check Notifications for refund information.',
+  'unfinished_cleared': 'We checked an unfinished earlier payment first. Check what was applied, then pay again if needed.',
+  'period_year': 'Yearly',
+  'period_month': 'Monthly',
+  'plan_year': 'Annual',
+  'plan_month': 'Monthly',
+  'status_inactive': 'Not subscribed',
+  'status_check_payment': 'Payment check needed',
+  'status_active': 'Active',
+  'status_canceling': 'Set to cancel',
+  'unfinished_left': 'We haven\'t confirmed an earlier payment yet, so you can\'t start a new one. Please try again in a moment.',
 };
 
 /// 서버 응답을 보고 스토어 거래를 끝내도 되는지 정한다.

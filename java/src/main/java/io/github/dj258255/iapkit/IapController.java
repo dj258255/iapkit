@@ -91,8 +91,39 @@ public class IapController {
 
     @PostMapping("/iap/purchases")
     ResponseEntity<Object> submit(HttpServletRequest req) {
-        Object user = user(req);
-        return reply(service.submit(user, decode(req, IapService.SubmitRequest.class)));
+        long start = System.nanoTime();
+        String route = "unknown"; // 경로를 읽기 전에 거절됨(인증 실패, 본문 오류). 모르는 경로 값도 여기다(라벨이 무한히 늘지 않게)
+        try {
+            Object user = user(req);
+            IapService.SubmitRequest body = decode(req, IapService.SubmitRequest.class);
+            if (body.route() != null && service.stores.containsKey(body.route())) route = body.route();
+            IapReply r = service.submit(user, body);
+            // 지표는 지급 판정(트랜잭션)이 끝난 뒤에만 낸다
+            meterSubmit(route, r.status() == 202 ? "pending" : "ok", null, start);
+            return reply(r);
+        } catch (RuntimeException e) {
+            meterSubmit(route, "failed", failureReason(e), start);
+            throw e;
+        }
+    }
+
+    private void meterSubmit(String route, String result, String reason, long start) {
+        IapMetrics m = service.metrics;
+        m.count(IapMetrics.VERIFY_REQUESTS, "route", route, "result", result);
+        m.time(IapMetrics.VERIFY_DURATION, System.nanoTime() - start, "route", route, "result", result);
+        if (reason != null) m.count(IapMetrics.VERIFY_FAILURES, "route", route, "reason", reason);
+    }
+
+    /** 제출 실패의 사유. 응답의 오류 코드와 같은 값이다 */
+    static String failureReason(RuntimeException e) {
+        if (e instanceof IapApiException a) return a.code();
+        if (e instanceof IapUserNotFoundException) return "not_found";
+        if (e instanceof org.springframework.dao.DataAccessException) {
+            String state = Errors.sqlState(e);
+            if (state != null && (state.startsWith("23") || state.startsWith("22"))) return "bad_request";
+            if ("55P03".equals(state) || "57014".equals(state) || "40P01".equals(state)) return "iap_busy";
+        }
+        return "internal_error";
     }
 
     @PostMapping("/iap/intent")
