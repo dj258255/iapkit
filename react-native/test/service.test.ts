@@ -47,6 +47,30 @@ describe('구매 결과 처리', () => {
     }
   });
 
+  test('지금 산 결제가 already로 와도(스토어 알림이 먼저 서버에 닿음) 새 결제로 알린다. 옛 거래와 사지 않은 상품은 already 그대로', async () => {
+    h.routes['POST /iap/purchases'] = () => ok('already');
+    const now = Date.now();
+    const buying = (id: string | null) => ((svc as unknown as { buying: string | null }).buying = id);
+    // 방금 결제한 거래: granted, 복원 문구 없음
+    buying('pro');
+    await svc.handleEvent(bought('purchased', { purchasedAt: now - 5000 }));
+    expect([svc.lastResult, svc.lastMessage]).toEqual(['granted', null]);
+    // 거래 시각을 모르면 지금 산 상품이라는 것만 믿는다
+    svc.reset();
+    buying('pro');
+    await svc.handleEvent(bought('purchased'));
+    expect(svc.lastResult).toBe('granted');
+    // 이미 구독 중인 상품을 다시 사려 해 스토어가 옛 거래를 돌려준 경우
+    svc.reset();
+    buying('pro');
+    await svc.handleEvent(bought('purchased', { purchasedAt: now - 60 * 60 * 1000 }));
+    expect(svc.lastResult).toBe('already');
+    // 사는 중이 아닌데 온 거래(앱을 켤 때 다시 낸 것)
+    svc.reset();
+    await svc.handleEvent(bought('purchased', { purchasedAt: now - 5000 }));
+    expect(svc.lastResult).toBe('already');
+  });
+
   test('끝난 구독의 구매: 권한을 켜지 않고 끝났다고 알린다', async () => {
     h.routes['POST /iap/purchases'] = () => ({ status: 'inactive', entitlements: [] });
     await svc.handleEvent(bought('restored'));

@@ -645,6 +645,13 @@ export class IapService extends Observable<IapServiceSnapshot> {
     return r;
   }
 
+  /** 방금 결제한 거래인지. 스토어가 준 거래 시각이 10분 안이면 그렇다. 시각을 모르면 지금 산 상품이라는 것만 믿는다.
+   *  이미 구독 중인 상품을 다시 사려 할 때 스토어가 옛 거래를 돌려주는 경우를 새 결제로 보지 않으려는 것 */
+  private justBought(d: StoreTransaction): boolean {
+    if (d.purchasedAt == null) return true;
+    return Math.abs(this.now().getTime() - d.purchasedAt) < 10 * 60 * 1000;
+  }
+
   private async submitOnce(d: StoreTransaction, restore: boolean): Promise<Submitted> {
     const proof = d.proof;
     if (proof === '') return { result: 'retryLater', finish: false, message: this.kit.text('submit_failed') };
@@ -694,6 +701,9 @@ export class IapService extends Observable<IapServiceSnapshot> {
       const restoredMessage = restore ? this.kit.text('restored') : null;
       switch (res.status) {
         case 'already':
+          // 지금 산 결제인데 already: 스토어 알림이 앱 제출보다 먼저 서버에 닿아 줄을 만들어 둔 것이다(지급은 같다).
+          // 화면은 granted를 보고 결제 완료를 알리므로 새 결제로 돌려준다. 복원, 앱을 켤 때 다시 낸 옛 거래는 그대로 already
+          if (current && !restore && this.justBought(d)) return { result: 'granted', finish: true, message: null };
           return { result: 'already', finish: true, message: restoredMessage };
         case 'inactive':
           return { result: 'inactive', finish: true, message: this.kit.text('expired') };

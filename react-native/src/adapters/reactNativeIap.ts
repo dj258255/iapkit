@@ -28,6 +28,8 @@ export interface RnIapPurchase {
   /** 'pending' | 'purchased' | 'unknown'. iOS는 늘 purchased */
   purchaseState?: string | null;
   isAcknowledgedAndroid?: boolean | null;
+  /** 거래 시각(밀리초) */
+  transactionDate?: number | null;
 }
 
 export interface RnIapError {
@@ -136,7 +138,7 @@ export function createReactNativeIapAdapter(iap: RnIapModule, options: ReactNati
   const emit = (e: StoreEvent) => {
     for (const l of [...listeners]) l(e);
   };
-  const tx = (p: RnIapPurchase): StoreTransaction => ({ productId: p.productId, proof: p.purchaseToken ?? '', needsFinish: apple, handle: p });
+  const tx = (p: RnIapPurchase): StoreTransaction => ({ productId: p.productId, proof: p.purchaseToken ?? '', purchasedAt: p.transactionDate ?? null, needsFinish: apple, handle: p });
 
   function listen(): void {
     if (subs.length > 0) return;
