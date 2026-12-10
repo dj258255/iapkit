@@ -1,0 +1,48 @@
+# 단독 서버 + PostgreSQL. 저장소 맨 위에서:
+#   IAPKIT_FAKE=1 IAPKIT_SHARED_SECRET=$(openssl rand -hex 32) docker compose -f standalone/docker-compose.yaml up --build
+# 가짜 스토어는 IAPKIT_FAKE=1을 직접 줄 때만 켜진다(기본은 꺼짐). 진짜 스토어는 IAP_ENABLED=1과 IAP_* 변수를 준다(standalone/README.md).
+# 비밀과 키는 이 파일이 아니라 셸 환경이나 .env(저장소에 넣지 않는다)로 준다.
+services:
+  db:
+    image: postgres:14
+    environment:
+      POSTGRES_USER: iapkit
+      POSTGRES_DB: iapkit
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-iapkit-local-only}
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iapkit -d iapkit"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  server:
+    build:
+      context: ..
+      dockerfile: standalone/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://iapkit:${POSTGRES_PASSWORD:-iapkit-local-only}@db:5432/iapkit?sslmode=disable
+      IAPKIT_SHARED_SECRET: ${IAPKIT_SHARED_SECRET:?IAPKIT_SHARED_SECRET이 필요하다(24자 이상. 예 openssl rand -hex 32)}
+      IAPKIT_ADMIN_SECRET: ${IAPKIT_ADMIN_SECRET:-}
+      IAPKIT_CATALOG_FILE: /etc/iapkit/catalog.example.json
+      IAPKIT_FAKE: ${IAPKIT_FAKE:-}
+      IAP_ENABLED: ${IAP_ENABLED:-}
+      IAP_ALLOW_SANDBOX: ${IAP_ALLOW_SANDBOX:-}
+      IAP_APPLE_KEY_P8: ${IAP_APPLE_KEY_P8:-}
+      IAP_APPLE_KEY_ID: ${IAP_APPLE_KEY_ID:-}
+      IAP_APPLE_ISSUER_ID: ${IAP_APPLE_ISSUER_ID:-}
+      IAP_APPLE_BUNDLE_ID: ${IAP_APPLE_BUNDLE_ID:-}
+      IAP_GOOGLE_KEY_JSON: ${IAP_GOOGLE_KEY_JSON:-}
+      IAP_GOOGLE_PACKAGE: ${IAP_GOOGLE_PACKAGE:-}
+      IAP_GOOGLE_PUSH_AUDIENCE: ${IAP_GOOGLE_PUSH_AUDIENCE:-}
+      IAP_GOOGLE_PUSH_EMAIL: ${IAP_GOOGLE_PUSH_EMAIL:-}
+    ports:
+      # 내 컴퓨터에서만 열린다. 앱 서버가 다른 기계에 있으면 안쪽 망이나 TLS를 끝내는 프록시 뒤에 둔다
+      - "127.0.0.1:8080:8080"
+
+volumes:
+  dbdata:

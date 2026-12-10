@@ -8,6 +8,8 @@
 - 결정 기록(책장한켠에서 내린 것): [`0001-iap-server-go.md`](https://github.com/covebook/covebook/blob/main/docs/adr/0001-iap-server-go.md)(서버·라이브러리), [`0002-iap-design.md`](https://github.com/covebook/covebook/blob/main/docs/adr/0002-iap-design.md)(설계 D1~D23), [`0003-iap-compliance.md`](https://github.com/covebook/covebook/blob/main/docs/adr/0003-iap-compliance.md)(법규 L1~L23)
 - 운영 설정(스토어 콘솔·알림 주소·키): [책장한켠의 `iap-store-setup.md`](https://github.com/covebook/covebook/blob/main/docs/guides/iap-store-setup.md)
 
+앱 서버가 Go·Java가 아니면 단독 서버로 켤 수도 있다(선택 사항, 한계가 있다): [`standalone.md`](standalone.md)
+
 ## 하는 일
 
 | 일 | 어디 |
