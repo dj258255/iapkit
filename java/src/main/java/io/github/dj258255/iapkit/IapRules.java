@@ -19,6 +19,7 @@ public final class IapRules {
     private final Duration hold;
     private final Duration keep;
     private final Map<String, String> messages;
+    private final Map<String, String> defaults;
 
     private IapRules(Builder b) {
         this.targetRequired = b.targetRequired;
@@ -27,6 +28,7 @@ public final class IapRules {
         this.hold = b.hold;
         this.keep = b.keep;
         this.messages = Map.copyOf(b.messages);
+        this.defaults = "en".equalsIgnoreCase(b.locale == null ? "" : b.locale.trim()) ? DEFAULT_MESSAGES_EN : DEFAULT_MESSAGES;
     }
 
     public static Builder builder() { return new Builder(); }
@@ -54,10 +56,10 @@ public final class IapRules {
         return raw;
     }
 
-    /** 오류 문구 키의 사용자 문구. 앱이 준 값이 없으면 기본 문구 */
+    /** 오류 문구 키의 사용자 문구. 앱이 준 값이 없으면 locale이 고른 기본 문구 */
     public String message(String key) {
         String m = messages.get(key);
-        return m != null ? m : DEFAULT_MESSAGES.getOrDefault(key, "");
+        return m != null ? m : defaults.getOrDefault(key, "");
     }
 
     /** 앱이 문구를 주지 않은 오류의 기본 문구(Go판 DefaultMessages와 같은 글) */
@@ -78,7 +80,26 @@ public final class IapRules {
             Map.entry("iap_store_off", "이 스토어는 지금 꺼져 있어요"),
             Map.entry("iap_resync_failed", "스토어에 다시 묻지 못했어요. 잠시 뒤 다시 해 주세요"));
 
+    /** 기본 문구의 영어 묶음(Go판 DefaultMessagesEN과 같은 글). 키는 DEFAULT_MESSAGES와 같다 */
+    public static final Map<String, String> DEFAULT_MESSAGES_EN = Map.ofEntries(
+            Map.entry("iap_cap_full", "You can't buy any more"),
+            Map.entry("iap_cap_too_many", "That is more than the remaining amount"),
+            Map.entry("iap_target_busy", "Another device is paying right now. Please try again in a moment"),
+            Map.entry("iap_target_missing", "We can't tell what this purchase is for. Contact support and we'll check"),
+            Map.entry("iap_granted_owner", "We applied it to the account that paid. Sign in to that account to see it"),
+            Map.entry("iap_owner_refunded", "The account that paid was deleted, so you can't receive it. The payment will be refunded"),
+            Map.entry("iap_owner_later", "The account that paid was deleted, so you can't receive it. The payment will be refunded within a few days"),
+            Map.entry("iap_owner_apple", "The account that paid was deleted, so you can't receive it. Please request a refund in the App Store"),
+            Map.entry("bad_request", "The request format is invalid"),
+            Map.entry("unauthorized", "Sign-in required"),
+            Map.entry("not_found", "Not found"),
+            Map.entry("iap_busy", "Please try again in a moment"),
+            Map.entry("internal_error", "A server error occurred"),
+            Map.entry("iap_store_off", "This store is turned off right now"),
+            Map.entry("iap_resync_failed", "Couldn't ask the store again. Please try again in a moment"));
+
     public static final class Builder {
+        private String locale;
         private boolean targetRequired;
         private Predicate<String> validTarget;
         private int cap;
@@ -98,6 +119,9 @@ public final class IapRules {
         public Builder hold(Duration v) { hold = v; return this; }
 
         public Builder keep(Duration v) { keep = v; return this; }
+
+        /** 기본 문구의 언어. null·"ko"는 한국어, "en"은 영어. 모르는 값은 한국어 */
+        public Builder locale(String v) { locale = v; return this; }
 
         public Builder messages(Map<String, String> v) { messages.putAll(v); return this; }
 

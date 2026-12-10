@@ -42,7 +42,7 @@ public class IapAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    IapRules iapRules() { return IapRules.none(); }
+    IapRules iapRules(IapProperties props) { return IapRules.builder().locale(props.getMessages().getLocale()).build(); }
 
     @Bean
     @ConditionalOnMissingBean

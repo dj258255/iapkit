@@ -7,6 +7,7 @@ void main() {
   setUp(() async {
     await EntitlementStore.instance.clear();
     IapKit.messages = const {};
+    IapKit.locale = 'ko';
   });
 
   test('구독 상태 문구: 기본은 한국어, configure의 messages로 바꾼다', () {
@@ -17,6 +18,19 @@ void main() {
     addTearDown(() => IapKit.messages = const {});
     IapKit.messages = const {'status_active': 'Active'};
     expect((sub().statusLabel, sub(autoRenew: false).statusLabel), ('Active', '해지 예약'));
+  });
+
+  test('기본 문구: 한국어·영어 묶음의 키가 같고, locale로 고른다(기본은 한국어)', () {
+    expect(defaultMessagesEn.keys.toSet(), defaultMessages.keys.toSet());
+    expect(defaultMessagesEn.values.every((v) => v.isNotEmpty), isTrue);
+    expect(IapKit.text('restored'), defaultMessages['restored']);
+    IapKit.locale = 'en';
+    expect(IapKit.text('restored'), defaultMessagesEn['restored']);
+    IapKit.messages = const {'restored': 'Done.'};
+    expect(IapKit.text('restored'), 'Done.');
+    IapKit.locale = 'fr';
+    IapKit.messages = const {};
+    expect(IapKit.text('restored'), defaultMessages['restored']);
   });
 
   test('서버 응답 반영: 권한 이름과 대상별 수량을 그대로, 대상이 없는 앱은 키가 빈 문자열', () {
