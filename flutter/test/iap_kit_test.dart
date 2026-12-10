@@ -2,6 +2,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iap_kit/iap_kit.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
+import 'package:in_app_purchase_android/billing_client_wrappers.dart' show PurchaseStateWrapper, PurchaseWrapper;
+import 'package:in_app_purchase_android/in_app_purchase_android.dart' show GooglePlayPurchaseDetails;
 
 void main() {
   setUp(() async {
@@ -276,6 +278,100 @@ void main() {
       await iap.handleForTest(bought(PurchaseStatus.canceled));
       expect((iap.lastResult, iap.lastMessage, iap.busy), (IapResult.rejected, null, false));
       expect(sent, isEmpty);
+    });
+
+    // 안드로이드: 통신이 끊겨 제출이 실패한 구매를 앱이 켜진 채로 다시 낸다. 스토어는 가짜(pastPurchasesForTest)로 바꾼다
+    group('안드로이드 다시 내기', () {
+      var online = false;
+      GooglePlayPurchaseDetails unacked() => GooglePlayPurchaseDetails.fromPurchase(const PurchaseWrapper(
+            orderId: 'GPA.1',
+            packageName: 'x',
+            purchaseTime: 0,
+            purchaseToken: 'token-1',
+            signature: '',
+            products: ['coins'],
+            isAutoRenewing: false,
+            originalJson: '{}',
+            isAcknowledged: false,
+            purchaseState: PurchaseStateWrapper.purchased,
+          )).single;
+      setUp(() {
+        online = false;
+        iap.androidForTest = true;
+        iap.pastPurchasesForTest = () async => [unacked()];
+        iap.retryDelaysForTest = const [Duration(milliseconds: 20), Duration(milliseconds: 20)];
+        serve((_) {
+          if (!online) throw Exception('network');
+          return {'status': 'granted', 'entitlements': ['pro']};
+        });
+      });
+      tearDown(() {
+        iap.reset(); // 타이머를 정리한다
+        iap.androidForTest = null;
+        iap.pastPurchasesForTest = null;
+        iap.retryDelaysForTest = null;
+      });
+
+      test('제출이 실패하면 onResume에서 1분 제한 없이 다시 내고, 지급되면 멈춘다', () async {
+        iap.retryDelaysForTest = const []; // 백오프 없이 onResume만 본다
+        await iap.handleForTest(bought(PurchaseStatus.purchased, id: 'coins'));
+        expect((iap.unsentForTest, sent.length), (true, 1));
+        iap.resumeForTest(); // 통신이 돌아오지 않았다: 다시 내 보지만 실패
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect((sent.length, iap.unsentForTest), (2, true));
+        online = true;
+        iap.resumeForTest();
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect((sent.length, iap.unsentForTest), (3, false));
+        expect(EntitlementStore.instance.has('pro'), isTrue);
+        iap.resumeForTest(); // 낸 것이 없으면 제한 안의 일반 재제출이라 서버를 다시 부르지 않는다
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(sent.length, 3);
+      });
+
+      test('앞으로 오는 일이 없어도 백오프로 다시 내고, 다 쓰면 멈춘다', () async {
+        await iap.handleForTest(bought(PurchaseStatus.purchased, id: 'coins'));
+        expect(sent.length, 1);
+        online = true;
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect((sent.length, iap.unsentForTest), (2, false));
+        // 계속 실패하면 정해진 횟수(2번)까지만
+        online = false;
+        iap.reset();
+        sent.clear();
+        await iap.handleForTest(bought(PurchaseStatus.purchased, id: 'coins'));
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        expect((sent.length, iap.unsentForTest), (3, true));
+      });
+
+      test('로그아웃하면 다시 내지 않는다', () async {
+        await iap.handleForTest(bought(PurchaseStatus.purchased, id: 'coins'));
+        iap.reset();
+        sent.clear();
+        online = true;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect((sent.length, iap.unsentForTest), (0, false));
+      });
+
+      test('이미 내는 중이면 onResume이 겹쳐 내지 않는다', () async {
+        iap.retryDelaysForTest = const [];
+        await iap.handleForTest(bought(PurchaseStatus.purchased, id: 'coins'));
+        sent.clear();
+        online = true;
+        iap.resumeForTest();
+        iap.resumeForTest();
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        expect(sent.length, 1);
+      });
+
+      test('iOS에서는 onResume이 아무것도 다시 내지 않는다', () async {
+        iap.androidForTest = false;
+        await iap.handleForTest(bought(PurchaseStatus.purchased, id: 'coins'));
+        expect((iap.unsentForTest, sent.length), (false, 1));
+        iap.resumeForTest();
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(sent.length, 1);
+      });
     });
 
     test('구매를 확인하는 사이 로그아웃하면 앞 계정의 결과를 새 계정에 넣지 않는다', () async {
