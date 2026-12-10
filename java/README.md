@@ -114,6 +114,7 @@ tx.execute(st -> {
 - 사용자 줄이 없으면 `lockUser`가 `IapUserNotFoundException`을 던지고 HTTP는 404(Go는 `pgx.ErrNoRows`가 404)
 - 단계 마감은 항목 사이에서만 확인한다. 이미 시작한 스토어 호출은 끊지 못한다(Go판은 `context` 마감으로 끊는다)
 - 한도(429) 쉬기는 경로 하나에 한 값이다. Go판은 목록 조회(이력, 환불 목록)의 한도를 따로 센다. 애플 라이브러리 오류에는 `Retry-After`가 없어 애플은 기본 1분만 쉰다
+- 운영 지표는 `Kit.Metrics` 대신 Micrometer로 낸다. 앱에 `MeterRegistry` 빈(예: `spring-boot-starter-actuator`)이 있을 때만 켜지고, 없으면 지표는 없다. Micrometer는 선택 의존성이라 키트가 끌어오지 않는다. 앱이 `IapMetrics` 빈을 직접 주면 그것을 쓴다. 이름은 Go와 같은 뜻의 점 표기(`iapkit.verify.requests` 등)이고, Prometheus로 내보내면 Go와 같은 글자(`iapkit_verify_requests_total`)가 된다(`docs/spec.md` 13장)
 - 경보는 `OnAlert` 함수 대신 Spring 이벤트 `IapAlertEvent`로 발행한다(`@EventListener`로 받는다). 로그에는 "iap alert:"로 남는다
 - 스토어 호출에 15초 제한을 요청 단위로 걸지 않았다(구글 어댑터는 10초 연결·읽기 제한, 애플은 라이브러리 기본)
 - 정기 대조는 세션 advisory lock(`iapkit.sweep`, Go와 같은 이름)을 잡은 한 서버만 돈다. Go 서버와 Java 서버가 섞여 있어도 한쪽만 돈다

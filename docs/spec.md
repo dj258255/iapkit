@@ -22,6 +22,7 @@
 10. 고지(알림함) 기록
 11. 구현 간 차이
 12. 확인하지 못한 것
+13. 운영 지표
 
 ## 1. 용어
 
@@ -779,3 +780,39 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 - 규격의 필수와 선택을 나눈 것(3장 표, 9.2의 2·6번, 운영 기능)은 문서를 쓰는 쪽의 판단이다. 이슈 #21에서 정해야 한다
 - A, B 두 구독 단위 잠금 키가 서로 다른 것이 의도인지: 코드의 주석은 둘의 역할을 각각 적고 있으나 둘이 다르다는 점을 따로 설명하지 않는다
 - Java판이 Go 프로세스와 섞여 같은 DB에서 도는 경우(Java README도 시험하지 않았다고 적었다)
+
+## 13. 운영 지표
+
+키트가 밖으로 내는 숫자(이슈 #52). 키트는 특정 지표 라이브러리를 쓰지 않는다. 필수는 아니고 운영 기능이다(Go판과 Java판에 있다).
+
+- Go: `Kit.Metrics`(`iapkit.Metrics` 인터페이스: `Inc`, `Observe`, `Gauge`)를 앱이 채운다. nil이면 아무 일도 하지 않는다. `go.mod`에 의존성이 늘지 않는다
+- Java: 앱에 Micrometer `MeterRegistry` 빈이 있을 때만 같은 이름으로 낸다(Micrometer는 선택 의존성). 앱이 `IapMetrics` 빈을 직접 주면 그것을 쓴다
+- 지급 판정의 흐름과 트랜잭션 경계는 그대로다. 지표는 판정이 끝난 뒤(제출), 경로 처리가 끝난 뒤(알림 수신), 알림 한 건 처리가 끝난 뒤, 밀린 일을 센 뒤에만 낸다. 받는 쪽의 패닉·예외는 삼킨다
+- 정기 대조의 지표(알림 처리 결과, 처리 대기 수)는 대조 잠금(`iapkit.sweep`)을 쥔 채 불린다. 지급 판정의 잠금(유저 줄, 구독 단위)은 아니다. 받는 쪽이 느리면 대조가 늦어질 수 있으니 받는 쪽은 바로 돌아와야 한다
+
+이름은 Go(Prometheus 글 형식 기준)로 적는다. Micrometer 이름은 밑줄을 점으로 바꾸고 `_total`, `_seconds`를 뗀 것이다(예: `iapkit_verify_requests_total`은 `iapkit.verify.requests`). Prometheus 레지스트리를 쓰면 Java도 Go와 같은 글자로 나온다.
+
+| 이름 | 종류 | 라벨 | 뜻 |
+|---|---|---|---|
+| `iapkit_verify_requests_total` | 세는 값 | `route`, `result` | 구매 제출(`POST /iap/purchases`) 요청 수. `result`는 `ok`(200), `pending`(202, 결제 대기), `failed`(오류 응답) |
+| `iapkit_verify_failures_total` | 세는 값 | `route`, `reason` | 실패한 제출 수. `reason`은 응답의 오류 코드(`iap_unknown_product`, `iap_purchase_not_found`, `iap_store_unavailable`, `unauthorized`, `internal_error` 등) |
+| `iapkit_verify_duration_seconds` | 걸린 시간 | `route`, `result` | 제출 요청이 처음부터 응답까지 걸린 시간(스토어 조회 포함). Go는 `_count`와 `_sum`을 내는 것이 최소 약속이다 |
+| `iapkit_notifications_received_total` | 세는 값 | `route`, `result` | 알림 요청 수. `result`는 `accepted`(새로 저장), `duplicate`(이미 받음), `test`(연결 확인용), `rejected`(받지 않음) |
+| `iapkit_notifications_rejected_total` | 세는 값 | `route`, `reason` | 받지 않은 알림 수. `reason`은 `auth`, `otherApp`, `malformed`, `unverified`(`/admin/iap/stats`의 `rejected`와 같은 분류) |
+| `iapkit_notifications_processed_total` | 세는 값 | `route`, `result` | 정기 대조가 알림 한 건을 처리한 결과. `processed`, `ignored`, `failed`. 스토어 한도(429)로 건너뛴 것과 대조 마감으로 끊긴 것은 세지 않는다 |
+| `iapkit_notification_retries_total` | 세는 값 | `route` | 처리에 실패해 다시 시도하게 남긴 알림 수(`failed`로 끝난 처리 한 번이 한 번의 재시도 예약이다). 다시 시도해 성공하면 `processed`에 센다 |
+| `iapkit_notifications_pending` | 지금 값 | 없음 | 받았지만 아직 처리하지 않은 알림 수(`result='received'`) |
+| `iapkit_notifications_failed` | 지금 값 | 없음 | 처리에 실패해 다시 시도를 기다리는 알림 수(30일 안) |
+| `iapkit_purchases_unconfirmed` | 지금 값 | 없음 | 스토어 확인(acknowledge, consume)을 못 마친 거래 수 |
+| `iapkit_oldest_pending_notification_age_seconds` | 지금 값 | 없음 | 처리하지 못한 알림 중 가장 오래된 것의 나이(초). 없으면 0 |
+| `iapkit_oldest_unconfirmed_purchase_age_seconds` | 지금 값 | 없음 | 확인 못 한 거래 중 가장 오래된 것의 나이(초). 없으면 0. 구글은 3일 안에 확인하지 않으면 환불한다 |
+
+- `route`는 `apple`, `google`. 경로를 읽기 전에 거절된 제출(인증 실패, 본문 오류)과 모르는 경로 값은 `unknown`이다(라벨 수가 요청 값으로 늘지 않게)
+- 지금 값(gauge)은 정기 대조 한 바퀴(1분)마다 갱신한다. 서버가 여러 대면 대조를 잡은 한 대만 낸다. 그 값은 DB에서 센 것이라 서버마다 같다
+- 세는 값은 그 서버 프로세스의 것이다. 다시 켜면 0부터이고, 서버가 여러 대면 합쳐서 본다
+- 지표는 `/admin/iap/stats`와 같은 일을 센다. stats는 그 순간의 DB 숫자(JSON), 지표는 시간에 따른 변화를 보려는 것이다
+- Java판은 `iapkit.oldest.*.age`에 단위 `seconds`를 붙여, Prometheus 이름 끝에 `_seconds`가 나오게 한다
+
+근거: `metrics.go`, `purchase.go`(`iapSubmitMetered`), `notify.go`, `history.go`(`iapLogSweep`), Java `IapMetrics`, `IapMicrometerMetrics`
+
+시험으로 확인한 것: 제출 성공·실패(사유별)·걸린 시간, 알림 수신 네 가지 결과, 처리 실패와 재시도, 처리 대기 수 gauge, 수집기가 패닉·예외를 내도 지급이 그대로인 것(Go `metrics_test.go`, Java `MetricsTest`), 예제 서버의 `/metrics`(Go `example/app_test.go`). 확인하지 못한 것: 실제 Prometheus·Micrometer 백엔드와 붙였을 때의 화면, 알림이 많이 몰릴 때 받는 쪽이 느린 경우의 대조 지연.

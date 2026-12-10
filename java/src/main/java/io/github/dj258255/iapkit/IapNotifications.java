@@ -39,7 +39,11 @@ class IapNotifications {
                 result, err, route, id);
     }
 
-    void countRejected(String route, String reason) { rejected.merge(route + "/" + reason, 1, Integer::sum); }
+    void countRejected(String route, String reason) {
+        rejected.merge(route + "/" + reason, 1, Integer::sum);
+        svc.metrics.count(IapMetrics.NOTIFY_REJECTED, "route", route, "reason", reason);
+        svc.metrics.count(IapMetrics.NOTIFY_RECEIVED, "route", route, "result", "rejected");
+    }
 
     /**
      * 알림 요청 한 건을 받는다. 응답 상태를 돌려준다(Go판과 같다).
@@ -67,6 +71,7 @@ class IapNotifications {
             return 500;
         }
         boolean inserted = record(n, new String(body, java.nio.charset.StandardCharsets.UTF_8));
+        svc.metrics.count(IapMetrics.NOTIFY_RECEIVED, "route", route, "result", !inserted ? "duplicate" : n.test() ? "test" : "accepted");
         if (inserted && n.test()) finish(route, n.id(), "ignored", "연결 확인용 알림");
         return 200; // 이미 받은 알림에도 200(5xx를 주면 애플이 재시도를 처음부터 다시 한다)
     }

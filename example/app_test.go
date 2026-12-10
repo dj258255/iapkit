@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -127,6 +128,19 @@ func TestExampleFlow(t *testing.T) {
 	}
 	if total != 100 {
 		t.Fatalf("코인 수량이 100이 아니다: %v", me)
+	}
+
+	// 5-0. 운영 지표가 /metrics에 보인다: 제출 요청 수(성공)와 걸린 시간
+	{
+		req := httptest.NewRequest("GET", "/metrics", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		out := rec.Body.String()
+		for _, want := range []string{`iapkit_verify_requests_total{result="ok",route="apple"} 4`, `iapkit_verify_duration_seconds_count{result="ok",route="apple"} 4`} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("/metrics에 %q가 없다:\n%s", want, out)
+			}
+		}
 	}
 
 	// 5-1. 코인 쓰기: 100개 중 60개는 되고, 또 60개는 모자라서 안 된다. 서버에서 읽은 권한도 같다

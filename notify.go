@@ -79,6 +79,9 @@ func (s *Kit) iapGooglePushAuth() func(ctx context.Context, header string) error
 // 경보로 올리지 않는다. 알림 주소는 공개라 아무나 틀린 요청을 보낼 수 있어 수가 늘 0이 아니다.
 // 알림이 정말 안 들어오는 것은 silentRoutes 경보가 잡고, 이 수는 그때 원인(인증 설정, 서명)을 가리는 데 쓴다
 func (s *Kit) iapCountRejected(route iap.Route, reason string) {
+	l := map[string]string{"route": string(route), "reason": reason}
+	s.metricInc(MetricNotifyRejected, l)
+	s.metricInc(MetricNotifyReceived, map[string]string{"route": string(route), "result": "rejected"})
 	s.iapMu.Lock()
 	defer s.iapMu.Unlock()
 	if s.iapRejected == nil {
@@ -128,6 +131,14 @@ func (s *Kit) iapNotify(route iap.Route) handler {
 		inserted, err := iapRecordNotification(ctx, s.DB, n, string(body))
 		if err != nil {
 			return err // 저장하지 못했으면 스토어가 다시 보내게 한다
+		}
+		switch {
+		case !inserted:
+			s.metricInc(MetricNotifyReceived, map[string]string{"route": string(route), "result": "duplicate"})
+		case n.Test:
+			s.metricInc(MetricNotifyReceived, map[string]string{"route": string(route), "result": "test"})
+		default:
+			s.metricInc(MetricNotifyReceived, map[string]string{"route": string(route), "result": "accepted"})
 		}
 		if inserted && n.Test {
 			if err = iapFinishNotification(ctx, s.DB, route, n.ID, "ignored", "연결 확인용 알림"); err != nil {
@@ -400,7 +411,9 @@ func (s *Kit) iapSweep(jobCtx context.Context) (iapSweepResult, error) {
 			// 처리 도중 스토어가 한도에 걸렸다. 이 알림의 실패가 아니니 시도 횟수를 쓰지 않는다
 			continue
 		}
+		s.metricInc(MetricNotifyProcessed, map[string]string{"route": string(n.Route), "result": result})
 		if result == "failed" {
+			s.metricInc(MetricNotifyRetries, map[string]string{"route": string(n.Route)})
 			res.NoticesFailed++
 			log.Printf("iap notification failed (will retry): route=%s id=%s err=%s", n.Route, n.ID, note)
 		} else {
