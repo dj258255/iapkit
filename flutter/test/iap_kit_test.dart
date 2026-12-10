@@ -272,12 +272,50 @@ void main() {
     test('결제 대기와 취소: 서버에 내지 않고, 대기는 안내를 · 취소는 말없이 버튼만 푼다', () async {
       serve((_) => fail('서버에 내면 안 된다'));
       iap.busy = true;
-      await iap.handleForTest(bought(PurchaseStatus.pending));
-      expect((iap.lastResult, iap.lastMessage, iap.busy), (IapResult.pending, IapKit.text('pending'), false));
-      iap.busy = true;
       await iap.handleForTest(bought(PurchaseStatus.canceled));
       expect((iap.lastResult, iap.lastMessage, iap.busy), (IapResult.rejected, null, false));
+      iap.busy = true;
+      await iap.handleForTest(bought(PurchaseStatus.pending));
+      expect((iap.lastResult, iap.lastMessage, iap.busy), (IapResult.pending, IapKit.text('pending'), false));
       expect(sent, isEmpty);
+    });
+
+    test('대기 중에 같은 상품을 다시 사려다 스토어 창을 닫으면 대기 안내가 남는다. 대기 결제가 끝나면 지운다', () async {
+      serve((_) => {'status': 'granted', 'entitlements': ['pro']});
+      iap.busy = true;
+      await iap.handleForTest(bought(PurchaseStatus.pending));
+      // 다시 사기: 구글이 "Purchase already pending"을 보이고, 닫으면 취소가 온다
+      iap.busy = true;
+      await iap.handleForTest(bought(PurchaseStatus.canceled));
+      expect((iap.lastResult, iap.lastMessage, iap.busy), (IapResult.pending, IapKit.text('pending'), false));
+      // 대기하던 결제가 끝났다: 그 뒤의 취소는 보통 취소다
+      await iap.handleForTest(bought(PurchaseStatus.purchased));
+      expect(iap.lastResult, IapResult.granted);
+      iap.busy = true;
+      await iap.handleForTest(bought(PurchaseStatus.canceled));
+      expect((iap.lastResult, iap.lastMessage), (IapResult.rejected, null));
+      // 진행 중인 결제 없이 온 취소는 대기 결제 자체가 끝난 것이다(보호자 거절 등)
+      iap.busy = true;
+      await iap.handleForTest(bought(PurchaseStatus.pending));
+      await iap.handleForTest(bought(PurchaseStatus.canceled));
+      expect((iap.lastResult, iap.lastMessage), (IapResult.rejected, null));
+      iap.busy = true;
+      await iap.handleForTest(bought(PurchaseStatus.canceled));
+      expect((iap.lastResult, iap.lastMessage), (IapResult.rejected, null));
+    });
+
+    test('이 대상의 결제가 이미 진행 중(iap_target_busy)이면 오류가 아니라 대기로 알린다(서버가 준 말 그대로)', () async {
+      IapKit.configure(
+        enabled: true,
+        storage: IapKit.storage,
+        api: (method, path, [body]) async {
+          if ('$method $path' == 'POST /iap/intent') throw const IapApiError(409, 'iap_target_busy', '이미 진행 중이에요');
+          throw const IapApiError(404, 'not_found', '');
+        },
+      );
+      iap.details = {'coins': ProductDetails(id: 'coins', title: '', description: '', price: '1', rawPrice: 1, currencyCode: 'KRW')};
+      await iap.buy(const IapProduct(route: 'google', productId: 'coins', kind: 'product', units: 1), target: '2026');
+      expect((iap.lastResult, iap.lastMessage, iap.busy), (IapResult.pending, '이미 진행 중이에요', false));
     });
 
     // 안드로이드: 통신이 끊겨 제출이 실패한 구매를 앱이 켜진 채로 다시 낸다. 스토어는 가짜(pastPurchasesForTest)로 바꾼다

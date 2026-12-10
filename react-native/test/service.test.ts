@@ -89,12 +89,36 @@ describe('구매 결과 처리', () => {
 
   test('결제 대기와 취소: 서버에 내지 않고, 대기는 안내를 · 취소는 말없이 버튼만 푼다', async () => {
     svc.busy = true;
-    await svc.handleEvent(bought('pending'));
-    expect([svc.lastResult, svc.lastMessage, svc.busy]).toEqual(['pending', text('pending'), false]);
-    svc.busy = true;
     await svc.handleEvent(bought('canceled'));
     expect([svc.lastResult, svc.lastMessage, svc.busy]).toEqual(['rejected', null, false]);
+    svc.busy = true;
+    await svc.handleEvent(bought('pending'));
+    expect([svc.lastResult, svc.lastMessage, svc.busy]).toEqual(['pending', text('pending'), false]);
     expect(h.calls).toEqual([]);
+  });
+
+  test('대기 중에 같은 상품을 다시 사려다 스토어 창을 닫으면 대기 안내가 남는다. 대기 결제가 끝나면 지운다', async () => {
+    h.routes['POST /iap/purchases'] = () => ok();
+    svc.busy = true;
+    await svc.handleEvent(bought('pending'));
+    // 다시 사기: 구글이 "Purchase already pending"을 보이고, 닫으면 취소가 온다
+    svc.busy = true;
+    await svc.handleEvent(bought('canceled'));
+    expect([svc.lastResult, svc.lastMessage, svc.busy]).toEqual(['pending', text('pending'), false]);
+    // 대기하던 결제가 끝났다: 그 뒤의 취소는 보통 취소다
+    await svc.handleEvent(bought('purchased'));
+    expect(svc.lastResult).toBe('granted');
+    svc.busy = true;
+    await svc.handleEvent(bought('canceled'));
+    expect([svc.lastResult, svc.lastMessage]).toEqual(['rejected', null]);
+    // 진행 중인 결제 없이 온 취소는 대기 결제 자체가 끝난 것이다(보호자 거절 등)
+    svc.busy = true;
+    await svc.handleEvent(bought('pending'));
+    await svc.handleEvent(bought('canceled'));
+    expect([svc.lastResult, svc.lastMessage]).toEqual(['rejected', null]);
+    svc.busy = true;
+    await svc.handleEvent(bought('canceled'));
+    expect([svc.lastResult, svc.lastMessage]).toEqual(['rejected', null]);
   });
 
   test('구매를 확인하는 사이 로그아웃하면 앞 계정의 결과를 새 계정에 넣지 않는다(거래는 끝낸다)', async () => {
@@ -419,10 +443,10 @@ describe('한 번 사는 상품과 결제 의도', () => {
     expect(h.calls.some((c) => c.path === '/iap/me')).toBe(true);
   });
 
-  test('다른 기기가 결제 중이면(iap_target_busy) 나중에 다시', async () => {
+  test('이 대상의 결제가 이미 진행 중이면(iap_target_busy) 결제창 없이 대기로 알린다(서버 문구 그대로)', async () => {
     h.routes['POST /iap/intent'] = () => { throw new IapApiError(409, 'iap_target_busy', '잠시 뒤에요'); };
     await svc.buy(coins);
-    expect([svc.lastResult, svc.lastMessage, h.store.purchases.length]).toEqual(['retryLater', '잠시 뒤에요', 0]);
+    expect([svc.lastResult, svc.lastMessage, svc.busy, h.store.purchases.length]).toEqual(['pending', '잠시 뒤에요', false, 0]);
   });
 
   test('의도를 못 남기면(서버 오류, 토큰 없음) 시작 실패. 결제창을 띄우지 않는다', async () => {

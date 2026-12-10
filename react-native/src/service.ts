@@ -64,6 +64,10 @@ export class IapService extends Observable<IapServiceSnapshot> {
   private restoring = false;
   /** 지금 버튼을 잠근 결제의 상품(구독 포함) */
   private active: string | null = null;
+  /** 이번 실행에서 결제 대기로 남은 상품. 대기 중에 같은 상품을 다시 사려다 스토어 창을 닫으면(구글 "Purchase already pending")
+   * 취소 이벤트가 온다. 그때 대기 안내를 지우면 첫 결제가 사라진 것처럼 보여서, 다시 대기 안내를 보인다.
+   * 결제가 끝나거나(구매·복원), 진행 중인 결제가 없을 때 그 상품의 취소·오류가 오면(대기 결제 자체가 끝남) 뺀다 */
+  private pendingProducts = new Set<string>();
   /** 서버에 내는 중인 거래 수. 복원은 이것이 끝날 때까지 기다린다 */
   private submitting = 0;
   /** 안드로이드: 서버가 끝내도 된다고 답하지 않은 구매가 있을 수 있는지(통신 끊김, 서버 오류, 확인 중 등).
@@ -213,6 +217,7 @@ export class IapService extends Observable<IapServiceSnapshot> {
    * 비워진 수량(0)으로 앱이 산 것을 닫는 일이 돈다. 스토어 듣기는 그대로 둔다(앱 실행당 한 번) */
   reset(): void {
     this.epoch++;
+    this.pendingProducts.clear();
     // 앞 계정의 refresh가 아직 돌고 있어도 새 계정의 refresh가 돌 수 있게 푼다. 앞 계정의 응답은 세대가 달라 버린다
     this.loading = false;
     this.refreshAgain = false;
@@ -403,7 +408,8 @@ export class IapService extends Observable<IapServiceSnapshot> {
               return;
             }
             if (e.code === 'iap_target_busy') {
-              this.done('retryLater', e.message);
+              // 실패가 아니라 앞 결제가 끝나기를 기다리는 상태다(이 기기의 결제 대기이거나 다른 기기의 결제). 오류처럼 보이지 않게 대기로 알린다
+              this.done('pending', e.message);
               return;
             }
           }
@@ -563,14 +569,20 @@ export class IapService extends Observable<IapServiceSnapshot> {
         // 결제가 아직 끝나지 않았다(편의점 결제, 보호자 승인 등). 끝나면 스토어가 다시 알려 주고 그때 서버에 낸다.
         // 결제 의도는 지우지 않는다. 앱을 닫아도 서버가 스토어 알림과 의도를 맞춰 대상을 찾는다.
         // 버튼을 풀어 화면을 떠날 수 있게 한다
+        if (e.productId) this.pendingProducts.add(e.productId);
         if (!this.othersBusy(e.productId)) this.done('pending', this.kit.text('pending'));
         return;
-      case 'canceled':
+      case 'canceled': {
         await this.finishQuietly(e);
+        const product = this.eventProduct(e);
+        // 대기 중인 상품을 다시 사려다 닫았다: 앞 결제는 그대로 기다리는 중이다. 진행 중인 결제가 없을 때 온 취소는 대기 결제 자체가 끝난 것이다
+        const stillPending = this.busy && this.pendingProducts.has(product);
+        if (!this.busy) this.pendingProducts.delete(product);
         // 지금 결제의 취소일 때만 의도를 푼다. 다른 상품의 옛 취소가 진행 중인 결제의 의도를 지우지 않게
-        if (this.forgetBuying(this.eventProduct(e))) void this.release();
-        if (!this.othersBusy(e.productId)) this.done('rejected', null);
+        if (this.forgetBuying(product)) void this.release();
+        if (!this.othersBusy(e.productId)) this.done(stillPending ? 'pending' : 'rejected', stillPending ? this.kit.text('pending') : null);
         return;
+      }
       case 'error': {
         await this.finishQuietly(e);
         if (this.othersBusy(e.productId)) {
@@ -582,6 +594,7 @@ export class IapService extends Observable<IapServiceSnapshot> {
         // 지금 결제의 대상·의도는 재제출이 끝난 뒤에 지운다. 먼저 지우면 지난 구매가 기본 대상으로 들어간다
         let message = this.kit.text('not_paid');
         const product = this.eventProduct(e);
+        if (!this.busy) this.pendingProducts.delete(product);
         if (!this.isApple && !this.restoring) {
           const epoch = this.epoch;
           const r = await this.resubmitGoogle(true);
@@ -595,6 +608,7 @@ export class IapService extends Observable<IapServiceSnapshot> {
       }
       case 'purchased':
       case 'restored': {
+        this.pendingProducts.delete(e.productId);
         const epoch = this.epoch;
         this.submitting++;
         let r: Submitted | null;
