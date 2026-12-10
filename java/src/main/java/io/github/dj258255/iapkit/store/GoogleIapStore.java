@@ -157,12 +157,72 @@ public class GoogleIapStore implements IapStore, IapNoticeParser, IapRefunder, I
         p.country = IapCountry.of(s.getRegionCode());
         if (item.getOfferDetails() != null && item.getOfferDetails().getBasePlanId() != null) p.planId = item.getOfferDetails().getBasePlanId();
         if (item.getAutoRenewingPlan() != null && item.getAutoRenewingPlan().getAutoRenewEnabled() != null) p.autoRenew = item.getAutoRenewingPlan().getAutoRenewEnabled();
+        if (item.getAutoRenewingPlan() != null) priceChange(p, item.getAutoRenewingPlan());
+        p.offerKind = offerKind(item);
+        // 계정 보류(ON_HOLD)는 결제가 계속 실패해 구독이 멈춘 상태다. 권한이 없고 사용자가 결제 수단을 고치면 되살아난다(알림 RECOVERED)
+        p.billingRetry = "SUBSCRIPTION_STATE_ON_HOLD".equals(s.getSubscriptionState());
         if ("SUBSCRIPTION_STATE_IN_GRACE_PERIOD".equals(s.getSubscriptionState())) p.graceUntil = expires;
         if (s.getExternalAccountIdentifiers() != null && s.getExternalAccountIdentifiers().getObfuscatedExternalAccountId() != null) {
             p.accountToken = s.getExternalAccountIdentifiers().getObfuscatedExternalAccountId();
         }
         if (s.getTestPurchase() != null) p.env = Env.SANDBOX;
         return p;
+    }
+
+    /**
+     * 구독 항목의 지금 혜택을 우리 값으로 줄인다(Go판 googleOfferKind와 같다). 혜택이 없으면 빈 값.
+     * offerPhase(지금 단계)가 freeTrial이면 무료 체험, introductoryPrice면 첫 구독 할인. 그 밖에 signupPromotion이 있으면 프로모션. 기본 가격 단계면 혜택 중이 아니다.
+     * 확인 필요: offerPhase 필드는 라이브러리 타입으로 확인했고 실제 구글 응답으로는 보지 못했다. 프로모션 코드 가입이 offerPhase를 어떻게 채우는지도 확인하지 못했다.
+     */
+    static String offerKind(SubscriptionPurchaseLineItem item) {
+        var ph = item.getOfferPhase();
+        if (ph != null) {
+            if (ph.getFreeTrial() != null) return Purchase.OFFER_FREE_TRIAL;
+            if (ph.getIntroductoryPrice() != null) return Purchase.OFFER_INTRO_PRICE;
+        }
+        return item.getSignupPromotion() != null ? Purchase.OFFER_PROMOTION : "";
+    }
+
+    /**
+     * 자동 갱신 요금제의 가격 변경 정보를 p에 적는다(Go판 googlePriceChange와 같다). priceStepUpConsentDetails를 먼저 보고, 없으면 priceChangeDetails를 본다.
+     * step-up: PENDING은 동의 대기, CONFIRMED는 동의함(기한은 consentDeadlineTime). COMPLETED는 기록하지 않는다.
+     * priceChange: 모드 PRICE_INCREASE의 OUTSTANDING은 동의 대기, CONFIRMED는 동의함. OPT_OUT_PRICE_INCREASE의 OUTSTANDING·CONFIRMED는 알림만 간 인상.
+     * PRICE_DECREASE, APPLIED, CANCELED는 기록하지 않는다. 기한은 expectedNewPriceChargeTime이다.
+     * 확인 필요: 값 이름은 라이브러리 타입으로 확인했고 실제 응답으로는 보지 못했다. 두 필드가 한 인상에 모두 채워지는지, expectedNewPriceChargeTime을 동의 기한으로 읽어도 되는지는 추정이다.
+     */
+    static void priceChange(Purchase p, com.google.api.services.androidpublisher.model.AutoRenewingPlan plan) {
+        var sc = plan.getPriceStepUpConsentDetails();
+        if (sc != null) {
+            if ("PENDING".equals(sc.getState())) {
+                p.priceChange = Purchase.PRICE_CHANGE_PENDING;
+                p.priceChangeDeadline = timeOrNull(sc.getConsentDeadlineTime());
+                return;
+            }
+            if ("CONFIRMED".equals(sc.getState())) {
+                p.priceChange = Purchase.PRICE_CHANGE_AGREED;
+                p.priceChangeDeadline = timeOrNull(sc.getConsentDeadlineTime());
+                return;
+            }
+        }
+        var pc = plan.getPriceChangeDetails();
+        if (pc == null) return;
+        String mode = pc.getPriceChangeMode(), state = pc.getPriceChangeState();
+        String kind = "";
+        if ("PRICE_INCREASE".equals(mode) && "OUTSTANDING".equals(state)) kind = Purchase.PRICE_CHANGE_PENDING;
+        else if ("PRICE_INCREASE".equals(mode) && "CONFIRMED".equals(state)) kind = Purchase.PRICE_CHANGE_AGREED;
+        else if ("OPT_OUT_PRICE_INCREASE".equals(mode) && ("OUTSTANDING".equals(state) || "CONFIRMED".equals(state))) kind = Purchase.PRICE_CHANGE_NOTIFIED;
+        if (kind.isEmpty()) return;
+        p.priceChange = kind;
+        p.priceChangeDeadline = timeOrNull(pc.getExpectedNewPriceChargeTime());
+    }
+
+    /** 읽을 수 없는 시각은 "모름"(null)이다. Go판은 읽기 실패를 zero로 둔다 */
+    private static Instant timeOrNull(String s) {
+        try {
+            return time(s);
+        } catch (java.time.format.DateTimeParseException e) {
+            return null;
+        }
     }
 
     Purchase fromProduct(String token, ProductPurchaseV2 r) {

@@ -23,10 +23,12 @@ class IapNotices {
     static final String CANCEL_SCHEDULED = "cancel_scheduled";
     static final String SUB_REFUNDED = "subscription_refunded";
     static final String PRODUCT_OVER_CAP = "product_over_cap";
+    /** 결제 재시도 중(권한 없음). 결제 수단을 확인해 달라는 안내(T16, 이슈 #14) */
+    static final String BILLING_RETRY = "billing_retry";
 
     private static final Map<String, String> TEMPLATE = Map.of(
             PURCHASE_DONE, "T3", PAYMENT_FAILED, "T7", EXPIRED, "T8", CANCEL_SCHEDULED, "T10",
-            SUB_REFUNDED, "T9", "product_refunded", "T9", PRODUCT_OVER_CAP, "T15", "renewal_upcoming", "T4");
+            SUB_REFUNDED, "T9", "product_refunded", "T9", PRODUCT_OVER_CAP, "T15", "renewal_upcoming", "T4", BILLING_RETRY, "T16");
 
     private final IapLedger ledger;
     private final ObjectMapper json;
@@ -82,18 +84,22 @@ class IapNotices {
 
     static String overCapDedupe(String route, String key) { return PRODUCT_OVER_CAP + ":" + route + ":" + key; }
 
-    /** 구독 줄을 고치기 전의 값. 고지는 이 값과 새 값이 달라진 순간에만 쓴다 */
-    record SubBefore(boolean found, Object user, State state, Instant grace, boolean autoRenew) {}
+    /** 구독 줄을 고치기 전의 값. 고지는 이 값과 새 값이 달라진 순간에만 쓴다. billingRetry는 이 칸이 생기기 전의 줄(NULL)이면 false다 */
+    record SubBefore(boolean found, Object user, State state, Instant grace, boolean autoRenew, boolean billingRetry) {}
 
     SubBefore subBefore(String route, String originalId) {
-        List<SubBefore> l = ledger.jdbc.query("SELECT user_id, state, grace_until, auto_renew FROM iap_subscriptions WHERE route=? AND original_id=? FOR UPDATE",
+        List<SubBefore> l = ledger.jdbc.query("SELECT user_id, state, grace_until, auto_renew, coalesce(billing_retry, false) AS billing_retry FROM iap_subscriptions WHERE route=? AND original_id=? FOR UPDATE",
                 (rs, i) -> {
-                    return new SubBefore(true, rs.getObject(1), State.of(rs.getString(2)), IapLedger.instant(rs, "grace_until"), rs.getBoolean(4));
+                    return new SubBefore(true, rs.getObject(1), State.of(rs.getString(2)), IapLedger.instant(rs, "grace_until"), rs.getBoolean(4), rs.getBoolean(5));
                 }, route, originalId);
-        return l.isEmpty() ? new SubBefore(false, null, null, null, false) : l.get(0);
+        return l.isEmpty() ? new SubBefore(false, null, null, null, false, false) : l.get(0);
     }
 
-    /** 구독 줄이 before에서 s로 바뀌며 알릴 일이 생겼는지 보고 고지를 쓴다. 주인이 그대로인 줄에만 쓴다 */
+    /**
+     * 구독 줄이 before에서 s로 바뀌며 알릴 일이 생겼는지 보고 고지를 쓴다. 주인이 그대로인 줄에만 쓴다(Go판 iapNoteSubscriptionChange와 같다).
+     * 결제 수단 확인(T16)은 결제 재시도 중이 새로 시작됐을 때 재시도 기간 하나에 한 번이다(키에 만료 시각). 이때는 만료(T8)를 쓰지 않는다.
+     * 재시도가 끝나 구독이 정말 끝났을 때(재시도 중이던 줄이 재시도 없이 inactive) 만료를 쓴다. 재시도 끝에 결제가 되살아나면 갱신 결제로 T3이 나간다.
+     */
     void subscriptionChange(Object user, SubBefore before, Sub s, Instant now) {
         if (!before.found() || before.user() == null || !before.user().equals(user)) return;
         String line = s.route + ":" + s.originalId;
@@ -111,7 +117,13 @@ class IapNotices {
             write(user, SUB_REFUNDED, s.env, "subscription_refunded:" + line + ":" + txn, with.apply("revokedAt", IapLedger.stamp(now)));
             return;
         }
-        if (s.state == State.INACTIVE && before.state() == State.PAID) {
+        if (s.state == State.INACTIVE && s.billingRetry) {
+            if (before.billingRetry()) return; // 같은 재시도 기간이다. 이미 알렸다
+            if (stillEntitled(user, s)) return;
+            write(user, BILLING_RETRY, s.env, "billing_retry:" + line + ":" + IapLedger.stamp(s.expiresAt), with.apply("expiresAt", IapLedger.stamp(s.expiresAt)));
+            return;
+        }
+        if (s.state == State.INACTIVE && (before.state() == State.PAID || before.billingRetry())) {
             if (recentlyRefunded(user, line)) return;
             if (stillEntitled(user, s)) return;
             write(user, EXPIRED, s.env, "expired:" + line + ":" + IapLedger.stamp(s.expiresAt), with.apply("expiresAt", IapLedger.stamp(s.expiresAt)));
