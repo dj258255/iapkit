@@ -51,4 +51,30 @@ class AppleOwnershipTest {
         t.setRevocationDate(1_700_000_000_000L);
         assertEquals(State.REVOKED, AppleIapStore.fromApple(t).state);
     }
+
+    @Test
+    void subscriptionStatusDoesNotOverrideOwnership() {
+        // 구독 상태 조회(Status)가 활성이어도 가족 공유로 받은 구독은 권한이 없다
+        for (com.apple.itunes.storekit.model.Status st : new com.apple.itunes.storekit.model.Status[] {
+                com.apple.itunes.storekit.model.Status.ACTIVE, com.apple.itunes.storekit.model.Status.BILLING_GRACE_PERIOD}) {
+            Purchase own = AppleIapStore.fromApple(txn("Auto-Renewable Subscription", "PURCHASED"));
+            AppleIapStore.applyStatus(own, st, "PURCHASED");
+            assertEquals(State.PAID, own.state);
+
+            Purchase shared = AppleIapStore.fromApple(txn("Auto-Renewable Subscription", "FAMILY_SHARED"));
+            AppleIapStore.applyStatus(shared, st, "FAMILY_SHARED");
+            assertEquals(State.INACTIVE, shared.state, "가족 공유 구독은 상태가 " + st + "여도 지급하지 않는다");
+
+            Purchase assigned = AppleIapStore.fromApple(txn("Auto-Renewable Subscription", "ASSIGNED"));
+            AppleIapStore.applyStatus(assigned, st, "ASSIGNED");
+            assertEquals(State.INACTIVE, assigned.state);
+        }
+        // 활성이 아니면 소유와 상관없이 권한 없음, 환불은 환불
+        Purchase retry = AppleIapStore.fromApple(txn("Auto-Renewable Subscription", "PURCHASED"));
+        AppleIapStore.applyStatus(retry, com.apple.itunes.storekit.model.Status.BILLING_RETRY, "PURCHASED");
+        assertEquals(State.INACTIVE, retry.state);
+        Purchase refunded = AppleIapStore.fromApple(txn("Auto-Renewable Subscription", "FAMILY_SHARED"));
+        AppleIapStore.applyStatus(refunded, com.apple.itunes.storekit.model.Status.REVOKED, "FAMILY_SHARED");
+        assertEquals(State.REVOKED, refunded.state);
+    }
 }

@@ -126,7 +126,7 @@ tx.execute(st -> {
 - 애플·구글과 실제로 통신한 적이 없다. 어댑터는 컴파일과 변환 규칙 단위 시험(`StoreAdaptersTest`)만 했다. 어댑터 안에 `확인 필요:` 주석으로 표시했다
   - 애플: `SignedDataVerifier` 생성자 인자 순서와 환경 처리, 운영 확인기가 샌드박스 JWS를 거부할 때의 오류로 가르는 방법, 운영에 거래가 없을 때 샌드박스로 넘기는 조건(404/`TRANSACTION_ID_NOT_FOUND`), 가격 단위, 알림의 환경 문자열
   - 구글: `productsv2.getproductpurchasev2` 사용, 주문 조회(`orders.get`)의 `total`, 구독 acknowledge를 v1으로 하는 것, 환불의 `revoke=true`의 뜻, 무효 구매 알림의 `productType` 값(구독 1, 상품 2), Pub/Sub OIDC 확인이 Go판과 같은 검사인지
-- `FakeIapStore`로만 흐름을 시험했다. 정확한 구독 갱신·유예·해지 예약 알림 흐름은 시험이 얇다
+- `FakeIapStore`로만 흐름을 시험했다. 구독 갱신·유예·해지 예약·만료·환불·되돌림·복원 흐름은 `SubscriptionFlowTest`가 Go 시험의 사례를 옮겨 확인한다(가짜 스토어라 스토어의 실제 응답 모양은 확인하지 않는다)
 - Testcontainers로 PostgreSQL을 띄우는 경로는 이 환경(Docker 꺼짐)에서 실행하지 못했다. `TEST_DATABASE_URL`이 있으면 그 DB를, 없고 Docker도 안 되면 DB 시험을 건너뛴다
 
 ## 시험
@@ -140,4 +140,6 @@ TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/db?sslmode=disable' ./gradlew 
 - `ExampleFlowTest`: Go `example/app_test.go`와 같은 흐름
 - `ShelfTest`: 대상·상한이 있는 앱(결제 의도, 상한 넘김 환불, 다른 계정 결제, 탈퇴한 계정, 동시 제출, 확인 재시도, 환불 알림과 되돌림)
 - `LedgerWalletTest`: 앱이 원장에서 잔액을 만드는 법
+- `SubscriptionFlowTest`: 구독 갱신·유예·해지 예약·만료·환불·복원, 알림이 먼저 오는 경우, 알림 재시도, 대조의 확인 표시
+- `AppleOwnershipTest`: 가족 공유 등 본인 것이 아닌 거래는 지급하지 않는다(거래 조회와 구독 상태 조회 모두)
 - `MigrationTest`, `ChecksTest`, `StoreAdaptersTest`, `BodyLimitTest`

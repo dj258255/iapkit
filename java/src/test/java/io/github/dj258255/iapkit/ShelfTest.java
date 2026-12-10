@@ -190,6 +190,46 @@ class ShelfTest extends IapTestBase {
     }
 
     @Test
+    void sweepRefundAsksStoreForOrderIdAndNeverSendsPurchaseToken() throws Exception {
+        // 주문 ID가 없는 구매(프로모션 코드): 대조가 구매 토큰을 주문 ID처럼 환불 API에 보내면 안 된다. 스토어에 다시 물어 주문 ID가 없으면 그만둔다
+        String token7 = tokenOf("7");
+        var promo = fakePurchase("google", "", "com.example.shelf.1", token7, 0);
+        promo.originalTransactionId = "tok-promo";
+        promo.acknowledged = false; // 소비하지 않은 구매라야 대조가 다시 뽑는다
+        googleStore.purchases.put("tok-promo", promo);
+        call("GET", "/iap/me", "8", null);
+        jdbc.update("DELETE FROM users WHERE id=7");
+        Resp g = submit("8", "google", "com.example.shelf.1", "tok-promo", null);
+        assertEquals(409, g.status());
+        assertTrue(googleStore.refunded.isEmpty());
+        // 제출 때 이미 그만뒀다. 시도 횟수를 되돌려 대조가 다시 뽑게 한다
+        jdbc.update("UPDATE iap_purchases SET refund_attempts=0, created_at=now()-interval '3 hours', updated_at=now()-interval '3 hours'");
+        jdbc.update("UPDATE iap_purchases SET created_at=now()-interval '1 hour'"); // 3일 안
+        worker.sweepOnce();
+        assertTrue(googleStore.refunded.isEmpty(), "구매 토큰을 주문 ID로 보냄: " + googleStore.refunded);
+        assertEquals(20, count("SELECT refund_attempts FROM iap_purchases"), "주문 ID가 없으면 시도 상한으로 올려 대조에서 뺀다");
+    }
+
+    @Test
+    void sweepRefundsUsingOrderIdFromStore() throws Exception {
+        String token7 = tokenOf("7");
+        var p = fakePurchase("google", "GPA.77", "com.example.shelf.1", token7, 0);
+        p.originalTransactionId = "tok-77";
+        p.acknowledged = false;
+        googleStore.purchases.put("tok-77", p);
+        call("GET", "/iap/me", "8", null);
+        jdbc.update("DELETE FROM users WHERE id=7");
+        googleStore.refundError = new RuntimeException("503");
+        assertEquals(409, submit("8", "google", "com.example.shelf.1", "tok-77", null).status());
+        assertTrue(googleStore.refunded.isEmpty());
+        googleStore.refundError = null;
+        jdbc.update("UPDATE iap_purchases SET updated_at=now()-interval '3 hours', created_at=now()-interval '1 hour'");
+        worker.sweepOnce();
+        assertEquals(List.of("GPA.77"), googleStore.refunded);
+        assertEquals(1, count("SELECT count(*) FROM iap_purchases WHERE refund_requested_at IS NOT NULL"));
+    }
+
+    @Test
     void concurrentSubmitGrantsOnce() throws Exception {
         String token = tokenOf("7");
         appleStore.purchases.put("race", fakePurchase("apple", "race", "com.example.shelf.1", token, 0));

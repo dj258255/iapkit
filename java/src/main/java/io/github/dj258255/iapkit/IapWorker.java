@@ -90,10 +90,21 @@ public class IapWorker {
         try {
             List<String> routes = svc.stores.values().stream().filter(s -> s instanceof IapRefunder).map(IapStore::route).toList();
             if (!routes.isEmpty()) {
-                for (RefundRow r : ledger.overCapToRefund(routes, 50)) {
+                List<RefundRow> overCap = ledger.overCapToRefund(routes, 50);
+                List<RefundRow> ungranted = ledger.ungrantedToRefund(routes, 50);
+                if (!overCap.isEmpty() || !ungranted.isEmpty()) {
+                    if (!svc.refundAllowed()) {
+                        // 하루 상한에 걸렸거나 세기만 하는 모드. 거래마다 스토어에 묻지 않고 이번 바퀴는 넘긴다
+                        overCap = List.of();
+                        ungranted = List.of();
+                    }
+                }
+                for (RefundRow r : overCap) {
+                    if (!svc.refundAllowed()) break; // 바퀴 도중에 상한에 닿았다. 남은 건은 스토어에 묻지 않고 시도 횟수도 쓰지 않는다
                     if (refundRow(r, true)) refunds++;
                 }
-                for (RefundRow r : ledger.ungrantedToRefund(routes, 50)) {
+                for (RefundRow r : ungranted) {
+                    if (!svc.refundAllowed()) break;
                     if (refundRow(r, false)) refunds++;
                 }
             }
@@ -110,12 +121,18 @@ public class IapWorker {
                     ORDER BY updated_at LIMIT 100""", (rs, i) -> new String[] {rs.getString(1), rs.getString(2)});
             for (String[] d : due) {
                 IapStore store = svc.stores.get(d[0]);
-                if (store == null) continue;
+                if (store == null) {
+                    // 꺼진 경로의 줄이 매번 맨 앞에 뽑혀 다른 구독의 차례를 막지 않게 한다
+                    bump(d[0], d[1]);
+                    continue;
+                }
                 try {
                     svc.sync.syncSubscription(store, d[1]);
                     refreshed++;
                 } catch (RuntimeException e) {
                     log.warn("iap sweep subscription failed: route={} err={}", d[0], e.toString());
+                    // 실패한 줄이 다음 바퀴에도 맨 앞에 뽑히지 않게 뒤로 보낸다(계속 실패하는 100건이 나머지를 막는다)
+                    bump(d[0], d[1]);
                 }
             }
         } catch (RuntimeException e) {
@@ -147,12 +164,32 @@ public class IapWorker {
         }
     }
 
+    /** 처리하지 않기로 한 줄(꺼진 경로, 조회 실패)을 "방금 확인했다"고만 남긴다 */
+    private void bump(String route, String originalId) {
+        try {
+            svc.ledger.jdbc.update("UPDATE iap_subscriptions SET updated_at=now() WHERE route=? AND original_id=?", route, originalId);
+        } catch (RuntimeException e) {
+            log.warn("iap sweep bump failed: route={} err={}", route, e.toString());
+        }
+    }
+
+    /**
+     * 주지 않은 거래의 환불을 다시 요청한다. 주문 ID는 원장의 칸이 아니라 구매 토큰으로 스토어에 다시 물어 받는다(Go판과 같다).
+     * 칸 값이나 거래 키로 대신하면 주문 ID가 없는 구매(프로모션 코드)에 구매 토큰을 주문 ID처럼 환불 API에 보내게 된다.
+     */
     private boolean refundRow(RefundRow r, boolean overCap) {
         IapStore store = svc.stores.get(r.route());
-        if (store == null) return false;
-        String orderId = svc.ledger.jdbc.query("SELECT coalesce(order_id, transaction_id) FROM iap_purchases WHERE route=? AND transaction_id=?",
-                (rs, i) -> rs.getString(1), r.route(), r.key()).stream().findFirst().orElse("");
-        return svc.refund(store, r.key(), orderId, overCap);
+        if (!(store instanceof IapRefunder)) return false;
+        Purchase p;
+        try {
+            p = store.lookup(new Ref(Kind.PRODUCT, r.key()));
+        } catch (RuntimeException e) {
+            log.warn("iap refund retry: lookup failed route={} err={}", r.route(), e.toString());
+            // 넘게 산 거래는 실패도 시도 횟수에 센다(간격을 늘려 다시 한다). 주지 않은 거래는 세지 않는다(Go판과 같다)
+            if (overCap) svc.ledger.noteRefundAttempt(r.route(), r.key(), false, true);
+            return false;
+        }
+        return svc.refund(store, r.key(), p.transactionId, overCap);
     }
 
 }

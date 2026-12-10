@@ -173,6 +173,15 @@ public class AppleIapStore implements IapStore, IapNoticeParser {
         return State.INACTIVE;
     }
 
+    /**
+     * 구독 상태(Status)를 지급 판단용 상태로 바꿔 p에 적는다. 구독 상태가 유효해도 본인이 산 것이 아니면(가족 공유 등) 권한을 주지 않는다.
+     * fromApple이 이미 INACTIVE로 만들었어도 appleStatus가 ACTIVE를 PAID로 덮어쓰므로 소유 유형을 한 번 더 본다(Go판 Subscription과 같다).
+     */
+    static void applyStatus(Purchase p, Status status, String ownership) {
+        p.state = appleStatus(status, p.state);
+        if (p.state == State.PAID && !owned(ownership)) p.state = State.INACTIVE;
+    }
+
     @Override
     public Purchase subscription(String originalId) {
         try {
@@ -190,7 +199,7 @@ public class AppleIapStore implements IapStore, IapNoticeParser {
                         if (!originalId.equals(item.getOriginalTransactionId())) continue;
                         JWSTransactionDecodedPayload t = decodeTransaction(item.getSignedTransactionInfo());
                         Purchase p = fromApple(t);
-                        p.state = appleStatus(item.getStatus(), p.state);
+                        applyStatus(p, item.getStatus(), t.getRawInAppOwnershipType());
                         JWSRenewalInfoDecodedPayload r = decodeRenewal(item.getSignedRenewalInfo());
                         p.autoRenew = r.getAutoRenewStatus() == AutoRenewStatus.ON;
                         p.graceUntil = ms(r.getGracePeriodExpiresDate());
