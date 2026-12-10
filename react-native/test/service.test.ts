@@ -749,6 +749,27 @@ describe('안드로이드: 제출이 실패한 구매를 앱이 켜진 채로 �
     expect(posts()).toBe(1 + 5);
   });
 
+  test('제출 실패 뒤 스토어에는 이미 확인된 구매만 남음: 다시 내지 않고 /iap/me를 다시 읽어 권한이 반영된다', async () => {
+    const { h, state, posts } = await offline();
+    expect(h.iap.entitlements.has('pro')).toBe(false);
+    // 통신이 끊긴 동안 서버가 스토어 알림으로 먼저 확인·지급을 끝냈다: 스토어에는 미확인 구매가 없다
+    h.store.unfinished = [];
+    state.online = true;
+    h.routes['GET /iap/me'] = () => ({ entitlements: ['pro'], products: [] });
+    h.calls.length = 0;
+    let notified = 0;
+    h.iap.service.subscribe(() => notified++);
+    h.iap.service.onForeground();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts()).toBe(0);
+    expect(bodiesOf(h, 'GET /iap/me').length).toBe(1);
+    expect(h.iap.entitlements.has('pro')).toBe(true);
+    expect(notified).toBeGreaterThan(0);
+    h.iap.service.onForeground(); // 제출 실패가 없으니 다시 읽지 않는다
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bodiesOf(h, 'GET /iap/me').length).toBe(1);
+  });
+
   test('로그아웃하면 다시 내지 않는다', async () => {
     const { h, state, posts } = await offline();
     h.iap.service.reset();

@@ -195,6 +195,7 @@ class IapService extends ChangeNotifier {
     _epoch++;
     // 앞 계정의 refresh가 아직 돌고 있어도 새 계정의 refresh가 돌 수 있게 푼다. 앞 계정의 응답은 세대가 달라 버린다
     loading = false;
+    _refreshAgain = false;
     synced = false;
     details = const {};
     plans = const [];
@@ -233,6 +234,7 @@ class IapService extends ChangeNotifier {
     final epoch = _epoch;
     var sent = 0, left = 0;
     var queried = false;
+    final wasUnsent = _unsent; // 시작할 때 제출 실패가 남아 있었는지(끝에서 상태를 다시 읽을지 정한다)
     _submitting++; // 내는 동안 복원과 잠금 타이머가 기다린다
     try {
       final past = pastPurchasesForTest != null
@@ -253,8 +255,25 @@ class IapService extends ChangeNotifier {
       _submitting--;
     }
     // 스토어를 끝까지 보았고 남은 것이 없으면 다 냈다
-    if (queried && left == 0 && epoch == _epoch && _submitting == 0) _clearRetry();
+    if (queried && left == 0 && epoch == _epoch && _submitting == 0) {
+      _clearRetry();
+      // 제출이 실패했던 구매를 우리가 내지 않고 끝났다면, 서버가 스토어 알림(RTDN)으로 먼저 받아 확인·지급을 끝냈을 수 있다
+      // (스토어에서 이미 확인됨으로 보여 건너뛰었거나, 이미 사라졌다). 이때 EntitlementStore는 옛 상태라, 앱을 다시 켜기 전까지 권한이 안 보인다.
+      // 낸 것이 있으면(sent > 0) 그 응답을 apply했으니 다시 읽지 않는다. 건너뛴 것만 있는 경우로 좁힌다
+      if (wasUnsent && sent == 0) unawaited(_refreshAfterAcked());
+    }
     return (sent: sent, left: left);
+  }
+
+  /// 이미 도는 refresh가 있으면 그 응답은 서버가 지급을 끝내기 전의 것일 수 있다: 끝난 뒤 한 번 더 읽도록 표시만 하고 돌아온다
+  bool _refreshAgain = false;
+
+  Future<void> _refreshAfterAcked() async {
+    if (loading) {
+      _refreshAgain = true;
+      return;
+    }
+    await refresh();
   }
 
   /// 서버에서 내 상태와 상품 목록을 받고, 스토어에서 그 상품의 가격을 받는다
@@ -290,6 +309,10 @@ class IapService extends ChangeNotifier {
       if (epoch == _epoch) {
         loading = false;
         notifyListeners();
+        if (_refreshAgain) {
+          _refreshAgain = false;
+          unawaited(refresh());
+        }
       }
     }
   }
