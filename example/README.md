@@ -51,7 +51,7 @@ curl -s localhost:8080/spend -H 'X-User: 7' -d '{"amount":60}'
 | 예제 | 자기 앱 |
 |---|---|
 | `demoAuth`(`X-User` 헤더) | 세션·토큰을 확인하는 자기 인증 |
-| `users (id BIGINT)` 새로 만들기 | 이미 있는 사용자 테이블. 이름이 다르면 `Migrate` 전에 `iapkit.SetUsers` |
+| `users (id BIGINT)` 새로 만들기 | 이미 있는 사용자 테이블. 이름이 다르면 `Migrate`와 `New`에 `iapkit.WithUsers` |
 | `catalog` | 스토어에 등록한 상품 ID와 권한 이름 |
 | `iapkit.Rules{}` | 한 번 사는 상품이 붙는 대상과 상한이 있으면 `TargetRequired`, `ValidTarget`, `Cap` |
 | `/dev/fake-purchase`, `fakeStores` | 지운다. 스토어는 환경 변수로 켠다 |
@@ -65,5 +65,4 @@ curl -s localhost:8080/spend -H 'X-User: 7' -d '{"amount":60}'
 ## 제한
 
 - 사용자 번호는 `BIGINT`만 된다(UUID는 이슈 #6)
-- `SetUsers`는 프로세스 전체 설정이다(이슈 #7)
 - 시험은 `app_test.go`. `TEST_DATABASE_URL`이 있어야 돈다

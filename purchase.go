@@ -170,7 +170,7 @@ func (s *Kit) iapMe(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	token, err := iapAccountToken(ctx, tx, user)
+	token, err := s.iapAccountToken(ctx, tx, user)
 	if err != nil {
 		return err
 	}
@@ -275,7 +275,7 @@ func (s *Kit) iapIntent(w http.ResponseWriter, r *http.Request) error {
 	}
 	defer tx.Rollback(ctx)
 	// 유저 줄을 잠근다. 두 기기의 요청이 차례로 예약을 본다
-	if err = iapLockUser(ctx, tx, user); err != nil {
+	if err = s.iapLockUser(ctx, tx, user); err != nil {
 		return err
 	}
 	paid, err := iapTargetPaid(ctx, tx, user, target, s.IAPSandbox)
@@ -305,7 +305,7 @@ func (s *Kit) iapIntent(w http.ResponseWriter, r *http.Request) error {
 		}
 		out["reservation"], out["expiresAt"] = res.ID, res.ExpiresAt.UTC().Format(time.RFC3339)
 	}
-	if out["token"], err = iapAccountToken(ctx, tx, user); err != nil {
+	if out["token"], err = s.iapAccountToken(ctx, tx, user); err != nil {
 		return err
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -501,7 +501,7 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	if err = iapLockUser(ctx, tx, user); err != nil {
+	if err = s.iapLockUser(ctx, tx, user); err != nil {
 		return err
 	}
 	status := "granted"
@@ -658,7 +658,7 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 		}
 		if known {
 			// 예약을 지나쳐 상한을 넘었으면(예약이 끝난 뒤 결제가 끝남 등) 이 거래는 주지 않고 환불한다
-			if overCap, e = iapSettleCap(ctx, tx, grantee, route, key, s.IAPSandbox, s.IAPRules.Cap); e != nil {
+			if overCap, e = s.iapSettleCap(ctx, tx, grantee, route, key, s.IAPSandbox, s.IAPRules.Cap); e != nil {
 				return e
 			}
 			if overCap {

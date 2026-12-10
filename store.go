@@ -67,9 +67,15 @@ func iapDBBusy(err error) bool {
 // FOR UPDATE가 아니라 FOR NO KEY UPDATE다. 결제끼리는 똑같이 차례로 서지만(이 잠금끼리 충돌),
 // 유저 줄을 FK로 가리키는 다른 테이블의 INSERT(FK 확인이 FOR KEY SHARE를 잡음)는 기다리지 않는다.
 // 키트를 붙인 앱의 다른 기능(책 추가 등)이 결제 트랜잭션 때문에 멈추지 않게. 유저 줄의 키를 바꾸거나 지우지 않으니 충분하다
-func iapLockUser(ctx context.Context, tx pgx.Tx, user int64) error {
+//
+// 어느 테이블의 줄을 잠그는지는 Kit의 사용자 테이블 설정이 정한다(WithUsers).
+func (s *Kit) iapLockUser(ctx context.Context, tx pgx.Tx, user int64) error {
+	u, err := s.usersConfig()
+	if err != nil {
+		return err
+	}
 	var locked int64
-	return tx.QueryRow(ctx, userLockSQL(), user).Scan(&locked)
+	return tx.QueryRow(ctx, u.lock, user).Scan(&locked)
 }
 
 // 대상마다의 상한(Rules.Cap)은 두 겹으로 지킨다(D1)
@@ -79,8 +85,8 @@ func iapLockUser(ctx context.Context, tx pgx.Tx, user int64) error {
 // iapAccountToken은 유저의 계정 연결 값을 돌려준다. 없으면 만든다. 앱이 스토어에 넘길 값이다(D7).
 // 구독이든 한 번 사는 상품이든 같은 값을 쓴다. 대상은 여기에 싣지 않고 결제 의도(iap_reservations)로 찾는다(D1).
 // 여러 개면(대상마다 따로 주던 2026-11-27 전의 값) 가장 먼저 만든 것을 준다. 유저 줄을 잠가서 동시에 두 개가 생기지 않게 한다.
-func iapAccountToken(ctx context.Context, tx pgx.Tx, user int64) (string, error) {
-	if err := iapLockUser(ctx, tx, user); err != nil {
+func (s *Kit) iapAccountToken(ctx context.Context, tx pgx.Tx, user int64) (string, error) {
+	if err := s.iapLockUser(ctx, tx, user); err != nil {
 		return "", err
 	}
 	var token string
@@ -124,11 +130,11 @@ func iapTargetPaid(ctx context.Context, q dbtx, user int64, target string, allow
 // (묶음 상품의 일부만 인정하지 않는다. 넘은 거래는 통째로 환불하므로).
 // 한 번 true가 되면 false로 돌리지 않는다. 앞선 거래가 나중에 환불돼도 이미 환불을 요청한 거래에 주지 않게.
 // 유저 줄을 잠그고 센다. 같은 유저의 두 거래가 동시에 정해지면 나중 것이 앞의 것을 보고 정한다.
-func iapSettleCap(ctx context.Context, tx pgx.Tx, user int64, route iap.Route, transactionKey string, allowSandbox bool, cap int) (overCap bool, err error) {
+func (s *Kit) iapSettleCap(ctx context.Context, tx pgx.Tx, user int64, route iap.Route, transactionKey string, allowSandbox bool, cap int) (overCap bool, err error) {
 	if cap <= 0 {
 		return false, nil
 	}
-	if err = iapLockUser(ctx, tx, user); err != nil {
+	if err = s.iapLockUser(ctx, tx, user); err != nil {
 		return
 	}
 	err = tx.QueryRow(ctx, `WITH me AS (

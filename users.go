@@ -3,23 +3,25 @@ package iapkit
 import (
 	"fmt"
 	"regexp"
-	"sync/atomic"
+	"sync"
 )
 
 // Users는 앱의 사용자 테이블이다. 키트 테이블이 이 테이블을 FK로 가리키고, 유저 단위 잠금도 이 테이블의 줄에 건다.
 // 빈 값은 기본값이다: Table은 "users", ID는 "id". ID 칸은 BIGINT이고 기본 키(또는 UNIQUE)여야 한다.
 // Table에는 스키마를 붙일 수 있다("app.members").
+//
+// 설정은 Kit과 Migrate가 각자 받는다(WithUsers). 프로세스 전체 설정은 없다.
+// 한 프로세스에서 사용자 테이블이 다른 Kit을 여러 개 만들 수 있다(예: DB가 둘인 서버).
 type Users struct {
 	Table string
 	ID    string
 }
 
+// usersSQL은 Users에서 만든 SQL 조각이다. 만든 뒤 바뀌지 않는다.
 type usersSQL struct {
 	ref  string // 마이그레이션의 FK 대상: users(id)
 	lock string // 유저 줄 잠금 문장
 }
-
-var users atomic.Pointer[usersSQL]
 
 // 이름은 SQL에 그대로 들어간다. 작은따옴표·세미콜론이 낄 수 없게 글자를 제한한다(따옴표로 싸야 하는 이름은 받지 않는다)
 var userIdent = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
@@ -41,25 +43,51 @@ func buildUsers(u Users) (*usersSQL, error) {
 	}, nil
 }
 
-// SetUsers는 앱의 사용자 테이블을 알려 준다. 기본(users(id))과 다를 때만, 서버를 켤 때 Migrate와 New보다 먼저 한 번 부른다.
-// 프로세스 전체에 적용된다(한 프로세스는 한 DB의 한 사용자 테이블을 쓴다고 본다).
-// 이미 Migrate를 돌린 DB에서 이름을 바꾸면 FK는 따라 바뀌지 않는다. 테이블 이름을 바꾸는 것은 앱의 마이그레이션이 한다.
-func SetUsers(u Users) error {
-	s, err := buildUsers(u)
-	if err != nil {
-		return err
-	}
-	users.Store(s)
-	return nil
+// Validate는 이름이 SQL에 안전하게 들어갈 수 있는지 본다. New는 오류를 돌려주지 않으므로,
+// 앱이 서버를 켤 때 한 번 불러 두면 설정 실수를 켜는 순간 알 수 있다.
+func (u Users) Validate() error {
+	_, err := buildUsers(u)
+	return err
 }
 
-func currentUsers() *usersSQL {
-	if s := users.Load(); s != nil {
-		return s
+// Option은 New와 Migrate에 주는 설정이다.
+type Option func(*options)
+
+type options struct {
+	users Users
+}
+
+// WithUsers는 앱의 사용자 테이블을 알려 준다. 기본(users(id))과 다를 때만 준다.
+// New와 Migrate에 같은 값을 준다. 이미 Migrate를 돌린 DB에서 이름을 바꾸면 FK는 따라 바뀌지 않는다.
+// 테이블 이름을 바꾸는 것은 앱의 마이그레이션이 한다.
+// 이름이 틀렸으면 Migrate는 오류를 돌려주고, New로 만든 Kit은 유저 줄 잠금이 모두 실패한다(결제를 지급하지 않는다).
+func WithUsers(u Users) Option {
+	return func(o *options) { o.users = u }
+}
+
+func applyOptions(opts []Option) options {
+	var o options
+	for _, f := range opts {
+		if f != nil {
+			f(&o)
+		}
 	}
+	return o
+}
+
+// 기본 설정(users(id))의 SQL 조각. 한 번 만들면 바뀌지 않는다.
+var defaultUsers = sync.OnceValue(func() *usersSQL {
 	s, _ := buildUsers(Users{})
 	return s
-}
+})
 
-func userRef() string     { return currentUsers().ref }
-func userLockSQL() string { return currentUsers().lock }
+// usersConfig는 이 Kit의 사용자 테이블 설정이다. New 없이 만든 Kit(&Kit{})은 기본값이다.
+func (s *Kit) usersConfig() (*usersSQL, error) {
+	if s.usersErr != nil {
+		return nil, s.usersErr
+	}
+	if s.users == nil {
+		return defaultUsers(), nil
+	}
+	return s.users, nil
+}

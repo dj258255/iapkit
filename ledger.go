@@ -22,7 +22,7 @@ import (
 // LockUser는 키트가 지급·환불 때 잡는 것과 같은 사용자 줄 잠금을 앱의 트랜잭션에서 잡는다(FOR NO KEY UPDATE).
 // 커밋하거나 되돌릴 때 풀린다. 그런 사용자가 없으면 pgx.ErrNoRows다.
 func (s *Kit) LockUser(ctx context.Context, tx pgx.Tx, user int64) error {
-	return iapLockUser(ctx, tx, user)
+	return s.iapLockUser(ctx, tx, user)
 }
 
 // Units는 그 대상에서 사용자가 산 수량의 합이다. 환불된 거래와 상한을 넘게 산 거래는 세지 않는다.
