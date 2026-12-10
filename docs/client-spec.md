@@ -266,7 +266,7 @@ status == 409 또는 422                                    -> 끝낸다
 - `GET /iap/notices`: 서버의 알림함. 로그인하지 않았거나 서버가 없는 빌드(`IapSignedOut`)이거나 알림함이 없는 예전 서버(`404`)이면 `null`을 돌려준다. 앱은 기기 기준으로 알릴 수 있다. 그 밖의 실패는 `IapNoticesUnavailable`을 던진다. 이때는 아무것도 띄우지 않고 다음에 다시 본다(기기 기준으로 대신 띄우면 다음 실행에 같은 일이 알림함에서 안 읽음으로 다시 떠서 두 번 보인다)
 - `POST /iap/notices/read`: `{ids}` 또는 `{all:true}`. 응답의 `unread`를 안 읽은 수에 반영한다. 실패해도 넘어간다
 - 앱을 열었을 때 창으로 띄우는 고지: 안 읽은 중요한 것 가운데 가장 새것 하나. 한 번에 여러 창을 쌓지 않는다
-  - 중요한 종류: `payment_failed`, `expired`, `subscription_refunded`, `product_refunded`, `product_over_cap`
+  - 중요한 종류: `payment_failed`, `billing_retry`, `expired`, `subscription_refunded`, `product_refunded`, `product_over_cap`
   - 띄운 것만 읽음으로 하고 나머지는 알림함에 안 읽음으로 둔다
   - 닫은 고지는 다시 띄우지 않는다(전자상거래법 다크패턴 규제)
   - 글이 없는 고지(앱이 모르는 종류, 값이 빠진 것)는 고르지 않는다(`known` 함수로 거름)

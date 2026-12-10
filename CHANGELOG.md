@@ -16,6 +16,7 @@
   - 무료 체험·할인을 `offer_kind`(`free_trial`, `intro_price`, `promotion`)로 남긴다. 체험 회차와 그 뒤 첫 유료 회차가 원장에서 갈린다
   - 가격 인상 동의 상태를 `price_change`(`pending`, `agreed`, `notified`)로 남기고, `/admin/iap/stats`에 `priceIncreasePending`, `billingRetrySubscriptions`를 더했다. 고지는 쓰지 않는다
   - `iap.Purchase`에 `BillingRetry`, `OfferKind`, `PriceChange`, `PriceChangeDeadline`이 생겼다(칸 추가라 기존 코드는 그대로 컴파일된다)
+- 앱 쪽(Flutter, React Native): `billing_retry`를 창으로 한 번 띄우는 중요 고지 목록에 넣었다. 문구는 앱이 정한다
 - 앱 쪽: 고지 종류 `billing_retry`가 알림함에 새로 올 수 있다. 모르는 종류를 건너뛰지 않는 앱은 문구 `T16`을 준비해야 한다
 - DB: 마이그레이션 006(`iap_subscriptions`에 4칸, `iap_purchases`에 1칸. 모두 NULL 허용). Java 스타터는 이 칸을 아직 채우지 않는다(파일은 같이 적용된다)
 - 서버(Java): 사용자 번호가 UUID인 앱을 붙일 수 있다(이슈 #45). `iapkit.users.id-type=UUID`, `IapUserIdResolver`. 기본(BIGINT)은 그대로다
