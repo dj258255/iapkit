@@ -39,6 +39,11 @@ curl -s localhost:8080/dev/fake-purchase -d '{"id":"coin-1","productId":"com.exa
 curl -s localhost:8080/iap/purchases -H 'X-User: 7' -d '{"route":"apple","productId":"com.example.coins.100","proof":"coin-1"}'
 ```
 
+```sh
+# 6. 코인 쓰기. 100개 중 60개는 되고({"left":40}), 한 번 더 하면 409
+curl -s localhost:8080/spend -H 'X-User: 7' -d '{"amount":60}'
+```
+
 같은 증거를 두 번 내도 한 번만 준다. 스토어에 없는 `proof`는 거절된다.
 
 ## 자기 앱에 옮길 때 바꿀 것
@@ -50,6 +55,12 @@ curl -s localhost:8080/iap/purchases -H 'X-User: 7' -d '{"route":"apple","produc
 | `catalog` | 스토어에 등록한 상품 ID와 권한 이름 |
 | `iapkit.Rules{}` | 한 번 사는 상품이 붙는 대상과 상한이 있으면 `TargetRequired`, `ValidTarget`, `Cap` |
 | `/dev/fake-purchase`, `fakeStores` | 지운다. 스토어는 환경 변수로 켠다 |
+
+## 코인 쓰기가 보여 주는 것
+
+- 앱 테이블(`coin_spent`)에는 쓴 양만 있다. 산 양은 결제 원장에서 읽는다(`kit.Units`)
+- 한 트랜잭션에서 사용자 줄을 잠그고(`kit.LockUser`) 읽고 쓴다. 동시에 여러 요청이 와도 잔액을 넘지 않는다
+- 설명: [`docs/server.md`](../docs/server.md)의 "앱의 트랜잭션과 함께 쓰기"
 
 ## 제한
 
