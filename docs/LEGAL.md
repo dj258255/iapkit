@@ -3,6 +3,7 @@
 결제 키트를 붙인 앱이 법규 대응을 빠뜨리지 않게 하는 체크리스트다.
 
 - 기준: 한국, 2026년 11월. 법률 검토 전이다(이슈 #18)
+- 이 문서는 법률 자문이 아니다. 만든 사람이 법령을 읽고 정리한 체크리스트라 틀린 곳이 있을 수 있다. 출시 전에 변호사 등 전문가의 검토를 받는다
 - 근거와 판단 과정: [책장한켠의 `0003-iap-compliance.md`](https://github.com/covebook/covebook/blob/main/docs/adr/0003-iap-compliance.md)(L1~L23). 여기서는 L 번호로만 가리킨다
 - 책장한켠의 실제 문구: [`notice-templates.md`](https://github.com/covebook/covebook/blob/main/docs/legal/notice-templates.md)(T1~T15), 약관 `docs/legal/terms-draft-2026-11-18.md`, 처리방침 `docs/legal/privacy-draft-2026-11-16.md`
 - 다른 앱은 위 세 문서를 복사한 뒤 4장의 자리를 바꾸고, 5장의 판단을 그 앱에 맞게 다시 한다
