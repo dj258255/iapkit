@@ -6,8 +6,8 @@ import (
 )
 
 func TestCheck(t *testing.T) {
-	want := Expect{BundleID: "app.covebook", Products: map[string]bool{"plus.monthly": true}, AccountTokens: []string{"u-1", "u-old"}}
-	ok := Purchase{BundleID: "app.covebook", ProductID: "plus.monthly", AccountToken: "u-1", State: StatePaid, Env: EnvProduction}
+	want := Expect{BundleID: "com.example.app", Products: map[string]bool{"plus.monthly": true}, AccountTokens: []string{"u-1", "u-old"}}
+	ok := Purchase{BundleID: "com.example.app", ProductID: "plus.monthly", AccountToken: "u-1", State: StatePaid, Env: EnvProduction}
 	// 샌드박스 거래는 허용했을 때만 통과한다. 환경 값이 비어 있어도 운영으로 치지 않는다
 	sandbox, unknownEnv := ok, ok
 	sandbox.Env, unknownEnv.Env = EnvSandbox, ""

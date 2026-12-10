@@ -16,14 +16,14 @@ import (
 func TestAppleNoticeHistory(t *testing.T) {
 	var since int64
 	// 서명된 본문마다 다른 알림이 풀리게 한다. "other"는 다른 앱, "broken"은 서명 실패다
-	a := &Apple{bundleID: "app.covebook",
+	a := &Apple{bundleID: "com.example.app",
 		api: fakeAppleAPI{since: &since, tx: &api.JWSTransaction{TransactionID: "300", OriginalTransactionId: "100", Type: api.AutoRenewable},
 			history: []api.NotificationHistoryResponseItem{{SignedPayload: "u-1"}, {SignedPayload: "other"}, {SignedPayload: "broken"}, {SignedPayload: "u-2"}}},
 		verifyNotice: func(signed string, into *appstore.SubscriptionNotificationV2DecodedPayload) error {
 			if signed == "broken" {
 				return errors.New("bad signature")
 			}
-			bundle := "app.covebook"
+			bundle := "com.example.app"
 			if signed == "other" {
 				bundle = "com.other"
 			}
@@ -70,7 +70,7 @@ func (e statusErr) StatusCode() int { return int(e) }
 func TestAppleNoticeHistorySandbox(t *testing.T) {
 	verify := func(signed string, into *appstore.SubscriptionNotificationV2DecodedPayload) error {
 		*into = appstore.SubscriptionNotificationV2DecodedPayload{NotificationType: "DID_RENEW", NotificationUUID: signed,
-			Data: appstore.SubscriptionNotificationV2Data{BundleID: "app.covebook", Environment: "Sandbox", SignedTransactionInfo: "signed"}}
+			Data: appstore.SubscriptionNotificationV2Data{BundleID: "com.example.app", Environment: "Sandbox", SignedTransactionInfo: "signed"}}
 		return nil
 	}
 	tx := &api.JWSTransaction{TransactionID: "300", OriginalTransactionId: "100", Type: api.AutoRenewable}
@@ -82,7 +82,7 @@ func TestAppleNoticeHistorySandbox(t *testing.T) {
 	}
 	run := func(prod, sandbox fakeAppleAPI) ([]PastNotice, error) {
 		prod.tx = tx
-		a := &Apple{bundleID: "app.covebook", api: prod, sandboxHistory: sandbox, verifyNotice: verify}
+		a := &Apple{bundleID: "com.example.app", api: prod, sandboxHistory: sandbox, verifyNotice: verify}
 		got, _, err := a.NoticeHistory(context.Background(), time.Now().Add(-time.Hour))
 		return got, err
 	}
@@ -108,13 +108,13 @@ func TestAppleNoticeHistorySandbox(t *testing.T) {
 	// 샌드박스가 한도 초과: 한도 오류로 올리고 목록 조회를 쉰다(운영이 401이든 성공이든)
 	for _, prod := range []fakeAppleAPI{{lookup: statusErr(401)}, {history: item("p-1")}} {
 		prod.tx = tx
-		a := &Apple{bundleID: "app.covebook", api: prod, sandboxHistory: fakeAppleAPI{lookup: statusErr(429)}, verifyNotice: verify}
+		a := &Apple{bundleID: "com.example.app", api: prod, sandboxHistory: fakeAppleAPI{lookup: statusErr(429)}, verifyNotice: verify}
 		if _, _, err := a.NoticeHistory(context.Background(), time.Now().Add(-time.Hour)); !IsRateLimit(err) || a.ListRestingUntil().IsZero() {
 			t.Fatalf("샌드박스 429: err=%v resting=%v", err, a.ListRestingUntil())
 		}
 	}
 	// 운영 이력이 한 번 성공한 뒤의 401은 출시 전이 아니다. 샌드박스가 돼도 오류
-	a := &Apple{bundleID: "app.covebook", api: fakeAppleAPI{tx: tx, history: item("p-1")}, sandboxHistory: fakeAppleAPI{history: item("s-1")}, verifyNotice: verify}
+	a := &Apple{bundleID: "com.example.app", api: fakeAppleAPI{tx: tx, history: item("p-1")}, sandboxHistory: fakeAppleAPI{history: item("s-1")}, verifyNotice: verify}
 	if _, _, err := a.NoticeHistory(context.Background(), time.Now().Add(-time.Hour)); err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +129,7 @@ func TestAppleNoticeHistorySandbox(t *testing.T) {
 }
 
 func TestGoogleVoided(t *testing.T) {
-	g := &Google{packageName: "app.covebook", api: fakeGoogleAPI{voided: map[string]*androidpublisher.VoidedPurchasesListResponse{
+	g := &Google{packageName: "com.example.app", api: fakeGoogleAPI{voided: map[string]*androidpublisher.VoidedPurchasesListResponse{
 		"": {VoidedPurchases: []*androidpublisher.VoidedPurchase{{PurchaseToken: "tok-1", OrderId: "GPA.1", VoidedTimeMillis: 1_800_000_000_000}, nil, {OrderId: "토큰 없음"}},
 			TokenPagination: &androidpublisher.TokenPagination{NextPageToken: "p2"}},
 		"p2": {VoidedPurchases: []*androidpublisher.VoidedPurchase{{PurchaseToken: "tok-2", OrderId: "GPA.2"}}},

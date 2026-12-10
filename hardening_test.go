@@ -150,8 +150,8 @@ func TestIAPStoreConfigProblemIsAlerted(t *testing.T) {
 	t.Setenv("IAP_APPLE_KEY_P8", "-----BEGIN PRIVATE KEY-----\\nabc\\n-----END PRIVATE KEY-----")
 	t.Setenv("IAP_APPLE_KEY_ID", "K")
 	t.Setenv("IAP_APPLE_ISSUER_ID", "I")
-	t.Setenv("IAP_APPLE_BUNDLE_ID", "app.covebook")
-	t.Setenv("IAP_GOOGLE_PACKAGE", "app.covebook") // 키 없이 패키지만
+	t.Setenv("IAP_APPLE_BUNDLE_ID", "com.example.app")
+	t.Setenv("IAP_GOOGLE_PACKAGE", "com.example.app") // 키 없이 패키지만
 	t.Setenv("IAP_GOOGLE_KEY_JSON", "")
 	stores := StoresFromEnv()
 	t.Cleanup(func() { storeConfigProblem = "" })
