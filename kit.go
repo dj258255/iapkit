@@ -33,6 +33,9 @@ type Kit struct {
 	// HTTP는 구글 알림 인증서를 받을 때 쓴다
 	HTTP *http.Client
 
+	users    *usersSQL // 사용자 테이블 설정. nil이면 기본(users(id)). New가 채운다
+	usersErr error     // WithUsers의 이름이 틀렸을 때의 오류. 있으면 유저 줄 잠금이 모두 실패한다
+
 	iapMu             sync.Mutex
 	iapHits           map[int64]iapHit
 	iapRenewalAt      time.Time                                             // 갱신 예정 고지를 마지막으로 찾은 때
@@ -56,8 +59,16 @@ type Kit struct {
 
 // New는 결제 서버를 만든다. stores가 비어 있으면 결제를 끈 것이다(경로도 정기 처리도 없다).
 // 구글 경로가 있으면 구글 알림 요청의 인증 설정(IAP_GOOGLE_PUSH_AUDIENCE, IAP_GOOGLE_PUSH_EMAIL)을 환경 변수에서 읽는다.
-func New(db *pgxpool.Pool, stores map[iap.Route]iap.Store, rules Rules, sandbox bool) *Kit {
+// 사용자 테이블이 users(id)가 아니면 opts에 WithUsers를 준다(Migrate에도 같은 값을 준다).
+func New(db *pgxpool.Pool, stores map[iap.Route]iap.Store, rules Rules, sandbox bool, opts ...Option) *Kit {
 	k := &Kit{DB: db, IAP: stores, IAPRules: rules, IAPSandbox: sandbox, HTTP: &http.Client{Timeout: 8 * time.Second}, iapWake: make(chan struct{}, 1)}
+	if u, err := buildUsers(applyOptions(opts).users); err != nil {
+		k.usersErr = err
+		k.iapConfigProblems = append(k.iapConfigProblems, err.Error())
+		log.Printf("iap alert: %v", err)
+	} else {
+		k.users = u
+	}
 	if storeConfigProblem != "" {
 		if len(stores) > 0 {
 			k.iapConfigProblems = append(k.iapConfigProblems, storeConfigProblem)

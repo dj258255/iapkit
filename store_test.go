@@ -62,7 +62,7 @@ func TestIAPAccountToken(t *testing.T) {
 				return
 			}
 			defer tx.Rollback(ctx)
-			if tokens[i], err = iapAccountToken(ctx, tx, user); err != nil {
+			if tokens[i], err = (&Kit{}).iapAccountToken(ctx, tx, user); err != nil {
 				t.Error(err)
 				return
 			}
@@ -199,7 +199,7 @@ func TestIAPIntentTarget(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		v, err := iapAccountToken(ctx, tx, u)
+		v, err := (&Kit{}).iapAccountToken(ctx, tx, u)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -318,7 +318,7 @@ func TestIAPPurchaseLedgerAndShelves(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	plain, err := iapAccountToken(ctx, tx, user)
+	plain, err := (&Kit{}).iapAccountToken(ctx, tx, user)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +491,7 @@ func TestIAPSurvivesAccountDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	token, err := iapAccountToken(ctx, tx, user)
+	token, err := (&Kit{}).iapAccountToken(ctx, tx, user)
 	if err != nil {
 		t.Fatal(err)
 	}

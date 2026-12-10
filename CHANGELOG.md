@@ -12,6 +12,8 @@
 ## 다음 판(아직 태그 없음)
 
 - 서버(Go): 앱의 트랜잭션에서 원장을 읽는 함수 `Kit.LockUser`, `Kit.Units`, `Kit.Entitlements`
+- 서버(Go): 사용자 테이블 설정을 Kit과 `Migrate`가 각자 받는다(`WithUsers`, `Users.Validate`). 한 프로세스에 사용자 테이블이 다른 Kit을 여러 개 만들 수 있다(이슈 #7)
+- **깨지는 변경**: 프로세스 전체 설정 `SetUsers`를 없앴다. 쓰던 앱은 `Migrate(ctx, db, iapkit.WithUsers(u))`, `New(db, stores, rules, sandbox, iapkit.WithUsers(u))`로 바꾼다. `SetUsers`를 안 쓰던 앱은 코드를 바꾸지 않아도 된다(`Migrate`와 `New`에 옵션이 뒤에 붙었을 뿐, 기본값 `users(id)`와 동작은 그대로)
 - 문서: "앱의 트랜잭션과 함께 쓰기"(사본을 두지 않기, 잔액 만들기, 잠금 순서)
 - 예제: 코인 쓰기(`POST /spend`)와 동시 요청 시험
 - CI: 네트워크 장애 시험(Toxiproxy)

@@ -36,7 +36,7 @@ var catalog = iapkit.Catalog{
 // build는 사용자 테이블을 만들고 키트를 붙인 서버를 돌려준다. 순서가 중요하다:
 // 사용자 테이블 → Migrate(결제 테이블이 사용자 테이블을 가리킨다) → Seed(상품) → New → Routes.
 func build(ctx context.Context, db *pgxpool.Pool, stores map[iap.Route]iap.Store, sandbox bool) (http.Handler, *iapkit.Kit, error) {
-	// 앱의 사용자 테이블. 이미 있는 앱은 이 줄이 필요 없다. 이름이 users(id)가 아니면 Migrate 전에 iapkit.SetUsers를 부른다
+	// 앱의 사용자 테이블. 이미 있는 앱은 이 줄이 필요 없다. 이름이 users(id)가 아니면 Migrate와 New에 iapkit.WithUsers를 준다
 	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS users (id BIGINT PRIMARY KEY)`); err != nil {
 		return nil, nil, err
 	}

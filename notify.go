@@ -775,7 +775,7 @@ func (s *Kit) iapApplyPurchaseState(ctx context.Context, route iap.Route, key st
 		return false, false, err
 	}
 	if user != nil {
-		if err = iapLockUser(ctx, tx, *user); err != nil {
+		if err = s.iapLockUser(ctx, tx, *user); err != nil {
 			return false, false, err
 		}
 	}
@@ -783,7 +783,7 @@ func (s *Kit) iapApplyPurchaseState(ctx context.Context, route iap.Route, key st
 		return false, false, err
 	}
 	if changed && state == iap.StatePaid && kind == string(iap.KindProduct) && user != nil {
-		if overCap, err = iapSettleCap(ctx, tx, *user, route, key, s.IAPSandbox, s.IAPRules.Cap); err != nil {
+		if overCap, err = s.iapSettleCap(ctx, tx, *user, route, key, s.IAPSandbox, s.IAPRules.Cap); err != nil {
 			return false, false, err
 		}
 		if overCap {
@@ -867,7 +867,7 @@ func (s *Kit) iapSyncPurchase(ctx context.Context, store iap.Store, ref iap.Ref)
 	}
 	defer tx.Rollback(ctx)
 	// 유저 줄을 잠근다. 같은 유저의 제출과 차례로 결제 의도를 보고 지운다
-	if err = iapLockUser(ctx, tx, user); err != nil {
+	if err = s.iapLockUser(ctx, tx, user); err != nil {
 		return "", err
 	}
 	inserted, err := iapRecordPurchase(ctx, tx, user, iap.KindProduct, p, s.IAPRules.TargetRequired)
@@ -891,7 +891,7 @@ func (s *Kit) iapSyncPurchase(ctx context.Context, store iap.Store, ref iap.Ref)
 	}
 	overCap := false
 	if inserted && known {
-		if overCap, err = iapSettleCap(ctx, tx, user, route, key, s.IAPSandbox, s.IAPRules.Cap); err != nil {
+		if overCap, err = s.iapSettleCap(ctx, tx, user, route, key, s.IAPSandbox, s.IAPRules.Cap); err != nil {
 			return "", err
 		}
 		if err = iapNoteProductGrant(ctx, tx, user, p, iapGrant{Units: product.Units, Target: target, OverCap: overCap}); err != nil {
