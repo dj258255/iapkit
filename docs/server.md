@@ -31,7 +31,7 @@
 - 앱 DB에 사용자 테이블. 기본은 `users (id BIGINT PRIMARY KEY)`. 키트 테이블이 이 테이블을 가리키고, 유저 단위 잠금에 `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`를 쓴다(FK를 가진 다른 테이블의 쓰기는 막지 않음)
   - 이름이 다르면 `Migrate`와 `New`에 같은 옵션을 준다: `iapkit.WithUsers(iapkit.Users{Table: "members", ID: "member_id"})`. 스키마를 붙일 수 있다(`app.members`). 이름은 소문자·숫자·`_`만
   - 설정은 Kit과 `Migrate` 호출마다 따로 갖는다(프로세스 전체 설정이 없다). 사용자 테이블이 다른 Kit을 한 프로세스에 여러 개 만들 수 있다. 이름이 틀렸는지는 `Users.Validate()`로 켤 때 미리 볼 수 있다. 틀린 이름으로 만든 Kit은 유저 줄 잠금이 모두 실패해서 지급하지 않는다
-  - ID 칸이 `UUID`인 앱은 `Users{IDType: "UUID"}`를 준다(`Migrate`와 `New` 모두). 키트 테이블의 `user_id` 칸이 `UUID`로 만들어지고(마이그레이션 파일은 그대로 두고 `Migrate`가 칸 타입만 바꿔 실행한다. `java/` 스타터는 같은 파일을 읽으며 UUID 설정은 아직 없다), 앱이 넘기는 사용자 번호는 문자열이나 `uuid.UUID`다. 기본(`IDType` 비움 또는 `"BIGINT"`)은 예전과 같다
+  - ID 칸이 `UUID`인 앱은 `Users{IDType: "UUID"}`를 준다(`Migrate`와 `New` 모두). 키트 테이블의 `user_id` 칸이 `UUID`로 만들어지고(마이그레이션 파일은 그대로 두고 `Migrate`가 칸 타입만 바꿔 실행한다. `java/` 스타터도 같은 규칙으로 바꾼다. 설정은 `iapkit.users.id-type=UUID`), 앱이 넘기는 사용자 번호는 문자열이나 `uuid.UUID`다. 기본(`IDType` 비움 또는 `"BIGINT"`)은 예전과 같다
   - **타입은 `Migrate`를 처음 돌릴 때 정해진다.** 이미 BIGINT로 만든 DB에 `IDType`만 UUID로 바꿔도 칸 타입은 바뀌지 않는다(키트는 이미 적용된 마이그레이션을 다시 돌리지 않는다). 타입을 바꾸는 것은 앱의 마이그레이션이 한다
   - 마이그레이션 파일의 `{{users}}`가 이 테이블로 바뀐다. 이미 `Migrate`를 돌린 DB에서 설정만 바꿔도 FK는 그대로다
 - 키트가 쓰는 테이블 이름은 모두 `iap_`로 시작하고, 마이그레이션 이력은 `iapkit_schema_history`에 따로 남는다. 앱 테이블과 이름이 겹치면 안 된다

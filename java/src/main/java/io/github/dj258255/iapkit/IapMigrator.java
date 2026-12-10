@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.regex.Pattern;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -13,7 +14,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * 키트 테이블(iap_*)을 만들거나 고친다. Go판 Migrate와 같은 규칙이다.
  * 파일은 저장소 맨 위 migrations/ 한 벌(빌드가 리소스로 넣는다). 적용한 번호만 iapkit_schema_history에 남기고,
- * {{users}}를 사용자 테이블로 바꾸고, 트랜잭션 advisory lock으로 여러 서버가 동시에 불러도 한 번만 적용한다.
+ * {{users}}를 사용자 테이블로 바꾸고(UUID 설정이면 user_id 칸 타입도 바꾼다), 트랜잭션 advisory lock으로 여러 서버가 동시에 불러도 한 번만 적용한다.
  * 그래서 Go판이 이미 적용한 DB에 Java판을 붙여도, 그 반대도 된다.
  */
 public class IapMigrator {
@@ -58,6 +59,16 @@ public class IapMigrator {
         }
     }
 
+    /** user_id 칸 정의의 BIGINT. 파일에는 BIGINT로 적어 두고(Go판과 한 벌), UUID 설정일 때만 이 칸의 타입을 바꾼다(Go판 userIDColumn과 같은 규칙) */
+    private static final Pattern USER_ID_COLUMN = Pattern.compile("(?m)^(\\s+user_id\\s+)BIGINT\\b");
+
+    /** 파일 안의 {{users}}를 앱의 사용자 테이블로 채우고, UUID 설정이면 user_id 칸의 타입을 UUID로 바꾼다. 기본(BIGINT)은 {{users}}만 채운다 */
+    static String render(String sql, IapUsers users) {
+        sql = sql.replace("{{users}}", users.ref());
+        if (users.isUuid()) sql = USER_ID_COLUMN.matcher(sql).replaceAll("$1UUID");
+        return sql;
+    }
+
     public void migrate() {
         List<MigrationFile> files = files();
         tx.executeWithoutResult(status -> {
@@ -77,8 +88,7 @@ public class IapMigrator {
                     throw new IllegalStateException("iapkit migration " + f.name(), e);
                 }
                 try {
-                    // 파일 안의 {{users}}는 앱의 사용자 테이블로 바뀐다
-                    jdbc.execute(sql.replace("{{users}}", users.ref()));
+                    jdbc.execute(render(sql, users));
                 } catch (RuntimeException e) {
                     throw new IllegalStateException("iapkit migration " + f.name() + ": " + e.getMessage(), e);
                 }

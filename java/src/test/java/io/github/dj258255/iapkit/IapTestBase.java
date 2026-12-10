@@ -40,6 +40,8 @@ abstract class IapTestBase {
         r.add("spring.datasource.username", s::user);
         r.add("spring.datasource.password", s::password);
         r.add("spring.datasource.hikari.maximum-pool-size", () -> "20");
+        // 시험 클래스마다 컨텍스트가 하나씩 남아 있으므로, 놀고 있는 연결을 20개씩 쥐지 않게 한다(시험 DB의 접속 한도는 기본 100)
+        r.add("spring.datasource.hikari.minimum-idle", () -> "2");
     }
 
     @BeforeEach

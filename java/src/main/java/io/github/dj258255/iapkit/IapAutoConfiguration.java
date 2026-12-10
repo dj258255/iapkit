@@ -28,7 +28,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * iapkit.enabled=true일 때 빈을 등록한다. 앱의 DataSource와 트랜잭션 매니저를 그대로 쓴다.
- * 앱이 줘야 하는 것: IapUserResolver(필수), IapStore 빈(0개 이상), IapRules·IapCatalog·IapAdminCheck(선택).
+ * 앱이 줘야 하는 것: IapUserResolver 또는 IapUserIdResolver(필수), IapStore 빈(0개 이상), IapRules·IapCatalog·IapAdminCheck(선택).
  */
 @AutoConfiguration(after = {DataSourceAutoConfiguration.class, JdbcTemplateAutoConfiguration.class, TransactionAutoConfiguration.class})
 @EnableConfigurationProperties(IapProperties.class)
@@ -38,7 +38,7 @@ public class IapAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
-    IapUsers iapUsers(IapProperties props) { return IapUsers.of(props.getUsers().getTable(), props.getUsers().getId()); }
+    IapUsers iapUsers(IapProperties props) { return IapUsers.of(props.getUsers().getTable(), props.getUsers().getId(), props.getUsers().getIdType()); }
 
     @Bean
     @ConditionalOnMissingBean
@@ -90,12 +90,13 @@ public class IapAutoConfiguration {
         return new IapWorker(svc, notifications, ds, events::publishEvent);
     }
 
-    /** 앱이 제공한 IapUserResolver. 없으면 모든 요청이 401이다 */
+    /** 앱이 제공한 IapUserResolver(BIGINT) 또는 IapUserIdResolver(UUID도 됨, 둘 다 있으면 이쪽). 없으면 모든 요청이 401이다 */
     @Bean
     @ConditionalOnWebApplication
     IapController iapController(IapService svc, IapNotifications notifications, ObjectProvider<IapUserResolver> users,
-                                ObjectProvider<IapPushAuth> pushAuth, ObjectMapper json) {
-        return new IapController(svc, notifications, users.getIfAvailable(() -> req -> java.util.Optional.empty()), pushAuth.getIfAvailable(), json);
+                                ObjectProvider<IapUserIdResolver> idUsers, ObjectProvider<IapPushAuth> pushAuth, ObjectMapper json) {
+        return new IapController(svc, notifications, users.getIfAvailable(() -> req -> java.util.Optional.empty()), idUsers.getIfAvailable(),
+                pushAuth.getIfAvailable(), json);
     }
 
     /** 운영자 경로. IapAdminCheck 빈이 없으면 모든 요청이 404다 */

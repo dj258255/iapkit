@@ -18,6 +18,9 @@
   - `iap.Purchase`에 `BillingRetry`, `OfferKind`, `PriceChange`, `PriceChangeDeadline`이 생겼다(칸 추가라 기존 코드는 그대로 컴파일된다)
 - 앱 쪽: 고지 종류 `billing_retry`가 알림함에 새로 올 수 있다. 모르는 종류를 건너뛰지 않는 앱은 문구 `T16`을 준비해야 한다
 - DB: 마이그레이션 006(`iap_subscriptions`에 4칸, `iap_purchases`에 1칸. 모두 NULL 허용). Java 스타터는 이 칸을 아직 채우지 않는다(파일은 같이 적용된다)
+- 서버(Java): 사용자 번호가 UUID인 앱을 붙일 수 있다(이슈 #45). `iapkit.users.id-type=UUID`, `IapUserIdResolver`. 기본(BIGINT)은 그대로다
+- 서버(Java): `IapLedger.lockUser`, `units`, `entitlements`에 `Object` 인자 판이 생겼다(`Long`, `UUID`, UUID 글자). `long`을 넘기던 앱은 고칠 것이 없다
+- DB: 마이그레이션 파일은 바뀌지 않았고 새 번호도 없다. UUID 설정이면 Java 실행기가 SQL을 실행하기 전에 `user_id` 칸 정의의 `BIGINT`를 `UUID`로 바꾼다(Go판과 같은 규칙). 이미 적용된 DB는 바뀌지 않는다
 
 ## v0.2.0 (2026-12-10)
 

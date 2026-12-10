@@ -76,7 +76,10 @@ final class TestDb {
     record Schema(String name, String jdbcUrl, String user, String password) {}
 
     /** 새 스키마를 만들고 앱의 users 테이블을 하나 둔다(앱 마이그레이션 흉내) */
-    static Schema newSchema() throws Exception {
+    static Schema newSchema() throws Exception { return newSchema(false); }
+
+    /** uuid가 true면 users.id와 앱 테이블의 user_id가 UUID인 스키마 */
+    static Schema newSchema(boolean uuid) throws Exception {
         if (!available()) throw new IllegalStateException("no test database");
         String name = "iapkit_java_" + ProcessHandle.current().pid() + "_" + SEQ.incrementAndGet() + "_" + (System.nanoTime() % 1_000_000);
         try (Connection c = DriverManager.getConnection(baseUrl, user, password); Statement s = c.createStatement()) {
@@ -84,10 +87,11 @@ final class TestDb {
         }
         String url = baseUrl + (baseUrl.contains("?") ? "&" : "?") + "currentSchema=" + name;
         try (Connection c = DriverManager.getConnection(url, user, password); Statement s = c.createStatement()) {
-            s.execute("CREATE TABLE users (id BIGINT PRIMARY KEY)");
+            String t = uuid ? "UUID" : "BIGINT";
+            s.execute("CREATE TABLE users (id " + t + " PRIMARY KEY)");
             // 앱이 자기 테이블에 쓴 양만 적는 잔액 시험용 테이블
-            s.execute("CREATE TABLE app_wallet (user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, spent INT NOT NULL DEFAULT 0)");
-            s.execute("CREATE TABLE app_grant_log (id BIGSERIAL PRIMARY KEY, user_id BIGINT, note TEXT)");
+            s.execute("CREATE TABLE app_wallet (user_id " + t + " PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, spent INT NOT NULL DEFAULT 0)");
+            s.execute("CREATE TABLE app_grant_log (id BIGSERIAL PRIMARY KEY, user_id " + t + ", note TEXT)");
         }
         return new Schema(name, url, user, password);
     }

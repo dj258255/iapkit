@@ -13,6 +13,7 @@ import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -62,7 +63,8 @@ public class IapAdminController {
             var md = rs.getMetaData();
             for (int c = 1; c <= md.getColumnCount(); c++) {
                 Object v = rs.getObject(c);
-                if (v instanceof Timestamp t) v = IapLedger.stamp(t.toInstant());
+                if (v instanceof UUID u) v = u.toString();
+                else if (v instanceof Timestamp t) v = IapLedger.stamp(t.toInstant());
                 else if (v instanceof OffsetDateTime t) v = IapLedger.stamp(t.toInstant());
                 m.put(md.getColumnLabel(c), v);
             }
@@ -92,9 +94,10 @@ public class IapAdminController {
     @GetMapping("/admin/iap/users/{id}")
     ResponseEntity<Object> user(HttpServletRequest req, @PathVariable("id") String id) {
         require(req);
-        long user = parseId(id);
+        Object user = svc.ledger.usersConfig().parseUser(id);
+        if (user == null) throw svc.bad();
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("userId", user);
+        out.put("userId", user instanceof UUID ? user.toString() : user);
         out.put("purchases", rows("""
                 SELECT id, route, product_id, kind, env, state, target, over_cap, purchased_at, revoked_at, confirmed_at,
                        refund_requested_at, refund_attempts, currency, price_milli
