@@ -1,0 +1,46 @@
+name: conformance
+
+# Go판과 Java판 예제 서버(가짜 스토어)에 같은 규격 사례를 돌린다(conformance/)
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ['conformance/**', 'java/**', 'migrations/**', '*.go', 'iap/**', 'example/**', 'go.mod', 'go.sum', '.github/workflows/conformance.yml']
+
+concurrency:
+  group: conformance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_USER: test
+          POSTGRES_PASSWORD: test
+          POSTGRES_DB: test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Java 예제 jar 만들기
+        working-directory: java
+        run: ./gradlew :example:bootJar --console=plain
+      - name: 같은 사례를 Go판과 Java판에
+        env:
+          CROSS_DB_URL: postgres://test:test@localhost:5432
+        run: conformance/run.sh
