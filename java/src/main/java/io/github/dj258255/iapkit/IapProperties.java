@@ -15,6 +15,10 @@ public class IapProperties {
     private int refundDailyCap = 20;
     /** 1분마다 정기 대조(스토어 확인 재시도, 알림 처리, 환불 재요청)를 돌린다 */
     private boolean worker = true;
+    /** 앱에 보여 줄 사업자 정보(JSON 객체: name, owner, address, phone, email, bizNo, saleNo, host). 없으면 환경 변수 IAP_SELLER_JSON. 저장소에 적지 않는다 */
+    private String sellerJson;
+    /** 갱신일 며칠 전부터 연 구독에 갱신 예정 고지(T4)를 쓸지. 2~60, 기본 14(한국). 벗어나면 14 */
+    private int renewalNoticeDays = 14;
     private final Users users = new Users();
     private final Apple apple = new Apple();
     private final Google google = new Google();
@@ -89,6 +93,10 @@ public class IapProperties {
     public void setRefundDailyCap(int refundDailyCap) { this.refundDailyCap = refundDailyCap; }
     public boolean isWorker() { return worker; }
     public void setWorker(boolean worker) { this.worker = worker; }
+    public String getSellerJson() { return sellerJson; }
+    public void setSellerJson(String sellerJson) { this.sellerJson = sellerJson; }
+    public int getRenewalNoticeDays() { return renewalNoticeDays; }
+    public void setRenewalNoticeDays(int v) { this.renewalNoticeDays = v; }
     public Apple getApple() { return apple; }
     public Google getGoogle() { return google; }
     public Users getUsers() { return users; }

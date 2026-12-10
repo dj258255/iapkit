@@ -119,8 +119,8 @@ class IapSync {
                 granted[0] = true;
             }
             ledger().endLinked(route, cur.linkedId, sub.originalId);
-            // 가장 최근 거래를 원장에 남긴다(갱신 거래). 주인을 아는 경우에만
-            if (cur.state == State.PAID) {
+            // 가장 최근 거래를 원장에 남긴다(갱신 거래). 주인을 아는 경우에만(구독 줄의 주인이 탈퇴해 없으면 남기지 않는다)
+            if (user != 0 && cur.state == State.PAID) {
                 boolean inserted = ledger().recordPurchase(user, Kind.SUBSCRIPTION, cur, svc.rules.targetRequired());
                 // 주인이 있던 구독에 처음 보는 결제 거래: 갱신(또는 요금제 변경) 결제다
                 if (inserted && owner.found()) svc.notices.purchaseDone(user, Kind.SUBSCRIPTION, cur, 0, "");

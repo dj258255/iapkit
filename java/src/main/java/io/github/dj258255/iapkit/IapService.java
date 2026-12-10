@@ -51,7 +51,12 @@ public class IapService {
     final IapProperties props;
     final Map<String, IapStore> stores;
     private final TransactionTemplate tx;
+    private final ObjectMapper json;
     IapSync sync;
+    /** 스토어가 한도(429)를 알려 와 쉬는 경로 */
+    final IapRest rest = new IapRest();
+    /** 켤 때 찾은 설정 문제. 경보와 운영자 통계에 나온다 */
+    volatile List<String> configProblems = List.of();
 
     private final Map<Long, long[]> hits = new HashMap<>(); // user → {창 시작 ms, 횟수}
 
@@ -61,6 +66,7 @@ public class IapService {
         this.rules = rules;
         this.props = props;
         this.stores = stores;
+        this.json = json;
         this.notices = new IapNotices(ledger, json);
     }
 
@@ -114,7 +120,80 @@ public class IapService {
         }
         out.put("products", products);
         out.put("routes", stores.keySet().stream().sorted().toList());
+        // 사업자 정보(ADR-0003 L14). 설정돼 있을 때만 준다
+        Map<String, String> seller = seller();
+        if (seller != null) out.put("seller", seller);
         return IapReply.ok(out);
+    }
+
+    /** 앱에 보여 줄 사업자 정보의 칸(ADR-0003 L14): 상호, 대표자, 주소, 전화, 전자우편, 사업자등록번호, 통신판매업 신고번호, 호스팅서비스 제공자 */
+    static final List<String> SELLER_KEYS = List.of("name", "owner", "address", "phone", "email", "bizNo", "saleNo", "host");
+
+    /**
+     * 사업자 정보를 설정 iapkit.seller-json(JSON 객체) 또는 환경 변수 IAP_SELLER_JSON에서 읽는다(Go판과 같은 이름).
+     * 저장소가 공개라 값을 코드에 적지 않는다. 없거나 깨졌으면 null. 아는 칸의 글자 값만 내보낸다.
+     */
+    Map<String, String> seller() {
+        String raw = props.getSellerJson();
+        if (raw == null || raw.isEmpty()) raw = System.getenv("IAP_SELLER_JSON");
+        if (raw == null || raw.isEmpty()) return null;
+        com.fasterxml.jackson.databind.JsonNode in;
+        try {
+            in = json.readTree(raw);
+        } catch (java.io.IOException e) {
+            log.warn("iap seller info ignored: seller json is not a JSON object");
+            return null;
+        }
+        if (in == null || !in.isObject()) {
+            log.warn("iap seller info ignored: seller json is not a JSON object");
+            return null;
+        }
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String k : SELLER_KEYS) {
+            var v = in.get(k);
+            if (v != null && v.isTextual() && !v.asText().isEmpty()) out.put(k, v.asText());
+        }
+        return out.isEmpty() ? null : out;
+    }
+
+    // ---- GET /iap/purchases ----
+
+    /**
+     * 내 구매 내역을 최신순으로 준다(ADR-0003 L17). 원장의 줄 그대로이고 환불된 줄도 보인다.
+     * 한 번 사는 상품은 units(상품이 주는 수량)와 target(받은 대상)을 준다. 대상의 상한을 넘게 사서 주지 않은 거래는 "overCap":true다.
+     * 금액은 스토어가 알려 준 거래에만 있다.
+     */
+    public IapReply purchases(long user) {
+        List<Map<String, Object>> out = ledger.jdbc.query("""
+                SELECT b.route, b.product_id, b.kind, b.state, b.purchased_at, b.revoked_at, coalesce(p.units,0), coalesce(b.currency,''), b.price_milli, b.target, b.over_cap
+                FROM iap_purchases b LEFT JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id
+                WHERE b.user_id=? AND (? OR b.env='production')
+                ORDER BY b.purchased_at DESC, b.id DESC LIMIT 200""", (rs, i) -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("route", rs.getString(1));
+            m.put("productId", rs.getString(2));
+            String kind = rs.getString(3);
+            m.put("kind", kind);
+            m.put("state", rs.getString(4));
+            m.put("purchasedAt", IapLedger.stamp(IapLedger.instant(rs, "purchased_at")));
+            Instant revoked = IapLedger.instant(rs, "revoked_at");
+            if (revoked != null) m.put("revokedAt", IapLedger.stamp(revoked));
+            int units = rs.getInt(7);
+            if (kind.equals(Kind.PRODUCT.value()) && units > 0) {
+                m.put("units", units);
+                String target = rs.getString(10);
+                if (target != null) m.put("target", target);
+                if (rs.getBoolean(11)) m.put("overCap", true);
+            }
+            String currency = rs.getString(8);
+            long price = rs.getLong(9);
+            if (!currency.isEmpty() && !rs.wasNull()) {
+                m.put("currency", currency);
+                m.put("priceMilli", price);
+            }
+            return m;
+        }, user, props.isAllowSandbox());
+        return IapReply.ok(Map.of("purchases", out));
     }
 
     /** 지금 가진 것을 테이블에서 계산한다. 따로 저장한 값이 없다 */
@@ -434,6 +513,7 @@ public class IapService {
 
     private IapApiException storeError(String route, StoreException e) {
         if (e.type() == StoreException.Type.NOT_FOUND) return api(404, "iap_purchase_not_found", "스토어에서 이 구매를 찾을 수 없어요");
+        rest.note(route, e);
         log.warn("iap store lookup failed: route={} err={}", route, e.toString());
         return api(503, "iap_store_unavailable", "스토어에서 구매를 확인하고 있어요. 잠시 뒤 다시 확인할게요");
     }
@@ -481,6 +561,7 @@ public class IapService {
             try {
                 rf.refund(orderId);
             } catch (RuntimeException e) {
+                if (rest.note(route, e)) return false; // 스토어 한도는 이 거래의 실패가 아니다. 시도 횟수를 쓰지 않는다
                 ok = false;
                 log.warn("iap refund failed (will retry): route={} err={}", route, e.toString());
             }

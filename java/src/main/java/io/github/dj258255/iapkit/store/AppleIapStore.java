@@ -28,9 +28,9 @@ import java.util.function.Function;
  *
  * <p>이 클래스는 실제 애플 서버로 시험하지 못했다(키·루트 인증서·계정이 필요하다). 라이브러리 호출 중 문서로 확정하지 못한 곳은
  * "확인 필요" 주석으로 표시했다.
- * 옮기지 않은 것: 알림 이력 조회(빠진 알림 메우기), 테스트 알림 요청(Probe), 한도(429) 쉬기.
+ * 한도(429)는 {@link StoreException.Type#RATE_LIMITED}로 올린다. 옮기지 않은 것: 테스트 알림 요청(Probe).
  */
-public class AppleIapStore implements IapStore, IapNoticeParser {
+public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistory {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AppleIapStore.class);
     /** 운영·샌드박스 클라이언트와 서명 확인기 한 쌍 */
     public record Side(AppStoreServerAPIClient client, SignedDataVerifier verifier) {}
@@ -104,6 +104,10 @@ public class AppleIapStore implements IapStore, IapNoticeParser {
     }
 
     private StoreException fail(String what, Exception e) {
+        if (e instanceof APIException a && (a.getHttpStatusCode() == 429 || a.getApiError() == APIError.RATE_LIMIT_EXCEEDED)) {
+            // 이 라이브러리의 오류에는 Retry-After 값이 없어 기본(1분)만 쉰다(Go판은 값이 있으면 따른다)
+            return StoreException.rateLimited("apple " + what + ": rate limited", StoreException.restUntil(0, Instant.now()), e);
+        }
         if (e instanceof APIException a && notFound(a)) return new StoreException(StoreException.Type.NOT_FOUND, "apple " + what + ": not found", e);
         return new StoreException(StoreException.Type.UNAVAILABLE, "apple " + what + " failed: " + e.getMessage(), e);
     }
@@ -173,6 +177,15 @@ public class AppleIapStore implements IapStore, IapNoticeParser {
         return State.INACTIVE;
     }
 
+    /**
+     * 구독 상태(Status)를 지급 판단용 상태로 바꿔 p에 적는다. 구독 상태가 유효해도 본인이 산 것이 아니면(가족 공유 등) 권한을 주지 않는다.
+     * fromApple이 이미 INACTIVE로 만들었어도 appleStatus가 ACTIVE를 PAID로 덮어쓰므로 소유 유형을 한 번 더 본다(Go판 Subscription과 같다).
+     */
+    static void applyStatus(Purchase p, Status status, String ownership) {
+        p.state = appleStatus(status, p.state);
+        if (p.state == State.PAID && !owned(ownership)) p.state = State.INACTIVE;
+    }
+
     @Override
     public Purchase subscription(String originalId) {
         try {
@@ -190,7 +203,7 @@ public class AppleIapStore implements IapStore, IapNoticeParser {
                         if (!originalId.equals(item.getOriginalTransactionId())) continue;
                         JWSTransactionDecodedPayload t = decodeTransaction(item.getSignedTransactionInfo());
                         Purchase p = fromApple(t);
-                        p.state = appleStatus(item.getStatus(), p.state);
+                        applyStatus(p, item.getStatus(), t.getRawInAppOwnershipType());
                         JWSRenewalInfoDecodedPayload r = decodeRenewal(item.getSignedRenewalInfo());
                         p.autoRenew = r.getAutoRenewStatus() == AutoRenewStatus.ON;
                         p.graceUntil = ms(r.getGracePeriodExpiresDate());
@@ -213,6 +226,73 @@ public class AppleIapStore implements IapStore, IapNoticeParser {
             if (sandbox == null) throw e;
             return sandbox.verifier().verifyAndDecodeRenewalInfo(jws);
         }
+    }
+
+    /**
+     * 애플이 since 이후에 보낸 알림(우리가 받았든 못 받았든 전부). 운영과 샌드박스 두 환경을 모두 묻는다
+     * (심사·TestFlight 결제는 전부 샌드박스인데 애플은 샌드박스 알림을 다시 보내 주지 않는다). 이력은 최근 180일까지다.
+     * 한쪽이라도 실패하면 아무것도 돌려주지 않는다. 운영이 401이면(앱이 아직 출시 전) 샌드박스 이력만 쓴다.
+     * 확인 필요: getNotificationHistory의 인자 모양과 쪽 나누기, 401 판정은 라이브러리 문서로만 확인했고 실제 호출은 하지 못했다.
+     */
+    @Override
+    public History noticeHistory(Instant since) {
+        Instant now = Instant.now();
+        Instant limit = now.minus(java.time.Duration.ofDays(180));
+        if (since.isBefore(limit)) since = limit;
+        java.util.List<String> signed = new java.util.ArrayList<>();
+        boolean unreleased = false;
+        try {
+            signed.addAll(historyOf(production, since, now));
+        } catch (APIException e) {
+            if (sandbox == null || e.getHttpStatusCode() != 401) throw fail("notification history", e);
+            unreleased = true;
+        } catch (IOException e) {
+            throw fail("notification history", e);
+        }
+        if (sandbox != null) {
+            try {
+                signed.addAll(historyOf(sandbox, since, now));
+            } catch (APIException | IOException e) {
+                throw fail(unreleased ? "notification history (production 401, sandbox failed: check key)" : "sandbox notification history", e);
+            }
+        }
+        java.util.List<PastNotice> out = new java.util.ArrayList<>();
+        int skipped = 0;
+        for (String jws : signed) {
+            try {
+                String body = json.writeValueAsString(java.util.Map.of("signedPayload", jws));
+                out.add(new PastNotice(parseNotice(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)), body));
+            } catch (StoreException e) {
+                if (e.type() != StoreException.Type.WRONG_APP) skipped++;
+            } catch (IOException | RuntimeException e) {
+                skipped++;
+            }
+        }
+        return new History(out, skipped);
+    }
+
+    private java.util.List<String> historyOf(Side side, Instant since, Instant now) throws APIException, IOException {
+        com.apple.itunes.storekit.model.NotificationHistoryRequest req = new com.apple.itunes.storekit.model.NotificationHistoryRequest()
+                .startDate(since.toEpochMilli()).endDate(now.toEpochMilli());
+        java.util.List<String> out = new java.util.ArrayList<>();
+        String page = null;
+        for (int i = 0; i < 50; i++) {
+            var rsp = side.client().getNotificationHistory(page, req);
+            if (rsp.getNotificationHistory() != null) {
+                for (var item : rsp.getNotificationHistory()) {
+                    if (item != null && item.getSignedPayload() != null) out.add(item.getSignedPayload());
+                }
+            }
+            if (!Boolean.TRUE.equals(rsp.getHasMore())) break;
+            page = rsp.getPaginationToken();
+            try {
+                Thread.sleep(100); // 애플 한도: 엔드포인트당 초당 50회
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IOException("interrupted", e);
+            }
+        }
+        return out;
     }
 
     /** 애플은 개발자가 확인(acknowledge)하지 않는다. 앱이 거래를 끝낸다 */
