@@ -18,7 +18,7 @@
   },
   "peerDependencies": {
     "react": ">=18",
-    "react-native-iap": ">=14.7.0"
+    "react-native-iap": ">=17.6.2"
   },
   "peerDependenciesMeta": {
     "react-native-iap": { "optional": true }
