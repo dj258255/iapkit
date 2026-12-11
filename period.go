@@ -312,7 +312,9 @@ func (s *Kit) iapReviewPeriod(ctx context.Context, p time.Time, actor string, na
 	if reviewed != nil {
 		return errLedgerReviewed
 	}
-	if named && closedBy != nil && *closedBy == actor && actor != iapAdminDefaultName {
+	// 이름이 있으면(named) 마감한 사람과 같은 이름을 거절한다. 예약된 이름("admin")과 빈 이름은 adminName이 named=false로 돌려주므로
+	// 여기서 예외를 두지 않는다(앞에는 actor가 "admin"이면 건너뛰어, 앱이 실제 이름으로 "admin"을 주면 같은 사람이 마감하고 검토할 수 있었다)
+	if named && closedBy != nil && *closedBy == actor {
 		return errLedgerSameReviewer
 	}
 	if _, err = tx.Exec(ctx, `UPDATE iap_periods SET reviewed_at = now(), reviewed_by = $2 WHERE period = $1`, p, actor); err != nil {
@@ -328,6 +330,7 @@ func (s *Kit) iapReviewPeriod(ctx context.Context, p time.Time, actor string, na
 const iapAdminDefaultName = "admin"
 
 // adminName은 운영자 이름이다(Kit.AdminName). 보이는 글자만 64자까지, 없으면 "admin". named는 앱이 이름을 줬는지다.
+// 앱이 예약된 이름 "admin"(대소문자 무시)을 주면 이름을 모르는 것과 같이 본다(named=false). 이름 없이 적은 마감·검토와 구별할 수 없어서다.
 func (s *Kit) adminName(r *http.Request) (name string, named bool) {
 	if s.AdminName == nil {
 		return iapAdminDefaultName, false
@@ -341,7 +344,7 @@ func (s *Kit) adminName(r *http.Request) (name string, named bool) {
 			b.WriteRune(c)
 		}
 	}
-	if b.Len() == 0 {
+	if b.Len() == 0 || strings.EqualFold(b.String(), iapAdminDefaultName) {
 		return iapAdminDefaultName, false
 	}
 	return b.String(), true
@@ -381,7 +384,8 @@ func (b iapPeriodBody) reason() (string, bool) {
 //
 //	close: 본문 {"reason"} 선택. 응답 {"period", "state":"closed", "closedBy", "trialBalance"}. 빠진 분개가 있으면 409 ledger_not_ready와 {"missing"}
 //	reopen: 본문 {"reason"} 필수. 응답 {"reopened": ["YYYY-MM", ...]}(그 달과 뒤의 닫힌 달)
-//	review: 본문 {"reason"} 선택(메모). 응답 {"period", "reviewedBy"}
+//	review: 본문 {"reason"} 선택(메모). 응답 {"period", "reviewedBy", "separationChecked"}. 이름이 있으면 마감한 사람과 같을 때 409 ledger_same_reviewer.
+//	  이름이 없으면(Kit.AdminName 없음, 빈 값, 예약된 "admin") 둘 다 "admin"으로 적혀 같은 사람인지 알 수 없고 separationChecked가 false다
 func (s *Kit) iapAdminPeriodAction(action string) handler {
 	return func(w http.ResponseWriter, r *http.Request) error {
 		if !s.adminOK(r) {
@@ -424,7 +428,8 @@ func (s *Kit) iapAdminPeriodAction(action string) handler {
 			if err := s.iapReviewPeriod(ctx, p, actor, named, reason); err != nil {
 				return err
 			}
-			writeJSON(w, 200, map[string]any{"period": p.Format("2006-01"), "reviewedBy": actor})
+			// separationChecked: "마감한 사람과 다른 사람" 조건을 봤는지. 운영자 이름이 없으면(Kit.AdminName이 없거나 빈 값, "admin") false다
+			writeJSON(w, 200, map[string]any{"period": p.Format("2006-01"), "reviewedBy": actor, "separationChecked": named})
 		default:
 			return notFound
 		}

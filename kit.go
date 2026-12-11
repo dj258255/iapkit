@@ -39,6 +39,7 @@ type Kit struct {
 	Admin func(r *http.Request) bool
 	// AdminName은 운영자 요청을 보낸 사람의 이름을 준다(선택). 장부의 마감·다시 열기·검토·조정 분개에 누가 했는지 남긴다.
 	// nil이거나 빈 값이면 "admin"으로 적는다. 이름이 없으면 검토의 "마감한 사람과 다른 사람" 조건을 볼 수 없어 보지 않는다
+	// (검토 응답의 separationChecked가 false). "admin"은 예약된 이름이라 앱이 그 이름을 줘도 이름이 없는 것으로 본다
 	AdminName func(r *http.Request) string
 	// HTTP는 구글 알림 인증서를 받을 때 쓴다
 	HTTP *http.Client

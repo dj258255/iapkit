@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -250,8 +252,36 @@ func TestLedgerCloseRules(t *testing.T) {
 	if code, out = post("/admin/iap/ledger/periods/2031-04/close", "", nil); code != 200 || out["closedBy"] != "admin" {
 		t.Fatalf("이름 없는 마감: %d %v", code, out)
 	}
-	if code, out = post("/admin/iap/ledger/periods/2031-04/review", "", nil); code != 200 || out["reviewedBy"] != "admin" {
+	if code, out = post("/admin/iap/ledger/periods/2031-04/review", "", nil); code != 200 || out["reviewedBy"] != "admin" || out["separationChecked"] != false {
 		t.Fatalf("이름 없는 검토: %d %v", code, out)
+	}
+	// 앱이 실제 이름으로 예약된 "admin"을 주면 이름이 없는 것과 같다(named=false, separationChecked=false).
+	// 앞에는 이름 검사가 "admin"을 건너뛰어 같은 사람이 마감·검토할 수 있었다(reviewNotes)
+	e.k.AdminName = func(r *http.Request) string { return r.Header.Get("X-Admin-Name") }
+	if code, _ = post("/admin/iap/ledger/periods/2031-04/reopen", "ops-a", map[string]any{"reason": "검토 이름 시험"}); code != 200 {
+		t.Fatalf("다시 열기: %d", code)
+	}
+	if code, out = post("/admin/iap/ledger/periods/2031-04/close", "Admin", nil); code != 200 || out["closedBy"] != "admin" {
+		t.Fatalf("예약된 이름으로 마감: %d %v", code, out)
+	}
+	if code, out = post("/admin/iap/ledger/periods/2031-04/review", "admin", nil); code != 200 || out["separationChecked"] != false {
+		t.Fatalf("예약된 이름으로 검토: %d %v", code, out)
+	}
+	if name, named := e.k.adminName(httptest.NewRequest("GET", "/", nil)); name != "admin" || named {
+		t.Fatalf("빈 이름: %q %v", name, named)
+	}
+	// 이름이 있으면 같은 사람은 거절, 다른 사람은 separationChecked=true
+	if code, _ = post("/admin/iap/ledger/periods/2031-04/reopen", "ops-a", map[string]any{"reason": "검토 이름 시험 2"}); code != 200 {
+		t.Fatalf("다시 열기: %d", code)
+	}
+	if code, _ = post("/admin/iap/ledger/periods/2031-04/close", "ops-a", nil); code != 200 {
+		t.Fatalf("마감: %d", code)
+	}
+	if code, out = post("/admin/iap/ledger/periods/2031-04/review", "ops-a", nil); code != 409 || errCode(out) != "ledger_same_reviewer" {
+		t.Fatalf("같은 사람 검토: %d %v", code, out)
+	}
+	if code, out = post("/admin/iap/ledger/periods/2031-04/review", "ops-b", nil); code != 200 || out["separationChecked"] != true {
+		t.Fatalf("다른 사람 검토: %d %v", code, out)
 	}
 	// 토큰이 없으면 없는 경로
 	for _, p := range []string{"/admin/iap/ledger/periods/2031-05/close", "/admin/iap/ledger/adjustments"} {

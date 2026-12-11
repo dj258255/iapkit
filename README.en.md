@@ -14,11 +14,14 @@ The documentation of this repository is mainly written in Korean. This page is a
 - Reflecting refunds, and requesting refunds
 - Recording user notices (purchase completed, auto-renew turned off, and so on)
 - Operator statistics and monthly totals
+- Accounting journal (Go version only): records payments as double-entry journal entries, recognizes subscription revenue month by month in proportion to days, and supports month-end close and review
+- Settlement reconciliation (Go version only): upload Google and Apple settlement reports and match them against the purchase records. A store fee difference is posted only after a person confirms it
 
 ## What it does not do
 - Deciding what to sell: the app passes in the product list and the rules
 - Storing prices: prices exist only in the stores
 - Managing a balance that decreases with use: it records "purchased" and nothing more
+- Tax filing: amounts in the journal are server-side estimates, and the store settlement reports are the source of truth. Tax treatment needs to be checked by a tax accountant
 
 ## Layout
 | Location | Contents |
@@ -33,15 +36,16 @@ The documentation of this repository is mainly written in Korean. This page is a
 ## Status and limits
 - This repository is the original. The Chaekjang Hankyeon (책장한켠) server takes tagged versions of it (switched over on 2026-12-10, #5)
 - The code was extracted from the Chaekjang Hankyeon app. The README states that it passed sandbox tests on both stores (2026-12). This claim cannot be checked from the repository alone
-- Current version: `v0.6.0` (first version `v0.1.0`). Promises for v0 and the change log are in [`CHANGELOG.md`](CHANGELOG.md)
+- Current version: `v0.7.0` (first version `v0.1.0`). Promises for v0 and the change log are in [`CHANGELOG.md`](CHANGELOG.md)
 - Not verified:
   - The Java version has never talked to the real Apple or Google stores
   - The React Native package and its `react-native-iap` adapter have not been run on a real device
+  - The settlement report parsers were built from the column names in the stores' help pages and tested with made-up files. They have not been checked against real settlement files
 - The legal checklist ([`docs/LEGAL.md`](docs/LEGAL.md), Korean law as of November 2026) is not legal advice and has not been reviewed by a lawyer
 - Remaining work is tracked in the issues and milestones
 
 ## Installation
-- Server (Go): `go get github.com/dj258255/iapkit@v0.6.0`. See [`docs/server.md`](docs/server.md) (Korean)
+- Server (Go): `go get github.com/dj258255/iapkit@v0.7.0`. See [`docs/server.md`](docs/server.md) (Korean)
 - App (Flutter): a git dependency. Set `url`, `path: flutter` and `ref` in `pubspec.yaml` ([`flutter/README.md`](flutter/README.md)). It is not published on pub.dev
 - App (React Native): not published on npm. Copy the folder or use a `file:` dependency ([`react-native/README.md`](react-native/README.md))
 - Server (Java): not published anywhere. Run `./gradlew publishToMavenLocal` locally ([`java/README.md`](java/README.md))

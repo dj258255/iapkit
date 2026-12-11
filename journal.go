@@ -1059,6 +1059,9 @@ func (s *Kit) iapLedgerStage(jobCtx context.Context, res *iapSweepResult) {
 			if _, err := s.iapLedgerPurge(ctx, now); err != nil && ctx.Err() == nil {
 				log.Printf("iap ledger purge failed: %v", err)
 			}
+			if _, err := s.iapReconPurge(ctx, now); err != nil && ctx.Err() == nil {
+				log.Printf("iap recon purge failed: %v", err)
+			}
 		})
 	}
 }
