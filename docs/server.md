@@ -163,6 +163,10 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `GET /admin/iap/users/{id}` | 운영자용. 한 사용자의 거래·구독·받은 알림·보낸 고지(문의 응대). 구매 토큰과 거래 ID는 내보내지 않고 줄 번호로 가리킨다 |
 | `GET /admin/iap/lookup?order=` | 운영자용. 스토어 주문 번호(애플 거래 ID·원 거래 ID, 구글 구독 주문 ID·구매 토큰·한 번 사는 상품의 주문 번호)와 정확히 일치하는 거래의 줄 번호와 사용자 번호를 준다. 번호는 되돌려 보내지 않는다. 탈퇴로 연결이 끊긴 거래는 `linked:false`. 구글 한 번 사는 상품은 영수증의 주문 번호(GPA.…)로도 찾는다(`order_id`, 찾는 데만 쓰는 칸) |
 | `GET /admin/iap/monthly?month=2027-01` | 운영자용. 그 달(UTC)에 산 거래와 환불된 거래를 상품·통화별로 센다. 월별 대조에서 스토어 보고서와 건수를 견줄 때 쓴다. `env=sandbox`를 주면 시험 거래를 센다. 금액은 소비자 가격의 합이라 정산 금액과 다르다 |
+| `GET /admin/iap/purchases` | 운영자용. 전체 거래 장부. 조건(`env`, `route`, `state`, `kind`, `product`, `from`·`to`, `issue`, `archived=1`)으로 거르고 `next`를 `beforeAt`·`beforeId`로 주어 다음 쪽을 본다. 조건 전체의 건수(`total`)와 통화별 합계(`sums`)가 같이 온다 |
+| `GET /admin/iap/daily` | 운영자용. 날짜별 구매·환불 수와 소비자가 합계. `from`·`to`가 없으면 전체 기간, `tz`(예: `Asia/Seoul`)로 날짜를 끊는다 |
+| `GET /admin/iap/subscriptions` | 운영자용. 구독 현황(`summary`, `byProduct`, `monthly`)과 구독 목록(`show=active\|cancelling\|grace\|retry\|ended\|revoked`, `before`로 다음 쪽) |
+| `GET /admin/iap/notifications` | 운영자용. 받은 스토어 알림 목록(`result`, `route`, `from`·`to`, `before`)과 결과별 건수. 원문과 오류 문구는 없다 |
 | `POST /admin/iap/purchases/{id}/resync` | 운영자용. 원장의 거래 한 줄을 스토어에 다시 묻고 그 답으로 맞춘다. 알림 처리와 같은 함수라 스토어가 말한 것만 반영된다. 손으로 주거나 뺏는 길은 없다 |
 | `POST /admin/iap/extend?request=이름&days=N` | 운영자용. 지금 유효한 구독의 기간을 스토어에서 N일(1~90) 무료로 늘린다(서비스 장애 보상). `user=번호`면 한 사용자만, `dry=1`이면 대상 수만 센다. 한 번에 50건이고 응답의 `remaining`이 0이 될 때까지 같은 요청을 다시 부른다. 같은 `request` 이름은 구독마다 한 번만 늘린다. 되돌릴 수 없다. 애플은 한 사람에게 365일 동안 2번까지다 |
 
