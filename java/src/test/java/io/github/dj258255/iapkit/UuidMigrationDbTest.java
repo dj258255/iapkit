@@ -60,9 +60,9 @@ class UuidMigrationDbTest {
         assertEquals(5, java.jdbc().queryForObject("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name LIKE 'iap\\_%' AND column_name='user_id' AND data_type='uuid'", Integer.class));
         // Go판이 만든 UUID DB에 Java판을 붙이면 아무것도 다시 돌리지 않고 지나간다
         new IapMigrator(go.jdbc(), go.tx(), IapUsers.of(null, null, "UUID")).migrate();
-        assertEquals(6, go.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
+        assertEquals(8, go.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
         // 반대로 Java판이 만든 DB에 Go판 방식으로 다시 와도 기록이 같아 건너뛴다(번호만 보고 판단한다)
-        assertEquals(List.of(1, 2, 3, 4, 5, 6), java.jdbc().queryForList("SELECT version FROM iapkit_schema_history ORDER BY 1", Integer.class));
+        assertEquals(List.of(1, 2, 3, 4, 5, 6, 7, 8), java.jdbc().queryForList("SELECT version FROM iapkit_schema_history ORDER BY 1", Integer.class));
     }
 
     @Test

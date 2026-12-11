@@ -185,7 +185,8 @@ class FeaturesTest extends IapTestBase {
         assertEquals(3, count("SELECT count(*) FROM iap_purchases"), "산 지 5년이 안 됐거나 계정이 살아 있는 거래는 남는다");
         assertEquals(1, count("SELECT count(*) FROM iap_purchases WHERE transaction_id='old-keep'"));
         assertEquals(0, count("SELECT count(*) FROM iap_subscriptions"));
-        assertEquals(2, count("SELECT count(*) FROM iap_notices WHERE dedupe_key IN ('old','new','keep-old')"), "탈퇴한 사람의 오래된 고지만 지운다");
+        assertEquals(1, count("SELECT count(*) FROM iap_notices WHERE dedupe_key IN ('old','new','keep-old')"), "살아 있는 계정의 고지만 남는다");
+        assertEquals(1, count("SELECT count(*) FROM iap_withdrawn_notices WHERE dedupe_key IN ('old','new')"), "탈퇴한 사람의 고지는 보관 테이블로 가고 오래된 것만 지운다");
         assertEquals(2, count("SELECT count(*) FROM iap_notifications"), "처리를 기다리는 알림은 오래돼도 남는다");
         // 하루에 한 번만 돈다
         assertEquals(0, worker.retention.purge(false).total());
@@ -196,6 +197,71 @@ class FeaturesTest extends IapTestBase {
         googleStore.purchases.put("old-gone", old);
         Resp again = submit("8", "google", "com.example.coins.100", "old-gone", null);
         assertEquals(0, count("SELECT count(*) FROM iap_purchases WHERE transaction_id='old-gone' AND user_id IS NOT NULL"), "지워진 오래된 거래가 다시 지급됨: " + again.body());
+    }
+
+    // ---- 탈퇴한 계정의 기록 분리 보관(마이그레이션 007) ----
+
+    @Test
+    void withdrawnRecordsMoveToArchiveAndStillBlockResubmit() throws Exception {
+        tokenOf("7");
+        googleStore.purchases.put("settled", fakePurchase("google", "GPA.s", "com.example.coins.100", tokenOf("8"), 0));
+        googleStore.purchases.get("settled").originalTransactionId = "settled";
+        googleStore.purchases.put("fresh", fakePurchase("google", "GPA.f", "com.example.coins.100", tokenOf("8"), 0));
+        googleStore.purchases.get("fresh").originalTransactionId = "fresh";
+        googleStore.purchases.put("keep", fakePurchase("google", "GPA.k", "com.example.coins.100", tokenOf("7"), 0));
+        googleStore.purchases.get("keep").originalTransactionId = "keep";
+        for (String[] a : new String[][] {{"8", "settled"}, {"8", "fresh"}, {"7", "keep"}}) assertEquals(200, submit(a[0], "google", "com.example.coins.100", a[1], null).status());
+        appleStore.purchases.put("s-end", sub("apple", "o-end", "s-end", tokenOf("8"), Instant.now().plus(1, ChronoUnit.DAYS)));
+        appleStore.purchases.put("s-on", sub("apple", "o-on", "s-on", tokenOf("8"), Instant.now().plus(1, ChronoUnit.DAYS)));
+        assertEquals(200, submit("8", "apple", "com.example.pro", "s-end", null).status());
+        jdbc.update("UPDATE iap_purchases SET created_at=now() - interval '6 days' WHERE transaction_id IN ('settled','keep','s-end')");
+        jdbc.update("UPDATE iap_subscriptions SET state='inactive', expires_at=now() - interval '6 days' WHERE original_id='o-end'");
+        jdbc.update("INSERT INTO iap_subscriptions(route, original_id, user_id, product_id, env, state, expires_at, auto_renew) VALUES ('apple','o-on',8,'com.example.pro','production','paid',now() + interval '20 days',true)");
+        jdbc.update("INSERT INTO iap_notices(user_id,kind,template,dedupe_key) VALUES (8,'expired','T8','gone'),(7,'expired','T8','stay')");
+        int boughtBefore = count("SELECT count(*) FROM iap_purchases WHERE kind='product'");
+
+        // 계정이 있는 동안에는 옮기지 않는다
+        assertEquals(new IapRetention.Archived(0, 0, 0), worker.retention.archive());
+        int noticesOf8 = count("SELECT count(*) FROM iap_notices WHERE user_id=8");
+        jdbc.update("DELETE FROM users WHERE id=8");
+        IapRetention.Archived moved = worker.retention.archive();
+        assertEquals(new IapRetention.Archived(2, 1, noticesOf8), moved, "정리된 거래 2건(상품, 구독 거래), 끝난 구독 1건, 그 계정의 고지 전부");
+        assertEquals(1, count("SELECT count(*) FROM iap_withdrawn_purchases WHERE transaction_id='settled' AND target IS NOT NULL"));
+        assertEquals(0, count("SELECT count(*) FROM iap_purchases WHERE transaction_id='settled'"));
+        assertEquals(1, count("SELECT count(*) FROM iap_purchases WHERE transaction_id='fresh' AND user_id IS NULL"), "방금 산 거래는 정리 기간 동안 원장에 남는다");
+        assertEquals(1, count("SELECT count(*) FROM iap_purchases WHERE transaction_id='keep'"));
+        assertEquals(1, count("SELECT count(*) FROM iap_subscriptions WHERE original_id='o-on'"), "결제가 이어지는 구독은 옮기지 않는다");
+        assertEquals(1, count("SELECT count(*) FROM iap_withdrawn_subscriptions WHERE original_id='o-end'"));
+        assertEquals(1, count("SELECT count(*) FROM iap_notices WHERE dedupe_key='stay'"));
+        assertEquals(0, count("SELECT count(*) FROM iap_notices WHERE dedupe_key='gone'"));
+        assertEquals(boughtBefore, count("SELECT count(*) FROM iap_purchases WHERE kind='product'") + count("SELECT count(*) FROM iap_withdrawn_purchases WHERE kind='product'"));
+
+        // 다른 계정이 옮겨진 거래를 다시 내도 주지 않는다(탈퇴 → 재가입 → 같은 영수증)
+        int refunds = googleStore.refunded.size();
+        Resp again = submit("7", "google", "com.example.coins.100", "settled", null);
+        assertEquals(409, again.status(), String.valueOf(again.body()));
+        assertEquals(0, count("SELECT count(*) FROM iap_purchases WHERE transaction_id='settled'"));
+        assertEquals(refunds, googleStore.refunded.size(), "이미 준 거래를 환불하지 않는다");
+        // 옮겨진 구독 거래는 원장에 다시 들어가지 않는다
+        assertFalse(ledger.recordPurchase(null, Kind.SUBSCRIPTION, appleStore.purchases.get("s-end"), false));
+        assertEquals(0, count("SELECT count(*) FROM iap_purchases WHERE transaction_id='s-end'"));
+
+        // 환불은 옮긴 줄에 남는다
+        assertTrue(service.sync.applyPurchaseState("google", "settled", State.REVOKED, Instant.now()).changed());
+        assertEquals(1, count("SELECT count(*) FROM iap_withdrawn_purchases WHERE transaction_id='settled' AND state='revoked' AND revoked_at IS NOT NULL"));
+        // 영수증 번호 조회는 보관된 거래로 답한다
+        Resp l = admin("GET", "/admin/iap/lookup?order=settled");
+        assertEquals(200, l.status());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> m = ((List<Map<String, Object>>) l.body().get("matches")).get(0);
+        assertEquals(true, m.get("archived"));
+        assertEquals(false, m.get("linked"));
+        assertNull(m.get("userId"));
+        // 5년이 지나면 보관 테이블에서 지운다
+        jdbc.update("UPDATE iap_withdrawn_purchases SET purchased_at=now() - interval '6 years', revoked_at=now() - interval '6 years' WHERE transaction_id='settled'");
+        worker.retention.purge(true);
+        assertEquals(0, count("SELECT count(*) FROM iap_withdrawn_purchases WHERE transaction_id='settled'"));
+        assertEquals(1, count("SELECT count(*) FROM iap_withdrawn_purchases WHERE transaction_id='s-end'"));
     }
 
     // ---- 스토어 한도(429) 쉬기 ----

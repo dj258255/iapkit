@@ -28,6 +28,11 @@ type Fake struct {
 	Delay         time.Duration       // 조회·확인이 이만큼 걸린다(느린 스토어 흉내). ctx가 먼저 끝나면 그 오류로 실패한다
 	Limit429      time.Duration       // 값이 있으면 다음 호출이 429를 맞고 그때부터 이만큼 쉰다(처리 도중 한도에 걸리는 경우 흉내)
 
+	Extended  []string // Extend가 성공한 "원 거래 ID+날수". 순서대로
+	ExtendErr error    // 값이 있으면 Extend가 실패한다
+	// ExtendLost가 참이면 Extend가 구독은 늘려 놓고 오류를 돌려준다(스토어는 처리했는데 응답을 못 받은 경우 흉내). 한 번 쓰고 꺼진다
+	ExtendLost bool
+
 	mu sync.Mutex // 위 한도 흉내 칸(RestUntil, Calls, Limit429)을 동시 요청에서 지킨다. 시험 코드는 스토어를 부르지 않는 동안에만 직접 읽고 쓴다
 }
 
@@ -218,4 +223,28 @@ func (f *Fake) ParseNotice(body []byte) (Notice, error) {
 	}
 	n.Route = f.R
 	return n, nil
+}
+
+// Extend는 그 구독의 거래들의 만료일을 days일 늘린다(Extender).
+func (f *Fake) Extend(_ context.Context, originalID string, days int, _ string) error {
+	if f.ExtendErr != nil {
+		return f.ExtendErr
+	}
+	found := false
+	for id, p := range f.Purchases {
+		if p.OriginalTransactionID == originalID && !p.ExpiresAt.IsZero() {
+			p.ExpiresAt = p.ExpiresAt.Add(time.Duration(days) * 24 * time.Hour)
+			f.Purchases[id] = p
+			found = true
+		}
+	}
+	if !found {
+		return fmt.Errorf("fake 연장: %w", ErrNotFound)
+	}
+	if f.ExtendLost {
+		f.ExtendLost = false
+		return errors.New("fake 연장: 응답을 받지 못함")
+	}
+	f.Extended = append(f.Extended, fmt.Sprintf("%s+%d", originalID, days))
+	return nil
 }

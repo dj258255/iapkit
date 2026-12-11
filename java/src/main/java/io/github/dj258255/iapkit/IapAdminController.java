@@ -168,11 +168,16 @@ public class IapAdminController {
         require(req);
         if (order.isEmpty() || order.length() > LOOKUP_MAX || !validOrder(order)) throw svc.bad();
         List<Map<String, Object>> rows = rows("""
-                SELECT id AS "purchaseId", user_id AS "userId", (user_id IS NOT NULL) AS linked,
-                       route, product_id AS "productId", kind, env, state, purchased_at AS "purchasedAt"
-                FROM iap_purchases
-                WHERE transaction_id=? OR (route='apple' AND original_id=?) OR order_id=?
-                ORDER BY purchased_at DESC, id DESC LIMIT 20""", order, order, order);
+                SELECT * FROM (
+                  SELECT id AS "purchaseId", user_id AS "userId", (user_id IS NOT NULL) AS linked, false AS archived,
+                         route, product_id AS "productId", kind, env, state, purchased_at AS "purchasedAt"
+                  FROM iap_purchases
+                  WHERE transaction_id=? OR (route='apple' AND original_id=?) OR order_id=?
+                  UNION ALL
+                  SELECT id, NULL, false, true, route, product_id, kind, env, state, purchased_at
+                  FROM iap_withdrawn_purchases
+                  WHERE transaction_id=? OR (route='apple' AND original_id=?) OR order_id=?) m
+                ORDER BY "purchasedAt" DESC, "purchaseId" DESC LIMIT 20""", order, order, order, order, order, order);
         if (rows.isEmpty()) throw svc.keyed(404, "not_found", "not_found");
         log.info("iap admin lookup: matches={}", rows.size()); // 번호는 로그에 남기지 않는다. 몇 건 맞았는지만 적는다
         return ok(Map.of("matches", rows));
@@ -216,11 +221,13 @@ public class IapAdminController {
                        (count(*) FILTER (WHERE state = 'revoked'))::int AS refunded,
                        (count(*) FILTER (WHERE price_milli IS NULL))::int AS no_price,
                        coalesce(sum(price_milli), 0)::bigint AS consumer_total_milli
-                FROM iap_purchases WHERE env = ? AND purchased_at >= ? AND purchased_at < ?
+                FROM (SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at FROM iap_purchases
+                      UNION ALL SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at FROM iap_withdrawn_purchases) all_purchases WHERE env = ? AND purchased_at >= ? AND purchased_at < ?
                 GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4""", env, from, to));
         out.put("refunded", rows("""
                 SELECT route, product_id, kind, count(*)::int AS refunded
-                FROM iap_purchases WHERE env = ? AND revoked_at >= ? AND revoked_at < ?
+                FROM (SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at FROM iap_purchases
+                      UNION ALL SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at FROM iap_withdrawn_purchases) all_purchases WHERE env = ? AND revoked_at >= ? AND revoked_at < ?
                 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3""", env, from, to));
         return ok(out);
     }

@@ -263,7 +263,8 @@
 | `GET /admin/iap/stats` | 운영 숫자와 경보 상태 |
 | `GET /admin/iap/users/{id}` | 한 유저의 거래, 구독, 받은 알림(최근 50건), 보낸 고지(최근 100건). 구매 토큰과 거래 ID는 내보내지 않고 줄 번호(`id`)로 가리킨다 |
 | `GET /admin/iap/lookup?order=` | 스토어 주문 번호와 정확히 일치하는 거래(거래 ID, 애플 원 거래 ID, `order_id`)의 줄 번호·유저 번호. 최근 20건. 없으면 `404`. 입력은 256자 이하의 보이는 ASCII만 |
-| `GET /admin/iap/monthly?month=2027-01[&env=sandbox]` | 그 달(UTC)에 산 거래와 환불된 거래를 상품·통화별로 센다 |
+| `GET /admin/iap/monthly?month=2027-01[&env=sandbox]` | 그 달(UTC)에 산 거래와 환불된 거래를 상품·통화별로 센다. 보관 테이블의 거래도 더한다 |
+| `POST /admin/iap/extend?request=&days=[&user=][&dry=1]` | (Go판만) 지금 유효한 구독(`state='paid'`, 만료 전, 주인 있음)의 기간을 스토어에서 `days`일(1~90) 늘린다. 구독마다 `iap_extensions`에 `(request_id, route, original_id)` 한 줄을 먼저 쓰고 스토어를 부른다. 끝난 줄은 건너뛰고, 전에 시도한 줄은 만료일을 다시 물어 `expires_before + days`에 닿았으면 부르지 않고 끝낸다. 5번 실패하면 더 시도하지 않는다. 응답 `{"request","days","targets","extended","already","failed","remaining"}` |
 | `POST /admin/iap/purchases/{id}/resync` | 원장의 거래 한 줄을 스토어에 다시 묻고 알림 처리와 같은 함수로 맞춘다. 응답 `{"result": 메모, "purchase": {…}}`. 스토어 조회 실패는 `502 iap_store_unavailable`, 그 route가 꺼져 있으면 `409 iap_store_off`, 줄이 없으면 `404` |
 
 근거: `admin.go`, `history.go`(`iapAdminStats`)
@@ -451,9 +452,15 @@
 - 인덱스: `(user_id, created_at DESC)`
 - 종류와 키는 [10장](#10-고지알림함-기록)
 
-### 5.9 보관 기간
+### 5.9 보관 기간과 분리 보관
 
-- 계정과 연결이 끊긴 줄(`user_id IS NULL`)만 5년 뒤 지운다. 하루에 한 번, 한 번에 테이블마다 1000줄까지
+- 계정과 연결이 끊긴 줄(`user_id IS NULL`)은 보관 테이블(`iap_withdrawn_purchases`, `iap_withdrawn_subscriptions`, `iap_withdrawn_notices`)로 옮긴다. 하루에 한 번, 한 번에 테이블마다 1000줄까지. 칸은 원래 테이블에서 `user_id`를 뺀 것에 `archived_at`을 더한 것이다
+  - 거래: 넣은 지(`created_at`) 5일이 지난 줄
+  - 구독: `state <> 'paid'`이고 만료(유예 중이면 유예 끝)가 5일 지난 줄. 옮겨진 구독이 되살아났다가 다시 끝나면 보관 줄을 덮어쓴다
+  - 고지: 전부
+  - 옮기는 일은 한 SQL 문(지우고 넣기)이다
+- 보관 테이블을 읽는 곳: 한 번 사는 상품 제출(있으면 `409 iap_other_account`, 원장을 먼저 보고 보관 테이블을 나중에 본다), 거래 넣기(넣은 뒤 보관 테이블에 있으면 방금 넣은 줄을 지운다), 환불·환불 되돌림 반영, `GET /admin/iap/monthly`(두 테이블의 합), `GET /admin/iap/lookup`(`archived: true`), 보관 기간 삭제. 그 밖에는 읽지 않는다
+- 5년 뒤 지운다. 하루에 한 번, 한 번에 테이블마다 1000줄까지. 보관 테이블과 원래 테이블(아직 옮기지 못한 주인 없는 줄)에 같은 조건을 쓴다
   - 거래: 결제한 지 5년이고, 환불된 거래는 환불한 지도 5년
   - 구독: `state <> 'paid'`이고 만료와 마지막 갱신이 5년 전
   - 고지: 쓴 지 5년
@@ -461,7 +468,9 @@
 - 계정이 살아 있는 사람의 거래·구독·고지는 지우지 않는다(산 것의 근거)
 - 지운 거래가 다시 오는 것을 막으려고 제출 경로가 `iap_too_old`를 쓴다([8.4](#84-한-번-사는-상품-제출))
 
-근거: `migrations/001~006`, `store.go`, `retention.go`, `notices.go`
+  - 연장 기록(`iap_extensions`): 쓴 지 5년
+
+근거: `migrations/001~008`, `store.go`, `retention.go`, `notices.go`
 
 ## 6. 마이그레이션과 적용 기록
 
@@ -770,6 +779,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | 12 | 운영 설정 | 환경 변수 `IAP_*` | 스프링 설정 `iapkit.*` | 이름이 다르다 |
 | 13 | 사용자 번호가 UUID인 앱(이슈 #6, #45) | `Users{IDType: "UUID"}`, `Kit.AuthID`. 내부 `userID`는 정수·UUID·없음 세 종류, 인자는 `any`. 정수 번호는 0도 정상 번호 | `iapkit.users.id-type=UUID`, `IapUserIdResolver`(`Optional<?>`). 내부 번호는 `Long`·`UUID`, 없음은 `null`. 앱이 부르는 `lockUser`·`units`·`entitlements`는 `long` 인자(기존)와 `Object` 인자(`Long`, `UUID`, UUID 글자) 둘 다 있다 | 같은 테이블 모양(`user_id`가 `uuid`), 같은 기록, 같은 HTTP 규격이라 서로의 DB에 붙는다. 번호 종류가 설정과 다르면 둘 다 거절한다(Go는 500, Java는 `IllegalArgumentException`과 HTTP 500). 다른 점: 기본(BIGINT)에서 Java는 거래를 넣을 때 번호 0을 "주인 없음"으로 다루는 예전 SQL을 그대로 둔다(Go는 0도 번호). UUID 설정은 NULL을 그대로 쓴다. Java는 `Integer`·`Short`도 정수 번호로 받는다 |
 | 14 | 구독 예외 상황 칸(006, 이슈 #49) | `billing_retry`, `offer_kind`, `price_change`, `price_change_deadline`을 애플·구글 어댑터가 읽어 구독 줄과 거래 줄에 남긴다. 결제 수단 확인 고지(`T16`), 재시도 뒤 만료 고지, 통계 두 값(`priceIncreasePending`, `billingRetrySubscriptions`)을 쓴다 | Go판과 같은 규칙으로 같은 칸을 채운다(`AppleIapStore`, `GoogleIapStore`, `IapNotices`, `IapBacklog`). 시험은 `EdgeCasesTest`, `EdgeAdaptersTest`가 Go `edge_test.go`, `iap/edge_test.go`의 사례를 옮겼다 | 같은 DB를 쓰는 두 구현의 결과가 같다. 다른 점은 두 가지다. 애플의 구독 상태 조회 전체(`subscription()`)는 라이브러리 클라이언트가 필요해 시험하지 못하고, 그 안의 갱신 정보 읽기(`applyRenewal`)만 시험한다. 구글 가격 변경 기한 시각을 읽지 못하면 Go는 zero, Java는 `null`(둘 다 NULL로 저장). 스토어 응답 모양은 Go판과 마찬가지로 실제로 확인하지 못했다(코드의 `확인 필요:` 주석) |
+| 15 | 구독 기간 연장(008) | `POST /admin/iap/extend`, `iap.Extender`(애플 갱신일 연장, 구글 `subscriptionsv2.defer`) | 없음. `iap_extensions` 테이블만 생긴다 | Java판으로는 장애 보상 연장을 스토어 콘솔이나 API로 직접 해야 한다 |
 
 ### Java판이 README에서 직접 밝힌 것(위 표와 겹치지 않는 것)
 

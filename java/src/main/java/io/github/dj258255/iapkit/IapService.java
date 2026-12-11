@@ -453,6 +453,12 @@ public class IapService {
                                boolean wrongAccount, boolean targeted, Out out) {
         Owner owner = ledger.purchaseOwner(route, key);
         boolean mine = owner.found() && Objects.equals(owner.user(), user);
+        // 원장에 없으면 보관 테이블을 본다. 탈퇴한 계정의 거래는 5일 뒤 그쪽으로 옮겨지고(IapRetention.archive), 다른 계정이 다시 내도 주지 않는다.
+        // 원장을 먼저 보고 보관 테이블을 나중에 봐야 옮기는 순간과 겹쳐도 둘 다 없다고 보지 않는다
+        if (!owner.found() && ledger.archivedPurchase(route, key)) {
+            log.warn("iap product of withdrawn account refused: route={} submitter={}", route, user);
+            throw api(409, "iap_other_account", "다른 계정에 연결된 구매예요");
+        }
         // 주인 없는 줄인데 대상도 없으면 한 번도 주지 않은 거래다(결제한 계정이 탈퇴). 다시 내도 같은 답과 환불이다
         if (owner.found() && owner.user() == null && ledger.purchaseTarget(route, key) == null) {
             out.ownerGone = true;

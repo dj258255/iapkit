@@ -192,7 +192,10 @@ class IapSync {
         return svc.inTx(() -> {
             List<Object[]> row = ledger().jdbc.query("SELECT user_id, kind FROM iap_purchases WHERE route=? AND transaction_id=?",
                     (rs, i) -> new Object[] {rs.getObject(1), rs.getString(2)}, route, key);
-            if (row.isEmpty()) return new Applied(false, false); // 원장에 없는 거래(다른 환경, 지급 전 환불)
+            if (row.isEmpty()) {
+                // 탈퇴한 계정의 거래로 보관 테이블에 있으면 거기에 남긴다. 주인이 없어 상한도 고지도 없다. 없으면 원장에 없는 거래(다른 환경, 지급 전 환불)
+                return new Applied(ledger().applyArchivedState(route, key, state.value(), revokedAt), false);
+            }
             Object user = row.get(0)[0];
             String kind = (String) row.get(0)[1];
             if (user != null) ledger().lockUser(user);

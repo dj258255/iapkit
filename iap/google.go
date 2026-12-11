@@ -30,6 +30,8 @@ type googleAPI interface {
 	VoidedPurchases(ctx context.Context, packageName string, startTime, endTime, maxResult int64, token string, startIndex int64, productType playstore.VoidedPurchaseType) (*androidpublisher.VoidedPurchasesListResponse, error)
 	Refund(ctx context.Context, packageName, orderID string) error
 	GetOrder(ctx context.Context, packageName, orderID string) (*androidpublisher.Order, error)
+	// DeferSubscription은 purchases.subscriptionsv2.defer다. go-iap에 없어 같은 키로 만든 서비스로 직접 부른다(googleClient)
+	DeferSubscription(ctx context.Context, packageName, token, etag, duration string) error
 }
 
 // googleOrderTimeout은 금액을 받으려는 주문 조회(orders.get)의 제한 시간이다. 금액은 없어도 되므로 구매 조회보다 짧게 둔다
@@ -89,6 +91,40 @@ type googleClient struct {
 //     (ADR-0002 표 "받지 않은 구글 구매 (#27)"의 사고 사례)
 func (c googleClient) Refund(ctx context.Context, packageName, orderID string) error {
 	return c.svc.Orders.Refund(packageName, orderID).Revoke(true).Context(ctx).Do()
+}
+
+// DeferSubscription은 구독의 다음 결제일을 duration("86400s" 모양)만큼 미룬다. etag가 구독의 지금 상태와 다르면 구글이 거절한다.
+func (c googleClient) DeferSubscription(ctx context.Context, packageName, token, etag, duration string) error {
+	_, err := c.svc.Purchases.Subscriptionsv2.Defer(packageName, token, &androidpublisher.DeferSubscriptionPurchaseRequest{
+		DeferralContext: &androidpublisher.DeferralContext{Etag: etag, DeferDuration: duration},
+	}).Context(ctx).Do()
+	return err
+}
+
+// Extend는 구독의 다음 결제일을 days일 미룬다(Extender). originalID는 구매 토큰이다.
+// 구독을 먼저 조회해 etag를 받는다. 그사이 구독이 바뀌면 구글이 거절하므로, 옛 상태를 보고 미루는 일이 없다.
+// 같은 요청을 두 번 보내면 두 번 미뤄진다(구글은 요청을 가리는 값이 없다). 부르는 쪽이 한 번만 부른다. requestID는 쓰지 않는다
+func (g *Google) Extend(ctx context.Context, originalID string, days int, _ string) error {
+	if days < 1 || days > ExtendMaxDays {
+		return fmt.Errorf("google 연장: 날수는 1~%d", ExtendMaxDays)
+	}
+	if err := g.lim.check(RouteGoogle); err != nil {
+		return err
+	}
+	sub, err := g.api.VerifySubscriptionV2(ctx, g.packageName, originalID)
+	if err != nil {
+		return g.fail(err)
+	}
+	if sub.Etag == "" {
+		return errors.New("google 연장: 구독에 etag가 없다(연장할 수 없는 구독)")
+	}
+	if err = g.api.DeferSubscription(ctx, g.packageName, originalID, sub.Etag, fmt.Sprintf("%ds", days*24*60*60)); err != nil {
+		if rl := g.lim.note(RouteGoogle, err); isRateLimit(rl) {
+			return rl
+		}
+		return fmt.Errorf("google 연장: %w", err)
+	}
+	return nil
 }
 
 func (g *Google) Route() Route  { return RouteGoogle }

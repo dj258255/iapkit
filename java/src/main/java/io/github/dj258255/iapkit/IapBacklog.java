@@ -46,10 +46,12 @@ final class IapBacklog {
                   (SELECT count(*) FROM iap_purchases WHERE kind='product' AND state='paid' AND env='production' AND refund_requested_at IS NULL
                     AND refund_attempts >= 20 AND (over_cap OR target IS NULL OR user_id IS NULL))::int AS "refundsGaveUp",
                   (SELECT count(*) FROM iap_notifications n WHERE n.result='failed' AND n.received_at <= now() - interval '8 days' AND n.received_at > now() - interval '30 days'
-                    AND NOT (n.kind LIKE 'voided/%' AND NOT EXISTS(SELECT 1 FROM iap_purchases b WHERE b.route=n.route AND b.transaction_id IN (n.target_id, n.order_id))))::int AS "notificationsGaveUp30Days",
+                    AND NOT (n.kind LIKE 'voided/%' AND NOT EXISTS(SELECT 1 FROM iap_purchases b WHERE b.route=n.route AND b.transaction_id IN (n.target_id, n.order_id))
+                      AND NOT EXISTS(SELECT 1 FROM iap_withdrawn_purchases b WHERE b.route=n.route AND b.transaction_id IN (n.target_id, n.order_id))))::int AS "notificationsGaveUp30Days",
                   coalesce((SELECT extract(epoch FROM now() - min(received_at)) FROM iap_notifications WHERE result='received'), 0)::bigint AS "oldestUnprocessedSeconds",
                   (SELECT count(*) FROM iap_notifications n WHERE n.result='failed' AND n.received_at <= now() - interval '30 days' AND n.received_at > now() - interval '90 days'
-                    AND NOT (n.kind LIKE 'voided/%' AND NOT EXISTS(SELECT 1 FROM iap_purchases b WHERE b.route=n.route AND b.transaction_id IN (n.target_id, n.order_id))))::int AS "notificationsAbandoned90Days",
+                    AND NOT (n.kind LIKE 'voided/%' AND NOT EXISTS(SELECT 1 FROM iap_purchases b WHERE b.route=n.route AND b.transaction_id IN (n.target_id, n.order_id))
+                      AND NOT EXISTS(SELECT 1 FROM iap_withdrawn_purchases b WHERE b.route=n.route AND b.transaction_id IN (n.target_id, n.order_id))))::int AS "notificationsAbandoned90Days",
                   (SELECT count(*) FROM iap_purchases WHERE refund_requested_at > now() - interval '24 hours')::int AS "refundsRequested24Hours",
                   coalesce((SELECT string_agg(e.route, ',' ORDER BY e.route) FROM (
                         SELECT route, min(expires_at) AS ended FROM iap_subscriptions

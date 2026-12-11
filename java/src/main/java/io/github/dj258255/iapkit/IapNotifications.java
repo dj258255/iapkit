@@ -123,6 +123,10 @@ class IapNotifications {
             if (kind != Kind.SUBSCRIPTION) {
                 Integer known = ledger().named.queryForObject("SELECT count(*) FROM iap_purchases WHERE route=:route AND transaction_id IN (:keys)",
                         IapLedger.p().addValue("route", n.route()).addValue("keys", keys), Integer.class);
+                if (known == null || known == 0) {
+                    known = ledger().named.queryForObject("SELECT count(*) FROM iap_withdrawn_purchases WHERE route=:route AND transaction_id IN (:keys)",
+                            IapLedger.p().addValue("route", n.route()).addValue("keys", keys), Integer.class);
+                }
                 if (known == null || known == 0) return new String[] {"failed", "원장에 아직 없는 거래의 환불(제출 전 환불). 제출되면 다음 재시도에서 회수"};
             }
             notes.add("환불 알림 반영");

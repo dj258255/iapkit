@@ -280,7 +280,17 @@ func iapRecordPurchase(ctx context.Context, q dbtx, user userID, kind iap.Kind, 
 		}
 	}
 	if tag.RowsAffected() == 1 {
-		return true, nil
+		// 탈퇴한 계정의 거래로 보관 테이블에 이미 있으면 방금 넣은 줄을 물린다(같은 거래가 원장에 두 번 잡히지 않게).
+		// 넣은 뒤에 본다: 옮기는 일이 이 문장과 겹쳤으면 넣기가 그 커밋을 기다렸다가 들어가므로, 이 조회에는 옮겨진 줄이 보인다
+		archived, err := iapArchivedPurchase(ctx, q, p.Route, key)
+		if err != nil {
+			return false, err
+		}
+		if !archived {
+			return true, nil
+		}
+		_, err = q.Exec(ctx, "DELETE FROM iap_purchases WHERE route=$1 AND transaction_id=$2", string(p.Route), key)
+		return false, err
 	}
 	// 이미 있던 거래다. 처음 넣을 때 금액을 못 받았으면(구글 주문 조회 실패) 지금 받은 값으로 채운다. 한 번 채운 금액은 바꾸지 않는다
 	if p.PriceMilli > 0 && p.Currency != "" {

@@ -133,7 +133,7 @@ const iapLookupMax = 256
 //     애플 원 거래 ID, 구글 한 번 사는 상품의 주문 번호(GPA.…, 005의 order_id).
 //     order_id 칸이 생기기 전에 들어온 구글 한 번 사는 상품은 같은 거래가 다시 제출·알림될 때까지 주문 번호로 못 찾는다
 //   - 응답에 거래 ID·토큰은 없다. 운영자가 넣은 값도 되돌리지 않는다. 줄 번호(id)와 사용자 번호, 기존 조회가 주는 칸만 준다
-//   - 탈퇴로 계정 연결이 끊긴 거래(user_id NULL)는 찾았지만 linked=false로 구분한다
+//   - 탈퇴로 계정 연결이 끊긴 거래(user_id NULL)는 찾았지만 linked=false로 구분한다. 보관 테이블로 옮겨진 거래는 archived=true다(상세 조회는 안 된다)
 //   - 여러 줄이 맞을 수 있다(애플 원 거래 ID는 갱신 거래마다 같다). 최근 20건까지 준다
 //
 // 응답: {"matches": [{purchaseId, userId(없으면 null), linked, route, productId, kind, env, state, purchasedAt}]}. 없으면 404.
@@ -151,11 +151,17 @@ func (s *Kit) iapAdminLookup(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	// userId는 정수 번호면 숫자, UUID면 글자로 나간다(idOut이 UUID를 ::text로 읽는다)
-	rows, err := iapAdminRows(r.Context(), s.DB, `SELECT id AS "purchaseId", `+cfg.idOut+` AS "userId", (user_id IS NOT NULL) AS linked,
-			route, product_id AS "productId", kind, env, state, purchased_at AS "purchasedAt"
-		FROM iap_purchases
-		WHERE transaction_id=$1 OR (route='apple' AND original_id=$1) OR order_id=$1
-		ORDER BY purchased_at DESC, id DESC LIMIT 20`, order)
+	// 탈퇴한 계정의 거래는 보관 테이블에서도 찾는다(archived=true). 분쟁 문의에 답하려고 보존하는 기록이다
+	rows, err := iapAdminRows(r.Context(), s.DB, `SELECT * FROM (
+			SELECT id AS "purchaseId", `+cfg.idOut+` AS "userId", (user_id IS NOT NULL) AS linked, false AS archived,
+				route, product_id AS "productId", kind, env, state, purchased_at AS "purchasedAt"
+			FROM iap_purchases
+			WHERE transaction_id=$1 OR (route='apple' AND original_id=$1) OR order_id=$1
+			UNION ALL
+			SELECT id, NULL, false, true, route, product_id, kind, env, state, purchased_at
+			FROM iap_withdrawn_purchases
+			WHERE transaction_id=$1 OR (route='apple' AND original_id=$1) OR order_id=$1) m
+		ORDER BY "purchasedAt" DESC, "purchaseId" DESC LIMIT 20`, order)
 	if err != nil {
 		return err
 	}
@@ -177,6 +183,10 @@ func validLookupOrder(v string) bool {
 	}
 	return true
 }
+
+// iapAllPurchases는 원장과 보관 테이블의 거래를 합친 것이다. 매출 집계에만 쓴다(탈퇴한 계정의 거래도 그 달의 매출이다).
+const iapAllPurchases = `(SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at FROM iap_purchases
+		UNION ALL SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at FROM iap_withdrawn_purchases) all_purchases`
 
 // iapAdminMonthly는 한 달의 거래를 상품별로 세어 준다. GET /admin/iap/monthly?month=2027-01[&env=sandbox] (이슈 #37)
 // 월별 대조(세팅 가이드 11-2)에서 운영 DB를 직접 열지 않고 스토어 보고서와 건수를 견주려고 있다. 읽기만 한다.
@@ -208,13 +218,13 @@ func (s *Kit) iapAdminMonthly(w http.ResponseWriter, r *http.Request) error {
 			count(*) FILTER (WHERE state = 'revoked') AS refunded,
 			count(*) FILTER (WHERE price_milli IS NULL) AS no_price,
 			coalesce(sum(price_milli), 0)::bigint AS consumer_total_milli
-		FROM iap_purchases WHERE env = $1 AND purchased_at >= $2 AND purchased_at < $3
+		FROM `+iapAllPurchases+` WHERE env = $1 AND purchased_at >= $2 AND purchased_at < $3
 		GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4`, env, from, to)
 	if err != nil {
 		return err
 	}
 	refunded, err := iapAdminRows(ctx, s.DB, `SELECT route, product_id, kind, count(*) AS refunded
-		FROM iap_purchases WHERE env = $1 AND revoked_at >= $2 AND revoked_at < $3
+		FROM `+iapAllPurchases+` WHERE env = $1 AND revoked_at >= $2 AND revoked_at < $3
 		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, env, from, to)
 	if err != nil {
 		return err

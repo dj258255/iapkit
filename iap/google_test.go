@@ -27,6 +27,11 @@ type fakeGoogleAPI struct {
 	orderErr error
 }
 
+func (f fakeGoogleAPI) DeferSubscription(_ context.Context, pkg, token, etag, duration string) error {
+	*f.calls = append(*f.calls, "defer "+pkg+" "+token+" "+etag+" "+duration)
+	return f.err
+}
+
 func (f fakeGoogleAPI) GetOrder(context.Context, string, string) (*androidpublisher.Order, error) {
 	return f.order, f.orderErr
 }

@@ -225,7 +225,13 @@ public class IapLedger {
         if (n == 0 && !order.isEmpty()) {
             jdbc.update("UPDATE iap_purchases SET order_id=? WHERE route=? AND transaction_id=? AND order_id IS NULL", order, p.route, key);
         }
-        if (n == 1) return true;
+        if (n == 1) {
+            // 탈퇴한 계정의 거래로 보관 테이블에 이미 있으면 방금 넣은 줄을 물린다(같은 거래가 원장에 두 번 잡히지 않게).
+            // 넣은 뒤에 본다: 옮기는 일이 겹쳤으면 넣기가 그 커밋을 기다렸다가 들어가므로 이 조회에는 옮겨진 줄이 보인다
+            if (!archivedPurchase(p.route, key)) return true;
+            jdbc.update("DELETE FROM iap_purchases WHERE route=? AND transaction_id=?", p.route, key);
+            return false;
+        }
         // 이미 있던 거래. 처음 넣을 때 금액을 못 받았으면 지금 받은 값으로 채운다. 한 번 채운 금액은 바꾸지 않는다
         if (p.priceMilli > 0 && !p.currency.isEmpty()) {
             jdbc.update("UPDATE iap_purchases SET currency=?, price_milli=?, updated_at=now() WHERE route=? AND transaction_id=? AND price_milli IS NULL",
@@ -280,6 +286,17 @@ public class IapLedger {
 
     /** user가 null이면 줄은 있지만 주인이 없다(탈퇴) */
     record Owner(boolean found, Object user) {}
+
+    /** 그 거래가 보관 테이블에 있는지(탈퇴한 계정의 거래, IapRetention.archive). 원장을 본 뒤에 부른다 */
+    boolean archivedPurchase(String route, String key) {
+        return Boolean.TRUE.equals(jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM iap_withdrawn_purchases WHERE route=? AND transaction_id=?)", Boolean.class, route, key));
+    }
+
+    /** 보관 테이블의 거래에 환불(또는 환불 되돌림)을 남긴다. 바뀐 줄이 있으면 true */
+    boolean applyArchivedState(String route, String key, String state, Instant revokedAt) {
+        return jdbc.update("UPDATE iap_withdrawn_purchases SET state=?, revoked_at=CASE WHEN ?='revoked' THEN ?::timestamptz END, updated_at=now()"
+                + " WHERE route=? AND transaction_id=? AND state<>?", state, state, ts(revokedAt == null ? Instant.now() : revokedAt), route, key, state) > 0;
+    }
 
     Owner purchaseOwner(String route, String key) {
         List<Object> l = jdbc.query("SELECT user_id FROM iap_purchases WHERE route=? AND transaction_id=?", (rs, i) -> rs.getObject(1), route, key);
