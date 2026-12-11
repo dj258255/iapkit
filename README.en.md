@@ -33,7 +33,7 @@ The documentation of this repository is mainly written in Korean. This page is a
 ## Status and limits
 - This repository is the original. The Chaekjang Hankyeon (책장한켠) server takes tagged versions of it (switched over on 2026-12-10, #5)
 - The code was extracted from the Chaekjang Hankyeon app. The README states that it passed sandbox tests on both stores (2026-12). This claim cannot be checked from the repository alone
-- Current version: `v0.5.2` (first version `v0.1.0`). Promises for v0 and the change log are in [`CHANGELOG.md`](CHANGELOG.md)
+- Current version: `v0.6.0` (first version `v0.1.0`). Promises for v0 and the change log are in [`CHANGELOG.md`](CHANGELOG.md)
 - Not verified:
   - The Java version has never talked to the real Apple or Google stores
   - The React Native package and its `react-native-iap` adapter have not been run on a real device
@@ -41,7 +41,7 @@ The documentation of this repository is mainly written in Korean. This page is a
 - Remaining work is tracked in the issues and milestones
 
 ## Installation
-- Server (Go): `go get github.com/dj258255/iapkit@v0.5.2`. See [`docs/server.md`](docs/server.md) (Korean)
+- Server (Go): `go get github.com/dj258255/iapkit@v0.6.0`. See [`docs/server.md`](docs/server.md) (Korean)
 - App (Flutter): a git dependency. Set `url`, `path: flutter` and `ref` in `pubspec.yaml` ([`flutter/README.md`](flutter/README.md)). It is not published on pub.dev
 - App (React Native): not published on npm. Copy the folder or use a `file:` dependency ([`react-native/README.md`](react-native/README.md))
 - Server (Java): not published anywhere. Run `./gradlew publishToMavenLocal` locally ([`java/README.md`](java/README.md))
