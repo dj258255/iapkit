@@ -607,7 +607,8 @@ func (s *Kit) iapProcessNotice(ctx context.Context, n iapNoticeRow) (result, not
 		// 여기서 끝내면 환불 사실이 남지 않아, 늦게 온 제출이 조회만 믿고 칸을 연다(구글 조회는 환불을 보장하지 않음)
 		if n.Kind != iap.KindSubscription {
 			var known bool
-			if err := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM iap_purchases WHERE route=$1 AND transaction_id = ANY($2))`, string(n.Route), keys).Scan(&known); err != nil {
+			if err := s.DB.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM iap_purchases WHERE route=$1 AND transaction_id = ANY($2))
+				OR EXISTS(SELECT 1 FROM iap_withdrawn_purchases WHERE route=$1 AND transaction_id = ANY($2))`, string(n.Route), keys).Scan(&known); err != nil {
 				return "failed", err.Error()
 			}
 			if !known {
@@ -778,7 +779,17 @@ func (s *Kit) iapApplyPurchaseState(ctx context.Context, route iap.Route, key st
 	var kind string
 	err = tx.QueryRow(ctx, "SELECT user_id, kind FROM iap_purchases WHERE route=$1 AND transaction_id=$2", string(route), key).Scan(&user, &kind)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, nil // 원장에 없는 거래(다른 환경, 지급 전 환불). 부르는 쪽이 따로 다룬다
+		// 탈퇴한 계정의 거래로 보관 테이블에 있으면 거기에 환불(또는 환불 되돌림)을 남긴다. 주인이 없어 상한도 고지도 없다
+		tag, e := tx.Exec(ctx, `UPDATE iap_withdrawn_purchases SET state=$3,
+				revoked_at=CASE WHEN $3='revoked' THEN $4::timestamptz END, updated_at=now()
+			WHERE route=$1 AND transaction_id=$2 AND state<>$3`, string(route), key, string(state), revokedAt)
+		if e != nil {
+			return false, false, e
+		}
+		if tag.RowsAffected() == 0 {
+			return false, false, nil // 원장에 없는 거래(다른 환경, 지급 전 환불). 부르는 쪽이 따로 다룬다
+		}
+		return true, false, tx.Commit(ctx)
 	}
 	if err != nil {
 		return false, false, err

@@ -136,6 +136,21 @@ type Refunder interface {
 	Refund(ctx context.Context, orderID string) error
 }
 
+// Extender는 구독 기간을 무료로 늘릴 수 있는 스토어다(서비스 장애 보상).
+//   - 애플: Extend a Subscription Renewal Date. 한 번에 1~90일, 한 사람에게 365일 동안 2번까지. 되돌릴 수 없다.
+//     결제 이력이 있는 유효한 구독만 된다(무료 체험 중, 결제 재시도 중, 만료된 구독은 안 된다). 성공하면 애플이 고객에게 메일을 보낸다
+//   - 구글: purchases.subscriptionsv2.defer. 다음 결제일을 미룬다. 구글은 고객에게 따로 알리지 않는다
+//
+// 늘어난 만료일은 돌려주지 않는다. 부른 쪽이 Subscription으로 다시 물어 맞춘다(알림 RENEWAL_EXTENDED, SUBSCRIPTION_DEFERRED도 온다).
+// 구글은 같은 요청을 두 번 보내면 두 번 늘어난다. 부르는 쪽이 한 번만 부르게 기록해야 한다(iap_extensions)
+type Extender interface {
+	// Extend는 구독 1건(originalID)의 기간을 days일 늘린다. requestID는 이 요청의 이름이다(애플이 같은 요청의 재전송을 가리는 데 쓴다. 128자까지).
+	Extend(ctx context.Context, originalID string, days int, requestID string) error
+}
+
+// ExtendMaxDays는 한 번에 늘릴 수 있는 날수다(애플의 상한에 맞춘다).
+const ExtendMaxDays = 90
+
 // Prober는 알림이 우리 서버까지 오는지 스토어에 시험해 달라고 할 수 있는 스토어다. 애플만 된다(테스트 알림 요청).
 // 구글은 Pub/Sub 쪽 지표(확인 안 된 메시지의 나이)를 봐야 해서 여기에 없다.
 // 쓰는 곳: 알림 끊김 감지. 알림은 "안 온 것"이 조용해서, 받은 기록만으로는 끊긴 것과 일이 없는 것을 가르지 못한다

@@ -27,6 +27,41 @@ class IapRetention {
     /** 시험용: 오늘 이미 돌았다는 기록을 지운다 */
     synchronized void reset() { lastMs = 0; }
 
+    /**
+     * 탈퇴한 계정의 기록 분리 보관(마이그레이션 007). Go판 retention.go의 iapArchiveDetached와 같다.
+     * 법정 기간 때문에 남기는 기록은 이용 중인 회원의 기록과 따로 저장해야 해서(개인정보 보호법 제21조 제3항),
+     * 계정이 지워져 주인이 없어진(user_id NULL) 줄을 하루에 한 번 iap_withdrawn_* 테이블로 옮긴다.
+     * 거래는 넣은 지 SETTLE_DAYS일 뒤(그 안에는 환불·확인 재시도가 그 줄을 쓴다), 구독은 끝난 뒤(결제가 이어지는 구독은 그대로), 고지는 바로.
+     * 옮긴 줄을 보는 곳은 넷뿐이다: 제출(다시 내면 주지 않는다), 환불 알림, 월별 집계·영수증 번호 조회, 5년 뒤 삭제.
+     */
+    static final int SETTLE_DAYS = 5;
+    static final String PURCHASE_COLS = "id, route, transaction_id, original_id, account_token, target, over_cap, refund_requested_at, refund_attempts, product_id, kind, env, state, purchased_at, revoked_at, confirmed_at, currency, price_milli, country, created_at, updated_at, order_id, offer_kind";
+    static final String SUBSCRIPTION_COLS = "id, route, original_id, product_id, plan_id, env, state, expires_at, grace_until, auto_renew, latest_transaction_id, created_at, updated_at, billing_retry, offer_kind, price_change, price_change_deadline";
+    static final String NOTICE_COLS = "id, kind, template, template_version, params, env, dedupe_key, created_at, read_at";
+
+    /** 한 번에 옮긴 줄 수 */
+    record Archived(int purchases, int subscriptions, int notices) {}
+
+    /** 한 문장이 지우고 넣는다. 중간에 끊겨도 줄이 사라지지 않는다 */
+    Archived archive() {
+        StringBuilder set = new StringBuilder();
+        for (String c : SUBSCRIPTION_COLS.split(", ")) set.append(c).append("=EXCLUDED.").append(c).append(", ");
+        int s = jdbc.update("WITH moved AS (DELETE FROM iap_subscriptions WHERE id IN (SELECT id FROM iap_subscriptions"
+                + " WHERE user_id IS NULL AND state <> 'paid' AND coalesce(grace_until, expires_at) < now() - make_interval(days => ?)"
+                + " ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING " + SUBSCRIPTION_COLS + ")"
+                + " INSERT INTO iap_withdrawn_subscriptions (" + SUBSCRIPTION_COLS + ") SELECT " + SUBSCRIPTION_COLS + " FROM moved"
+                + " ON CONFLICT (route, original_id) DO UPDATE SET " + set + "archived_at=now()", SETTLE_DAYS, BATCH);
+        int p = jdbc.update("WITH moved AS (DELETE FROM iap_purchases WHERE id IN (SELECT id FROM iap_purchases"
+                + " WHERE user_id IS NULL AND created_at < now() - make_interval(days => ?)"
+                + " ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING " + PURCHASE_COLS + ")"
+                + " INSERT INTO iap_withdrawn_purchases (" + PURCHASE_COLS + ") SELECT " + PURCHASE_COLS + " FROM moved ON CONFLICT DO NOTHING", SETTLE_DAYS, BATCH);
+        int n = jdbc.update("WITH moved AS (DELETE FROM iap_notices WHERE id IN (SELECT id FROM iap_notices"
+                + " WHERE user_id IS NULL ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING " + NOTICE_COLS + ")"
+                + " INSERT INTO iap_withdrawn_notices (" + NOTICE_COLS + ") SELECT " + NOTICE_COLS + " FROM moved ON CONFLICT DO NOTHING", BATCH);
+        if (p + s + n > 0) log.info("iap archive: purchases={} subscriptions={} notices={} (detached from accounts, moved to iap_withdrawn_*)", p, s, n);
+        return new Archived(p, s, n);
+    }
+
     /** 한 번에 지운 줄 수 */
     record Purged(int purchases, int subscriptions, int notices, int notifications) {
         int total() { return purchases + subscriptions + notices + notifications; }
@@ -39,6 +74,7 @@ class IapRetention {
             if (!force && lastMs != 0 && now - lastMs < EVERY_MS) return new Purged(0, 0, 0, 0);
             lastMs = now;
         }
+        archive(); // 먼저 옮기고 지운다
         int p = jdbc.update("""
                 DELETE FROM iap_purchases WHERE id IN (SELECT id FROM iap_purchases
                     WHERE user_id IS NULL AND purchased_at < now() - make_interval(years => ?)
@@ -52,6 +88,19 @@ class IapRetention {
         int n = jdbc.update("""
                 DELETE FROM iap_notices WHERE id IN (SELECT id FROM iap_notices
                     WHERE user_id IS NULL AND created_at < now() - make_interval(years => ?)
+                    ORDER BY id LIMIT ?)""", KEEP_YEARS, BATCH);
+        p += jdbc.update("""
+                DELETE FROM iap_withdrawn_purchases WHERE id IN (SELECT id FROM iap_withdrawn_purchases
+                    WHERE purchased_at < now() - make_interval(years => ?)
+                      AND (revoked_at IS NULL OR revoked_at < now() - make_interval(years => ?))
+                    ORDER BY id LIMIT ?)""", KEEP_YEARS, KEEP_YEARS, BATCH);
+        s += jdbc.update("""
+                DELETE FROM iap_withdrawn_subscriptions WHERE id IN (SELECT id FROM iap_withdrawn_subscriptions
+                    WHERE expires_at < now() - make_interval(years => ?) AND updated_at < now() - make_interval(years => ?)
+                    ORDER BY id LIMIT ?)""", KEEP_YEARS, KEEP_YEARS, BATCH);
+        n += jdbc.update("""
+                DELETE FROM iap_withdrawn_notices WHERE id IN (SELECT id FROM iap_withdrawn_notices
+                    WHERE created_at < now() - make_interval(years => ?)
                     ORDER BY id LIMIT ?)""", KEEP_YEARS, BATCH);
         int f = jdbc.update("""
                 DELETE FROM iap_notifications WHERE id IN (SELECT id FROM iap_notifications

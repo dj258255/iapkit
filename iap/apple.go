@@ -26,6 +26,11 @@ type appleAPI interface {
 	GetAllNotificationHistory(ctx context.Context, body api.NotificationHistoryRequest, duration time.Duration) ([]api.NotificationHistoryResponseItem, error)
 }
 
+// appleExtendAPI는 구독 갱신일을 미루는 클라이언트다. 라이브러리가 응답 본문을 버리고 상태 코드만 준다
+type appleExtendAPI interface {
+	ExtendSubscriptionRenewalDate(ctx context.Context, originalTransactionId string, body api.ExtendRenewalDateRequest) (int, error)
+}
+
 // AppleConfig는 App Store Server API 키다. 값은 환경변수에서 읽고 저장소에 적지 않는다.
 // appleHistoryAPI는 알림 이력만 묻는 클라이언트다(샌드박스용).
 type appleHistoryAPI interface {
@@ -54,6 +59,8 @@ type Apple struct {
 	verifyNotice func(signed string, into *appstore.SubscriptionNotificationV2DecodedPayload) error
 	// sandboxHistory는 샌드박스 환경의 알림 이력을 묻는다. 라이브러리의 대체 클라이언트는 이력을 운영에만 물어서 따로 둔다. nil이면 묻지 않는다
 	sandboxHistory appleHistoryAPI
+	// extend는 운영 환경, sandboxExtend는 샌드박스 환경의 구독 갱신일을 미룬다. 운영에 없는 구독(404)이면 샌드박스에 묻는다. nil이면 Extend가 오류다(시험)
+	extend, sandboxExtend appleExtendAPI
 	// probe는 테스트 알림을 요청한다. 운영 주소로만 부르므로 애플은 운영 알림 주소로 보낸다. nil이면 Probe가 오류다(시험)
 	probe appleProbeAPI
 	// sandboxProbe는 출시 전(운영 API가 401)에 샌드박스로 테스트 알림을 요청한다. 애플은 샌드박스 알림 주소로 보낸다. nil이면 출시 전에는 시험을 건너뛴다
@@ -90,6 +97,8 @@ func NewApple(c AppleConfig) *Apple {
 	return &Apple{
 		api:            client,
 		probe:          client,
+		extend:         client,
+		sandboxExtend:  sandbox,
 		sandboxHistory: sandbox,
 		sandboxProbe:   sandbox,
 		bundleID:       c.BundleID,
@@ -317,6 +326,38 @@ func appleStatus(status api.AutoRenewSubscriptionStatus, fromTransaction State) 
 
 // Confirm은 애플에서는 할 일이 없다. 앱이 지급 응답을 받은 뒤 거래를 끝낸다(ADR-0002 D10).
 func (a *Apple) Confirm(context.Context, Ref, string, bool) error { return nil }
+
+// appleExtendServiceIssue는 연장 사유 코드 3(서비스 장애나 중단)이다.
+const appleExtendServiceIssue = 3
+
+// Extend는 구독 갱신일을 days일 미룬다(Extender). 운영에 없는 구독이면 샌드박스에 다시 요청한다(심사·TestFlight 구독).
+// 200이 아니면 모두 실패다. 403은 대상이 아닌 구독이다(무료 체험 중, 결제 재시도 중, 365일에 2번을 넘김, 가족 공유로 받은 구독).
+func (a *Apple) Extend(ctx context.Context, originalID string, days int, requestID string) error {
+	if a.extend == nil {
+		return errors.New("apple: 연장 클라이언트가 없다")
+	}
+	if days < 1 || days > ExtendMaxDays {
+		return fmt.Errorf("apple 연장: 날수는 1~%d", ExtendMaxDays)
+	}
+	if err := a.lim.check(RouteApple); err != nil {
+		return err
+	}
+	body := api.ExtendRenewalDateRequest{ExtendByDays: int32(days), ExtendReasonCode: appleExtendServiceIssue, RequestIdentifier: requestID}
+	status, err := a.extend.ExtendSubscriptionRenewalDate(ctx, originalID, body)
+	if (status == http.StatusNotFound || status == http.StatusUnauthorized) && a.sandboxExtend != nil {
+		status, err = a.sandboxExtend.ExtendSubscriptionRenewalDate(ctx, originalID, body)
+	}
+	if err != nil {
+		if rl := a.lim.note(RouteApple, err); isRateLimit(rl) {
+			return rl
+		}
+		return fmt.Errorf("apple 연장(%d): %w", status, err)
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("apple 연장: 상태 %d", status)
+	}
+	return nil
+}
 
 // ParseNotice는 애플 서버 알림(V2)의 본문을 확인하고 푼다.
 // 서명·인증서 확인은 라이브러리가 한다. 우리 앱의 알림인지(번들 ID)는 여기서 본다.

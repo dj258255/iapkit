@@ -46,7 +46,7 @@ abstract class IapTestBase {
 
     @BeforeEach
     void clean() {
-        jdbc.execute("TRUNCATE iap_notices, iap_notifications, iap_purchases, iap_subscriptions, iap_account_tokens, iap_reservations, app_grant_log, app_wallet, users CASCADE");
+        jdbc.execute("TRUNCATE iap_withdrawn_purchases, iap_withdrawn_subscriptions, iap_withdrawn_notices, iap_notices, iap_notifications, iap_purchases, iap_subscriptions, iap_account_tokens, iap_reservations, app_grant_log, app_wallet, users CASCADE");
         appleStore.purchases.clear();
         appleStore.confirmed.clear();
         appleStore.lookupError = null;

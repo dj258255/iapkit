@@ -121,6 +121,7 @@ func (s *Kit) routeIAP(m *http.ServeMux) {
 	m.HandleFunc("GET /admin/iap/lookup", s.wrap(s.iapAdminLookup))
 	m.HandleFunc("GET /admin/iap/monthly", s.wrap(s.iapAdminMonthly))
 	m.HandleFunc("POST /admin/iap/purchases/{id}/resync", s.wrap(s.iapAdminResync))
+	m.HandleFunc("POST /admin/iap/extend", s.wrap(s.iapAdminExtend))
 	m.HandleFunc("POST /iap/intent/release", s.wrap(s.iapRelease))
 }
 
@@ -577,6 +578,18 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 			return e
 		}
 		mine := owner.found && owner.user == user
+		// 원장에 없으면 보관 테이블을 본다. 탈퇴한 계정의 거래는 5일 뒤 그쪽으로 옮겨지고(retention.go), 다른 계정이 다시 내도 주지 않는다(D8).
+		// 원장을 먼저 보고 보관 테이블을 나중에 봐야 옮기는 순간과 겹쳐도 둘 다 없다고 보지 않는다
+		if !owner.found {
+			archived, e := iapArchivedPurchase(ctx, tx, route, key)
+			if e != nil {
+				return e
+			}
+			if archived {
+				log.Printf("iap product of withdrawn account refused: route=%s submitter=%s", route, user)
+				return iapProductNoRestore
+			}
+		}
 		// 주인 없는 줄인데 대상도 없으면 한 번도 주지 않은 거래다(결제한 계정이 탈퇴). 다시 내도 같은 답과 환불이다.
 		// 대상이 있으면 받은 뒤 탈퇴한 것이라 아래처럼 거절한다
 		if owner.found && owner.user.none() {

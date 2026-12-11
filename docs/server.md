@@ -163,6 +163,7 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `GET /admin/iap/lookup?order=` | 운영자용. 스토어 주문 번호(애플 거래 ID·원 거래 ID, 구글 구독 주문 ID·구매 토큰·한 번 사는 상품의 주문 번호)와 정확히 일치하는 거래의 줄 번호와 사용자 번호를 준다. 번호는 되돌려 보내지 않는다. 탈퇴로 연결이 끊긴 거래는 `linked:false`. 구글 한 번 사는 상품은 영수증의 주문 번호(GPA.…)로도 찾는다(`order_id`, 찾는 데만 쓰는 칸) |
 | `GET /admin/iap/monthly?month=2027-01` | 운영자용. 그 달(UTC)에 산 거래와 환불된 거래를 상품·통화별로 센다. 월별 대조에서 스토어 보고서와 건수를 견줄 때 쓴다. `env=sandbox`를 주면 시험 거래를 센다. 금액은 소비자 가격의 합이라 정산 금액과 다르다 |
 | `POST /admin/iap/purchases/{id}/resync` | 운영자용. 원장의 거래 한 줄을 스토어에 다시 묻고 그 답으로 맞춘다. 알림 처리와 같은 함수라 스토어가 말한 것만 반영된다. 손으로 주거나 뺏는 길은 없다 |
+| `POST /admin/iap/extend?request=이름&days=N` | 운영자용. 지금 유효한 구독의 기간을 스토어에서 N일(1~90) 무료로 늘린다(서비스 장애 보상). `user=번호`면 한 사용자만, `dry=1`이면 대상 수만 센다. 한 번에 50건이고 응답의 `remaining`이 0이 될 때까지 같은 요청을 다시 부른다. 같은 `request` 이름은 구독마다 한 번만 늘린다. 되돌릴 수 없다. 애플은 한 사람에게 365일 동안 2번까지다 |
 
 요청·응답의 자세한 규칙은 각 핸들러 위 주석에 있다(`purchase.go`의 `iapSubmit`, `iapTargetTokenFor`).
 
@@ -249,6 +250,8 @@ tx.Commit(ctx)
 | `iap_subscriptions` | 구독 1건의 지금 상태 |
 | `iap_notifications` | 받은 스토어 알림 원문 |
 | `iap_notices` | 보낸 결제 고지(L11) |
+| `iap_withdrawn_purchases`, `iap_withdrawn_subscriptions`, `iap_withdrawn_notices` | 탈퇴한 계정의 기록 보관(007). 주인 없는 줄을 하루에 한 번 여기로 옮기고 5년 뒤 지운다. `user_id` 칸이 없다. 제출(다시 내기 거절), 환불 알림, 월별 집계, 영수증 번호 조회만 읽는다 |
+| `iap_extensions` | 구독 기간 연장 기록(008). 보상 1건과 구독 1건마다 한 줄 |
 
 ## 정기 대조(StartWorker)
 
