@@ -347,6 +347,41 @@ void main() {
       expect((iap.lastResult, iap.lastMessage, iap.busy), (IapResult.pending, '이미 진행 중이에요', false));
     });
 
+    test('서버가 새 판매를 막았으면(sales:false) 결제창을 띄우지 않고 알린다. 다시 열리면 산다', () async {
+      final calls = <String>[];
+      var open = false;
+      IapKit.configure(
+        enabled: true,
+        storage: IapKit.storage,
+        api: (method, path, [body]) async {
+          calls.add('$method $path');
+          if ('$method $path' == 'GET /iap/me') return {'sales': open, 'entitlements': <String>[]};
+          if ('$method $path' == 'POST /iap/intent') throw const IapApiError(409, 'iap_sales_paused', '지금은 살 수 없어요');
+          throw const IapApiError(404, 'not_found', '');
+        },
+      );
+      const coins = IapProduct(route: 'google', productId: 'coins', kind: 'product', units: 1);
+      iap.details = {'coins': ProductDetails(id: 'coins', title: '', description: '', price: '1', rawPrice: 1, currencyCode: 'KRW')};
+      EntitlementStore.instance.apply({'sales': false}, save: false);
+      await iap.buy(coins, target: '2026');
+      expect((iap.lastResult, iap.lastMessage, iap.busy), (IapResult.rejected, IapKit.text('sales_paused'), false));
+      expect(calls, isNot(contains('POST /iap/intent')), reason: '막힌 줄 알면 의도도 남기지 않는다');
+
+      // 앱이 받아 둔 값은 열려 있었는데 서버가 그사이 막은 경우: 의도가 409, 서버가 준 말 그대로
+      iap.reset();
+      iap.details = {'coins': ProductDetails(id: 'coins', title: '', description: '', price: '1', rawPrice: 1, currencyCode: 'KRW')};
+      EntitlementStore.instance.apply({'sales': true}, save: false);
+      await iap.buy(coins, target: '2026');
+      expect((iap.lastResult, iap.lastMessage, iap.busy), (IapResult.rejected, '지금은 살 수 없어요', false));
+      expect(EntitlementStore.instance.sales, isFalse, reason: '거절되면 상태를 다시 받는다');
+
+      // 로그아웃하면 기본값(열림)으로 돌아간다. 옛 서버는 sales를 주지 않는다
+      await EntitlementStore.instance.clear();
+      expect(EntitlementStore.instance.sales, isTrue);
+      EntitlementStore.instance.apply({'entitlements': <String>[]}, save: false);
+      expect(EntitlementStore.instance.sales, isTrue);
+    });
+
     // 안드로이드: 통신이 끊겨 제출이 실패한 구매를 앱이 켜진 채로 다시 낸다. 스토어는 가짜(pastPurchasesForTest)로 바꾼다
     group('안드로이드 다시 내기', () {
       var online = false;

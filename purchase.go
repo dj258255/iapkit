@@ -31,8 +31,10 @@ import (
 const iapStoreTimeout = 15 * time.Second
 
 // EnvEnabled는 결제 스위치(IAP_ENABLED=1)다. 꺼져 있으면 API가 아예 없다. 스토어 키가 없거나 틀려도 꺼진다(서버는 뜬다).
-func EnvEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv("IAP_ENABLED"))) {
+func EnvEnabled() bool { return envOn(os.Getenv("IAP_ENABLED")) }
+
+func envOn(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
 	case "1", "true", "on", "yes":
 		return true
 	}
@@ -205,6 +207,8 @@ func (s *Kit) iapMe(w http.ResponseWriter, r *http.Request) error {
 	}
 	sort.Strings(routes)
 	out["routes"] = routes
+	// 새 구매를 받는지. false면 앱이 결제를 시작하지 않는다(가진 것과 복원은 그대로)
+	out["sales"] = !s.SalesPaused
 	// 사업자 정보(ADR-0003 L14). 설정돼 있을 때만 준다
 	if seller := iapSeller(); seller != nil {
 		out["seller"] = seller
@@ -265,6 +269,9 @@ func (s *Kit) iapIntent(w http.ResponseWriter, r *http.Request) error {
 	target, ok := rules.target(body.Target)
 	if !ok || (rules.TargetRequired && target == "") || body.Units < 1 || (rules.Cap > 0 && body.Units > rules.Cap) {
 		return bad
+	}
+	if s.SalesPaused {
+		return apiError{409, "iap_sales_paused", s.IAPRules.message("iap_sales_paused")}
 	}
 	if !s.iapAllow(user, time.Now()) {
 		return iapTooMany

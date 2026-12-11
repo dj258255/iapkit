@@ -381,6 +381,12 @@ export class IapService extends Observable<IapServiceSnapshot> {
     const d = opts.plan?.product ?? this.details[product.productId];
     const once = product.kind !== 'subscription';
     if (this.busy) return;
+    if (!this.entitlements.sales) {
+      // 서버가 새 판매를 막아 뒀다. 결제창을 띄우지 않는다(띄우면 돈이 나간다). 다시 열렸는지는 받아 둔다
+      this.done('rejected', this.kit.text('sales_paused'));
+      void this.refresh();
+      return;
+    }
     if (!d || (!once && this.entitlements.accountToken === '')) {
       // 스토어 상품 정보나 계정 연결 값을 아직 받지 못했다. 말없이 끝내면 버튼이 고장 난 것처럼 보인다: 알리고 다시 받아 둔다
       this.couldNotStart();
@@ -403,6 +409,12 @@ export class IapService extends Observable<IapServiceSnapshot> {
           if (e instanceof IapApiError) {
             if (e.code === 'iap_cap_full') {
               // 다른 기기에서 그사이 샀다. 결제창을 띄우지 않고 수량을 다시 받는다. 문구는 서버가 앱 규칙으로 정해 준다
+              await this.refresh();
+              this.done('rejected', e.message);
+              return;
+            }
+            if (e.code === 'iap_sales_paused') {
+              // 그사이 서버가 판매를 막았다. 결제창을 띄우지 않고 상태를 다시 받는다
               await this.refresh();
               this.done('rejected', e.message);
               return;
@@ -493,7 +505,7 @@ export class IapService extends Observable<IapServiceSnapshot> {
       if (!isRecord(res) || typeof res.token !== 'string') return null;
       return { token: res.token, reservation: typeof res.reservation === 'string' ? res.reservation : null };
     } catch (e) {
-      if (e instanceof IapApiError && (e.code === 'iap_cap_full' || e.code === 'iap_target_busy')) throw e;
+      if (e instanceof IapApiError && (e.code === 'iap_cap_full' || e.code === 'iap_target_busy' || e.code === 'iap_sales_paused')) throw e;
       return null;
     }
   }

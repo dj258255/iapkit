@@ -116,6 +116,7 @@
   "products": [{"route":"apple","productId":"…","kind":"subscription","entitlement":"pro"},
                {"route":"apple","productId":"…","kind":"product","units":1}],
   "routes": ["apple","google"],
+  "sales": true,
   "seller": {"name":"…"}
 }
 ```
@@ -130,6 +131,7 @@
 | `unreadNotices` | 안 읽은 고지 수. 샌드박스 거래의 고지는 서버가 샌드박스를 허용할 때만 센다 |
 | `products` | 켜진 route의 상품 중 `active=true`인 것. 구독은 `entitlement`, 한 번 사는 상품은 `units`. 정렬: `route`, `kind`, `product_id` |
 | `routes` | 켜진 route 이름, 이름순 |
+| `sales` | 새 구매를 받는지. 판매를 막아 두면(`IAP_SALES_PAUSED`) false. 앱은 false면 결제를 시작하지 않는다 |
 | `seller` | 사업자 정보가 설정돼 있을 때만. 칸: `name`, `owner`, `address`, `phone`, `email`, `bizNo`, `saleNo`, `host`(값이 있는 칸만) |
 
 근거: `purchase.go`(`iapMe`, `iapStatus`), `store.go`(`iapEntitlements`, `iapCurrentSubscription`, `iapProductList`, `iapAccountToken`), `history.go`(`iapSeller`)
@@ -152,7 +154,8 @@
 - 응답 `200`: `{"token": 계정 연결 값, "target": 받은 대상, "units": 그 대상에서 이미 산 수량, "reservation"?: uuid, "expiresAt"?: 시각}`
   - 의도를 기록하지 않았으면 `reservation`, `expiresAt`이 없다
   - `Hold` 기본 5분(0이하면), `Keep` 기본 8일(0이하면), `Keep`이 `Hold`보다 짧으면 `Hold`
-- 오류: `400 bad_request`, `409 iap_cap_full`, `409 iap_target_busy`, `429 iap_too_many`, `503 iap_busy`, `404 not_found`(유저 줄이 없음)
+- 판매를 막아 뒀으면(`IAP_SALES_PAUSED`) 입력 확인 뒤, 요청 수 제한과 DB 작업 전에 `409 iap_sales_paused`. 예약을 만들지 않는다. `POST /iap/purchases`와 알림 처리는 이 스위치를 보지 않는다
+- 오류: `400 bad_request`, `409 iap_cap_full`, `409 iap_target_busy`, `409 iap_sales_paused`, `429 iap_too_many`, `503 iap_busy`, `404 not_found`(유저 줄이 없음)
 
 근거: `purchase.go`(`iapIntent`), `store.go`(`iapReserve`, `iapCheckHold`, `iapTargetPaid`), `rules.go`
 
@@ -305,6 +308,7 @@
 |---|---|---|
 | 409 | `iap_cap_full` | 상한까지 샀거나 남은 수량보다 많이 사려 함. 결제를 시작하지 않는다 |
 | 409 | `iap_target_busy` | 다른 기기가 그 대상을 결제 중. `retryAfter`초 뒤 |
+| 409 | `iap_sales_paused` | 서버가 새 판매를 막아 둠. 결제를 시작하지 않는다 |
 | 400, 401, 404, 429, 503, 500 | 위 표와 같다 | |
 
 ### 4.3 문구 키와 응답 코드
@@ -316,6 +320,7 @@
 | `iap_cap_full`, `iap_cap_too_many` | `iap_cap_full` |
 | `iap_target_busy` | `iap_target_busy` |
 | `iap_target_missing` | `iap_target_missing` |
+| `iap_sales_paused` | `iap_sales_paused` |
 | `iap_granted_owner` | `iap_other_account` |
 | `iap_owner_refunded`, `iap_owner_later`, `iap_owner_apple` | `iap_owner_gone` |
 | `bad_request`, `unauthorized`, `not_found`, `iap_busy`, `internal_error`, `iap_store_off` | 같은 이름 |

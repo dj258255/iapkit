@@ -13,6 +13,8 @@ public class IapProperties {
     private boolean allowSandbox = false;
     /** 24시간에 서버가 스토어에 요청하는 환불의 상한. 0이면 환불하지 않고 세기만 한다. 기본 20 */
     private int refundDailyCap = 20;
+    /** 새 판매만 막는다(Go판 IAP_SALES_PAUSED). GET /iap/me가 sales:false를 주고 결제 의도를 409 iap_sales_paused로 거절한다. 이미 결제한 거래의 제출·알림·대조는 그대로다 */
+    private boolean salesPaused = false;
     /** 1분마다 정기 대조(스토어 확인 재시도, 알림 처리, 환불 재요청)를 돌린다 */
     private boolean worker = true;
     /** 앱에 보여 줄 사업자 정보(JSON 객체: name, owner, address, phone, email, bizNo, saleNo, host). 없으면 환경 변수 IAP_SELLER_JSON. 저장소에 적지 않는다 */
@@ -104,6 +106,8 @@ public class IapProperties {
     public void setMigrate(boolean migrate) { this.migrate = migrate; }
     public boolean isAllowSandbox() { return allowSandbox; }
     public void setAllowSandbox(boolean allowSandbox) { this.allowSandbox = allowSandbox; }
+    public boolean isSalesPaused() { return salesPaused; }
+    public void setSalesPaused(boolean salesPaused) { this.salesPaused = salesPaused; }
     public int getRefundDailyCap() { return refundDailyCap; }
     public void setRefundDailyCap(int refundDailyCap) { this.refundDailyCap = refundDailyCap; }
     public boolean isWorker() { return worker; }

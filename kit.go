@@ -24,6 +24,9 @@ import (
 type Kit struct {
 	DB         *pgxpool.Pool
 	IAP        map[iap.Route]iap.Store // 결제 경로. 비어 있으면 결제 API가 없다
+	// SalesPaused는 새 판매만 막는 스위치다(IAP_SALES_PAUSED). 켜면 GET /iap/me가 sales:false를 주고 결제 의도를 409 iap_sales_paused로 거절한다.
+	// 이미 스토어에서 결제한 거래의 제출, 알림, 갱신, 환불, 정기 대조는 그대로 한다(제출을 거절하면 돈만 내고 못 받는 사람이 생긴다)
+	SalesPaused bool
 	IAPSandbox bool                    // 샌드박스 거래에도 지급할지 (IAP_ALLOW_SANDBOX)
 	IAPRules   Rules                   // 앱마다 다른 결제 규칙(대상·상한·문구)
 	// Auth는 요청의 로그인한 유저 번호를 준다. 앱의 인증을 그대로 쓴다. ok가 false면 Auth가 이미 오류 응답을 썼다
@@ -85,6 +88,7 @@ func New(db *pgxpool.Pool, stores map[iap.Route]iap.Store, rules Rules, sandbox 
 		}
 	}
 	k.iapRefundCap = refundCapFromEnv(os.Getenv("IAP_REFUND_DAILY_CAP"))
+	k.SalesPaused = envOn(os.Getenv("IAP_SALES_PAUSED"))
 	if stores[iap.RouteGoogle] != nil {
 		k.iapPushAuth = k.iapGooglePushAuth()
 		if k.iapPushAuth == nil {

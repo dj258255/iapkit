@@ -82,6 +82,7 @@ export class IapKit {
 /** 키트가 사용자에게 보이는 기본 문구. 대상·수량을 모르는 말로 쓴다. 서버가 문구를 주는 오류(iap_cap_full 등)는 서버 문구를 그대로 보인다 */
 export const defaultMessages: Record<string, string> = {
   start_failed: '결제를 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+  sales_paused: '지금은 구매할 수 없어요. 이미 구매한 것은 그대로 쓸 수 있어요.',
   pending: '결제가 끝나면 자동으로 반영돼요. 이 화면을 닫아도 돼요.',
   checking: '결제를 확인하고 있어요. 끝나면 자동으로 반영돼요.',
   not_paid: '결제가 이뤄지지 않았어요.',
@@ -107,6 +108,7 @@ export const defaultMessages: Record<string, string> = {
 /** defaultMessages의 영어 묶음. 키는 같아야 한다(시험이 지킨다). config.locale = 'en'으로 고른다 */
 export const defaultMessagesEn: Record<string, string> = {
   start_failed: 'Couldn\'t start the payment. Please try again in a moment.',
+  sales_paused: 'Purchases are paused right now. What you already bought still works.',
   pending: 'It will be applied automatically once the payment completes. You can close this screen.',
   checking: 'Checking your payment. It will be applied automatically when done.',
   not_paid: 'The payment was not completed.',

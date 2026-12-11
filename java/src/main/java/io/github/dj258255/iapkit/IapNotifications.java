@@ -144,6 +144,7 @@ class IapNotifications {
         Map<String, Object> b = IapBacklog.now(ledger().jdbc);
         if (!svc.configProblems.isEmpty()) b.put("configProblems", svc.configProblems);
         b.put("refundDailyCap", svc.props.getRefundDailyCap());
+        b.put("salesPaused", svc.props.isSalesPaused());
         if (!rejected.isEmpty()) b.put("rejectedNotificationsSinceStart", new java.util.TreeMap<>(rejected));
         return b;
     }

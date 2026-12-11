@@ -49,6 +49,26 @@ class TargetTest extends IapTestBase {
         return call("POST", "/iap/intent", user, Map.of("target", target, "units", units));
     }
 
+    /** 새 판매만 막기: 결제 의도와 sales만 바뀐다. 가진 것 조회는 그대로다(Go판 TestIAPSalesPaused) */
+    @Test
+    void salesPausedRejectsIntentOnly() throws Exception {
+        assertEquals(true, call("GET", "/iap/me", "7", null).body().get("sales"));
+        service.props.setSalesPaused(true);
+        try {
+            Resp me = call("GET", "/iap/me", "7", null);
+            assertEquals(200, me.status());
+            assertEquals(false, me.body().get("sales"));
+            assertFalse(((java.util.List<?>) me.body().get("products")).isEmpty(), "막아도 상품 목록은 준다");
+            Resp in = intent("7", "2026", 1);
+            assertEquals(409, in.status());
+            assertEquals("iap_sales_paused", err(in).get("code"));
+            assertEquals(0, jdbc.queryForObject("SELECT count(*) FROM iap_reservations WHERE user_id = 7 AND expires_at > now()", Integer.class));
+        } finally {
+            service.props.setSalesPaused(false);
+        }
+        assertEquals(200, intent("7", "2026", 1).status());
+    }
+
     @Test
     @SuppressWarnings("unchecked")
     void buyWithIntent() throws Exception {

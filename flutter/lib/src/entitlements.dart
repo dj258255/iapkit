@@ -128,6 +128,10 @@ class EntitlementStore extends ChangeNotifier {
   /// 서버가 받는 결제 경로(apple, google)
   List<String> routes = const [];
 
+  /// 서버가 지금 새 구매를 받는지(/iap/me의 sales). false면 buy가 결제를 시작하지 않는다. 가진 것과 복원은 그대로다.
+  /// 기기에 저장하지 않는다: 앱을 켤 때마다 서버에 다시 묻는다(옛 서버는 이 칸을 주지 않아 늘 true다)
+  bool sales = true;
+
   /// 사업자 정보(서버 설정에서 온다. 공개 저장소라 앱에 적지 않는다). 키: name, owner, address, phone, email, bizNo, saleNo
   Map<String, String> seller = const {};
 
@@ -174,6 +178,7 @@ class EntitlementStore extends ChangeNotifier {
     if (j['seller'] is Map) seller = {for (final e in (j['seller'] as Map).entries) if ('${e.value}'.trim().isNotEmpty) '${e.key}': '${e.value}'.trim()};
     if (j['unreadNotices'] is num) unreadNotices = (j['unreadNotices'] as num).toInt();
     if (j['routes'] is List) routes = [for (final r in j['routes'] as List) '$r'];
+    if (j['sales'] is bool) sales = j['sales'] as bool;
     loaded = true;
     if (save) {
       IapKit.storage
@@ -207,6 +212,7 @@ class EntitlementStore extends ChangeNotifier {
     accountToken = '';
     unreadNotices = 0;
     products = const [];
+    sales = true;
     loaded = false;
     await IapKit.storage.remove(_cacheKey).catchError((_) {});
     notifyListeners();
