@@ -81,6 +81,7 @@ export interface EntitlementSnapshot {
   accountToken: string;
   products: readonly IapProduct[];
   routes: readonly string[];
+  sales: boolean;
   seller: Readonly<Record<string, string>>;
   unreadNotices: number;
   loaded: boolean;
@@ -101,6 +102,8 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
   accountToken = '';
   products: IapProduct[] = [];
   routes: string[] = [];
+  /** 서버가 지금 새 구매를 받는지(/iap/me의 sales). false면 buy가 결제를 시작하지 않는다. 기기에 저장하지 않는다 */
+  sales = true;
   /** 사업자 정보(서버 설정에서 온다). 키: name, owner, address, phone, email, bizNo, saleNo */
   seller: Record<string, string> = {};
   unreadNotices = 0;
@@ -138,6 +141,7 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
       accountToken: this.accountToken,
       products: [...this.products],
       routes: [...this.routes],
+      sales: this.sales,
       seller: { ...this.seller },
       unreadNotices: this.unreadNotices,
       loaded: this.loaded,
@@ -189,6 +193,7 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
     }
     if (typeof j.unreadNotices === 'number') this.unreadNotices = Math.trunc(j.unreadNotices);
     if (Array.isArray(j.routes)) this.routes = j.routes.map(str);
+    if (typeof j.sales === 'boolean') this.sales = j.sales;
     this.loaded = true;
     if (save) {
       const copy = {
@@ -218,6 +223,7 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
     this.accountToken = '';
     this.unreadNotices = 0;
     this.products = [];
+    this.sales = true;
     this.loaded = false;
     await this.kit.storage.remove(cacheKey).catch(() => {});
     this.notify();

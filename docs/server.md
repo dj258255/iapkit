@@ -135,6 +135,7 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `IAP_APPLE_KEY_P8`, `IAP_APPLE_KEY_ID`, `IAP_APPLE_ISSUER_ID`, `IAP_APPLE_BUNDLE_ID` | App Store Server API 키. 넷 다 있어야 애플 경로가 생긴다 |
 | `IAP_GOOGLE_KEY_JSON`, `IAP_GOOGLE_PACKAGE` | Google Play Developer API 서비스 계정 키와 패키지 이름 |
 | `IAP_GOOGLE_PUSH_AUDIENCE`, `IAP_GOOGLE_PUSH_EMAIL` | 구글 알림(Pub/Sub 푸시)의 OIDC 토큰 확인 값. 없으면 구글 알림 경로를 열지 않고 경보(`configProblems`)를 남긴다 |
+| `IAP_SALES_PAUSED` | `1`이면 새 판매만 막는다. `GET /iap/me`의 `sales`가 false가 되고 결제 의도를 `409 iap_sales_paused`로 거절한다. 이미 결제한 거래의 제출·복원·알림·갱신·환불·대조는 그대로다. 구독은 앱이 `sales`를 받은 뒤부터 막힌다 |
 | `IAP_ALLOW_SANDBOX` | `1`이면 샌드박스 거래에도 지급(TestFlight, 심사). 매출 집계에서는 빠진다 |
 | `IAP_REFUND_DAILY_CAP` | 서버가 24시간에 스토어에 요청하는 환불의 상한. 없으면 20. `0`이면 환불하지 않고 세기만 한다(처음 켤 때 무엇을 환불하려는지 `overCap`·`noTarget`으로 먼저 볼 때). 구글의 3일 자동 환불은 이 값과 상관없다 |
 | `IAP_SELLER_JSON` | 앱에 보일 사업자 정보 JSON(`name, owner, address, phone, email, bizNo, saleNo, host`). 공개 저장소에 적지 않는다 |
@@ -150,7 +151,7 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 
 | 경로 | 하는 일 |
 |---|---|
-| `GET /iap/me` | 지금 상태: `entitlements`, `unitsByTarget`, `capPerTarget`, `subscription`, `accountToken`(계정 연결 값), `products`, `routes`, `seller`, `unreadNotices` |
+| `GET /iap/me` | 지금 상태: `entitlements`, `unitsByTarget`, `capPerTarget`, `subscription`, `accountToken`(계정 연결 값), `products`, `routes`, `sales`(새 구매를 받는지), `seller`, `unreadNotices` |
 | `POST /iap/intent` | 한 번 사는 상품의 결제를 시작하기 직전. 결제 의도를 남기고 계정 연결 값을 준다. 요청 `{target, units}`, 응답 `{token, target, units(이미 산 수량), reservation?, expiresAt?}`. 대상도 상한도 없는 앱은 `reservation`이 없다 |
 | `POST /iap/intent/release` | 결제 의도 지우기(결제 취소·실패). 결제 대기에는 부르지 않는다. 요청 `{reservation}`. 언제나 204 |
 | `POST /iap/purchases` | 구매 제출. 요청 `{route, productId, proof, restore, target?, reservation?}`, 응답 `{status: granted\|already\|inactive, target?, overCap?, autoRefund?, ...상태}` 또는 202 |

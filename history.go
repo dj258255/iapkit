@@ -307,6 +307,7 @@ type iapBacklog struct {
 	SilentRoutes           []string          `json:"silentRoutes,omitempty"`                    // 구독이 끝났는데(1~8일 전, 운영 환경) 그 무렵부터 알림이 한 건도 안 온 스토어. 알림 주소·Pub/Sub·인증 설정을 본다
 	Rejected               map[string]int    `json:"rejectedNotificationsSinceStart,omitempty"` // 서버를 켠 뒤 받지 않은 알림 요청 수("경로/이유": auth, unverified, malformed, otherApp)
 	ProbeProblems          map[string]string `json:"notificationProbeProblems,omitempty"`       // 알림 연결 시험이 실패한 스토어와 이유(애플 테스트 알림). 비어 있어야 한다. 서버를 켠 뒤 10분쯤 지나 처음 채워진다
+	SalesPaused            bool              `json:"salesPaused"`                               // 새 판매를 막아 둔 상태(IAP_SALES_PAUSED). 평소에는 false
 	ConfigProblems         []string          `json:"configProblems,omitempty"`                  // 켤 때 찾은 설정 문제. 비어 있어야 한다
 	StuckSecs              int64             `json:"oldestUnprocessedSeconds"`                  // 한 번도 처리하지 않은 알림(received) 중 가장 오래된 것의 나이. 대조가 1분마다 처리하므로 2시간을 넘으면 대조가 막힌 것이다
 }
@@ -401,6 +402,7 @@ func iapBacklogNow(ctx context.Context, q dbtx) (b iapBacklog, err error) {
 func (s *Kit) iapFillBacklog(b *iapBacklog) {
 	b.ConfigProblems = s.iapConfigProblems
 	b.RefundDailyCap = s.iapRefundCapNow()
+	b.SalesPaused = s.SalesPaused
 	s.iapMu.Lock()
 	defer s.iapMu.Unlock()
 	if len(s.iapProbeProblems) > 0 {

@@ -44,6 +44,7 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 | `enabled` | 켠다. 꺼져 있으면 빈도 경로도 없다 | false |
 | `migrate` | 시작할 때 마이그레이션을 돌린다 | true |
 | `worker` | 1분마다 정기 대조를 돌린다 | true |
+| `sales-paused` | 새 판매만 막는다(`sales: false`, 결제 의도 `409 iap_sales_paused`). 이미 결제한 거래의 제출·알림·대조는 그대로 | false |
 | `allow-sandbox` | 샌드박스 거래에도 지급(TestFlight, 심사). 켜 두면 결제하지 않은 사람도 권한을 받는다 | false |
 | `seller-json` | 앱에 보여 줄 사업자 정보(JSON 객체: name, owner, address, phone, email, bizNo, saleNo, host). 없으면 환경 변수 `IAP_SELLER_JSON`. 저장소에 적지 않는다 | |
 | `messages.locale` | 기본 오류 문구의 언어. `ko` 또는 `en`(Go판 `Rules.Locale`, 같은 영어 문구). 모르는 값은 `ko`. 앱이 `IapRules` 빈을 직접 만들면 이 설정은 쓰이지 않고 `IapRules.builder().locale("en")`로 정한다 | `ko` |

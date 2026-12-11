@@ -124,6 +124,8 @@ public class IapService {
         }
         out.put("products", products);
         out.put("routes", stores.keySet().stream().sorted().toList());
+        // 새 구매를 받는지. false면 앱이 결제를 시작하지 않는다(가진 것과 복원은 그대로)
+        out.put("sales", !props.isSalesPaused());
         // 사업자 정보(ADR-0003 L14). 설정돼 있을 때만 준다
         Map<String, String> seller = seller();
         if (seller != null) out.put("seller", seller);
@@ -216,6 +218,7 @@ public class IapService {
         int units = body.units() == 0 ? 1 : body.units();
         String target = rules.target(body.target());
         if (target == null || (rules.targetRequired() && target.isEmpty()) || units < 1 || (rules.cap() > 0 && units > rules.cap())) throw bad();
+        if (props.isSalesPaused()) throw keyed(409, "iap_sales_paused", "iap_sales_paused");
         if (!allow(user, System.currentTimeMillis())) throw tooMany();
         return inTx(() -> {
             ledger.lockUser(user);

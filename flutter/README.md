@@ -28,7 +28,7 @@
        git:
          url: https://github.com/dj258255/iapkit.git
          path: flutter
-         ref: v0.5.0
+         ref: v0.5.1
    ```
 
    - `ref`에는 판 태그를 적는다. 안 적으면 받을 때마다 최신 `main`이 온다

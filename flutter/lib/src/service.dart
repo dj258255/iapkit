@@ -332,6 +332,12 @@ class IapService extends ChangeNotifier {
     final d = plan?.details ?? details[product.productId];
     final once = product.kind != 'subscription';
     if (busy) return;
+    if (!EntitlementStore.instance.sales) {
+      // 서버가 새 판매를 막아 뒀다. 결제창을 띄우지 않는다(띄우면 돈이 나간다). 다시 열렸는지는 받아 둬 다음에 누르면 된다
+      _done(IapResult.rejected, IapKit.text('sales_paused'));
+      unawaited(refresh());
+      return;
+    }
     if (d == null || (!once && EntitlementStore.instance.accountToken.isEmpty)) {
       // 스토어 상품 정보나 계정 연결 값을 아직 받지 못했다. 말없이 끝내면 버튼이 고장 난 것처럼 보인다: 알리고 다시 받아 둔다
       couldNotStart();
@@ -355,6 +361,12 @@ class IapService extends ChangeNotifier {
           if (e.code == 'iap_cap_full') {
             // 다른 기기에서 그사이 샀다(상한에 닿았거나, 고른 상품이 남은 수량보다 많다). 결제창을 띄우지 않고 수량을 다시 받는다.
             // 문구는 서버가 앱 규칙(Rules.Messages)으로 정해 준다
+            await refresh();
+            _done(IapResult.rejected, e.message);
+            return;
+          }
+          if (e.code == 'iap_sales_paused') {
+            // 앱이 받아 둔 값은 열려 있었는데 그사이 서버가 판매를 막았다. 결제창을 띄우지 않고 상태를 다시 받는다
             await refresh();
             _done(IapResult.rejected, e.message);
             return;
@@ -468,14 +480,14 @@ class IapService extends ChangeNotifier {
 
   /// 한 번 사는 상품의 결제를 시작하기 직전에 서버에 결제 의도를 남긴다. 스토어에 넘길 계정 연결 값과 의도 번호를 받는다. 받지 못하면 null.
   /// 계정 연결 값은 계정마다 하나다. 어느 대상의 구매인지는 서버가 의도로 찾는다(애플·구글 모두 이 값을 계정 식별자로 쓰라고 한다).
-  /// 상한에 닿았으면 409 iap_cap_full, 다른 기기가 결제 중이라 넘칠 수 있으면 409 iap_target_busy(IapApiError로 던진다)
+  /// 상한에 닿았으면 409 iap_cap_full, 다른 기기가 결제 중이라 넘칠 수 있으면 409 iap_target_busy, 서버가 새 판매를 막았으면 409 iap_sales_paused(IapApiError로 던진다)
   Future<({String token, String? reservation})?> intent(String target, {int units = 1}) async {
     try {
       final res = await IapKit.call('POST', '/iap/intent', {if (target.isNotEmpty) 'target': target, 'units': units});
       if (res is! Map || res['token'] is! String) return null;
       return (token: res['token'] as String, reservation: res['reservation'] is String ? res['reservation'] as String : null);
     } on IapApiError catch (e) {
-      if (e.code == 'iap_cap_full' || e.code == 'iap_target_busy') rethrow;
+      if (e.code == 'iap_cap_full' || e.code == 'iap_target_busy' || e.code == 'iap_sales_paused') rethrow;
       return null;
     } catch (_) {
       return null;
