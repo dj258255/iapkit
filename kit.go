@@ -37,11 +37,26 @@ type Kit struct {
 	AuthID func(w http.ResponseWriter, r *http.Request) (user any, ok bool)
 	// Admin은 운영자 요청인지 본다(GET /admin/iap/stats). nil이거나 false면 없는 경로처럼 404다
 	Admin func(r *http.Request) bool
+	// AdminName은 운영자 요청을 보낸 사람의 이름을 준다(선택). 장부의 마감·다시 열기·검토·조정 분개에 누가 했는지 남긴다.
+	// nil이거나 빈 값이면 "admin"으로 적는다. 이름이 없으면 검토의 "마감한 사람과 다른 사람" 조건을 볼 수 없어 보지 않는다
+	// (검토 응답의 separationChecked가 false). "admin"은 예약된 이름이라 앱이 그 이름을 줘도 이름이 없는 것으로 본다
+	AdminName func(r *http.Request) string
 	// HTTP는 구글 알림 인증서를 받을 때 쓴다
 	HTTP *http.Client
 
 	users    *usersSQL // 사용자 테이블 설정. nil이면 기본(users(id)). New가 채운다
 	usersErr error     // WithUsers의 이름이 틀렸을 때의 오류. 있으면 유저 줄 잠금이 모두 실패한다
+
+	ledger          *iapLedgerConfig // 장부 설정(WithAccounting). nil이면 기본(UTC, 부가세·수수료 없음). journal.go
+	ledgerErr       error            // 장부 설정이 틀렸을 때의 오류. 있으면 장부를 적지 않는다(틀린 시간대로 적지 않게)
+	ledgerRunAt     time.Time        // 장부 단계를 마지막으로 돌린 때
+	ledgerPosted    int              // 그때 적은 분개 수
+	ledgerLastErr   string           // 그때의 오류(없으면 빈 값)
+	ledgerCheckedAt time.Time        // 완전성 점검을 마지막으로 한 때
+	ledgerPurgedAt  time.Time        // 보관 기간이 지난 분개를 마지막으로 지운 때
+	ledgerRecogAt   time.Time        // 수익 인식을 마지막으로 끝까지 돌린 때(recognize.go)
+	ledgerRecogCur  iapRecogCursor   // 수익 인식을 한 바퀴에 다 못 했을 때 다음 바퀴에 이어서 할 자리(빈 값이면 처음부터)
+	ledgerClock     func() time.Time // 장부가 보는 지금 시각. nil이면 time.Now(시험이 끝난 달을 정하려고 바꾼다)
 
 	iapMu             sync.Mutex
 	iapHits           map[userID]iapHit
@@ -72,12 +87,22 @@ type Kit struct {
 // 사용자 테이블이 users(id)가 아니면 opts에 WithUsers를 준다(Migrate에도 같은 값을 준다).
 func New(db *pgxpool.Pool, stores map[iap.Route]iap.Store, rules Rules, sandbox bool, opts ...Option) *Kit {
 	k := &Kit{DB: db, IAP: stores, IAPRules: rules, IAPSandbox: sandbox, HTTP: &http.Client{Timeout: 8 * time.Second}, iapWake: make(chan struct{}, 1)}
-	if u, err := buildUsers(applyOptions(opts).users); err != nil {
+	o := applyOptions(opts)
+	if u, err := buildUsers(o.users); err != nil {
 		k.usersErr = err
 		k.iapConfigProblems = append(k.iapConfigProblems, err.Error())
 		log.Printf("iap alert: %v", err)
 	} else {
 		k.users = u
+	}
+	if o.accounting != nil {
+		if c, err := buildLedgerConfig(*o.accounting); err != nil {
+			k.ledgerErr = err
+			k.iapConfigProblems = append(k.iapConfigProblems, err.Error())
+			log.Printf("iap alert: %v", err)
+		} else {
+			k.ledger = c
+		}
 	}
 	if storeConfigProblem != "" {
 		if len(stores) > 0 {

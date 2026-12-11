@@ -128,6 +128,9 @@ func (s *Kit) routeIAP(m *http.ServeMux) {
 	m.HandleFunc("GET /admin/iap/notifications", s.wrap(s.iapAdminNotifications))
 	m.HandleFunc("POST /admin/iap/purchases/{id}/resync", s.wrap(s.iapAdminResync))
 	m.HandleFunc("POST /admin/iap/extend", s.wrap(s.iapAdminExtend))
+	m.HandleFunc("GET /admin/iap/ledger/health", s.wrap(s.iapAdminLedgerHealth))
+	s.routeIAPLedger(m) // 장부 조회·마감·조정(admin_journal.go)
+	s.routeIAPRecon(m)  // 정산 보고서 대사(recon.go)
 	m.HandleFunc("POST /iap/intent/release", s.wrap(s.iapRelease))
 }
 

@@ -281,6 +281,7 @@ type iapSweepResult struct {
 	RefundsHeld                                  int // 하루 상한(또는 세기만 하는 모드) 때문에 이번 바퀴에 요청하지 않은 환불 수
 	Resting                                      int // 스토어가 한도(429)에 걸려 쉬는 중이라 이번에 건너뛴 건
 	Cut                                          int // 단계 마감 시각이 지나 이번 바퀴에 못 한 단계 수
+	Journaled                                    int // 장부에 새로 적은 분개 수(journal.go)
 }
 
 // 대조 한 바퀴(2분) 안에서 단계마다 끝나야 하는 시각(시작부터). 앞 단계가 느린 스토어에 묶여도 뒤 단계가 돌 시간을 남긴다.
@@ -555,6 +556,10 @@ func (s *Kit) iapSweep(jobCtx context.Context) (iapSweepResult, error) {
 		keep(e)
 		res.Renewals = n
 	}
+
+	// 7. 장부: 원장을 읽어 빠진 분개를 채운다(journal.go). 지급과 떨어진 일이라 맨 뒤에 두고, 앞 단계가 남긴 시간 안에서 돈다.
+	// 실패해도 결과 오류(firstErr)로 올리지 않는다. 장부 문제로 대조가 실패한 것처럼 보이지 않게, 로그와 경보로 따로 알린다
+	s.iapLedgerStage(jobCtx, &res)
 	return res, firstErr
 }
 
