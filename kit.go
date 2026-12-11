@@ -54,7 +54,8 @@ type Kit struct {
 	ledgerLastErr   string           // 그때의 오류(없으면 빈 값)
 	ledgerCheckedAt time.Time        // 완전성 점검을 마지막으로 한 때
 	ledgerPurgedAt  time.Time        // 보관 기간이 지난 분개를 마지막으로 지운 때
-	ledgerRecogAt   time.Time        // 수익 인식을 마지막으로 돌린 때(recognize.go)
+	ledgerRecogAt   time.Time        // 수익 인식을 마지막으로 끝까지 돌린 때(recognize.go)
+	ledgerRecogCur  iapRecogCursor   // 수익 인식을 한 바퀴에 다 못 했을 때 다음 바퀴에 이어서 할 자리(빈 값이면 처음부터)
 	ledgerClock     func() time.Time // 장부가 보는 지금 시각. nil이면 time.Now(시험이 끝난 달을 정하려고 바꾼다)
 
 	iapMu             sync.Mutex

@@ -100,10 +100,12 @@ const (
 
 const (
 	iapLedgerBatch      = 500              // 채우기 한 쪽의 줄 수
-	iapLedgerStageMax   = 30 * time.Second // 정기 처리 한 바퀴에서 장부 단계가 쓰는 최대 시간(앞 단계가 남긴 시간 안에서)
 	iapLedgerCheckEvery = 10 * time.Minute // 건강 점검과 경보
 	iapLedgerStaleAfter = time.Hour        // 이보다 오래 빠져 있으면 경보(그 전은 다음 바퀴가 채운다)
 )
+
+// iapLedgerStageMax는 정기 처리 한 바퀴에서 장부 단계가 쓰는 최대 시간이다(앞 단계가 남긴 시간 안에서). 시험이 줄여 쓴다
+var iapLedgerStageMax = 30 * time.Second
 
 // iapLedgerConfig는 Accounting을 풀어 둔 것이다. 만든 뒤 바뀌지 않는다.
 type iapLedgerConfig struct {
@@ -230,7 +232,8 @@ func iapFeeAmount(base int64, rateBP int, currency string) int64 {
 // 한 달씩 되풀이해 더하면 줄어든 날짜가 이어진다(1/31 → 2/28 → 3/28). 늘 첫 기준일에서 n달을 한 번에 더한다.
 //
 // 스토어 값(만료 시각)이 없을 때만 쓰는 대체 계산이다. 실제 갱신일은 스토어가 정하고 이 계산과 다를 수 있다
-// (애플 공식 문서는 30일 시작 예만 있다: 1/30 → 2/28 → 3/30. 구글 Play 구독의 규칙은 공식 문서에서 확인 못 함).
+// (애플 공식 문서는 30일 시작 예만 있다: 1/30 → 2/28 → 3/30. 구글 Play는 공식 문서(Subscription lifecycle)에 따르면 29·30·31일 갱신이
+// 평년 2월에 28일로 옮겨진 뒤 계속 28일에 갱신된다: 1/31 → 2/28 → 3/28. 3/31 시작이면 4/30 뒤 계속 30일. K4에서 확인).
 func iapAddMonthsClamped(base time.Time, n int) time.Time {
 	y, m, d := base.Date()
 	first := time.Date(y, m, 1, 0, 0, 0, 0, time.UTC).AddDate(0, n, 0) // 1일에 더하면 정규화로 넘어가지 않는다
@@ -292,9 +295,23 @@ func (e iapJournalEntry) check() error {
 }
 
 // iapOpenPeriod는 분개를 넣을 달을 정한다. 원래 달이 열려 있으면 그 달, 닫혀 있으면 그 뒤의 가장 이른 열린 달이다.
+// 가장 늦은 닫힌 달보다 앞선 달에는 넣지 않는다. 달 줄이 없는 빈 달(그 달에 분개가 없어 줄이 안 생긴 달)도 마찬가지다.
+// 빈 달을 새로 열어 거기 적으면 뒤의 닫힌 달의 시작·끝 잔액이 바뀐다(K4에서 찾은 문제. TestLedgerGapMonthAfterClose).
 // 달 줄이 없으면 열린 달로 만든다. 고른 달 줄은 FOR SHARE로 잠가 커밋까지 마감(UPDATE)이 기다리게 한다.
 // 잠그기 전에 마감됐으면 잠근 뒤 읽은 상태가 closed라 다음 달로 넘어간다(READ COMMITTED에서 FOR SHARE는 최신 줄을 읽는다).
+// 마감·다시 열기·검토가 잡는 잠금(iapPeriodLock)을 공유로 잡아, 넣는 동안에는 달 상태가 바뀌지 않는다. 그래야 "가장 늦은 닫힌 달"을
+// 읽은 뒤 커밋할 때까지 그 값이 그대로다(빈 달은 줄이 없어 FOR SHARE로 잠글 수 없다)
 func iapOpenPeriod(ctx context.Context, tx pgx.Tx, p time.Time) (time.Time, error) {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared(hashtextextended('iapkit.ledger.periods', 0))"); err != nil {
+		return time.Time{}, err
+	}
+	var lastClosed *time.Time
+	if err := tx.QueryRow(ctx, "SELECT max(period) FROM iap_periods WHERE state = 'closed'").Scan(&lastClosed); err != nil {
+		return time.Time{}, err
+	}
+	if lastClosed != nil && !p.After(*lastClosed) {
+		p = lastClosed.AddDate(0, 1, 0)
+	}
 	for i := 0; i < 1200; i++ {
 		if _, err := tx.Exec(ctx, "INSERT INTO iap_periods (period) VALUES ($1) ON CONFLICT DO NOTHING", p); err != nil {
 			return time.Time{}, err
@@ -998,21 +1015,28 @@ func (s *Kit) iapLedgerStage(jobCtx context.Context, res *iapSweepResult) {
 	if iapSafely("ledger", func() { fill, fillErr = s.iapLedgerFill(ctx) }) {
 		fillErr = errors.New("panic in ledger fill")
 	}
-	// 수익 인식(끝난 달만이라 10분마다). 채우기가 시간을 다 썼으면 다음 바퀴에 한다
+	// 수익 인식(끝난 달만이라 10분마다). 채우기가 시간을 다 썼으면 다음 바퀴에 한다.
+	// 한 바퀴의 시간 안에 후보를 다 못 보면 본 자리(ledgerRecogCur)를 남기고 다음 바퀴에 거기서 이어 간다(10분을 기다리지 않는다)
 	s.iapMu.Lock()
-	recog := now.Sub(s.ledgerRecogAt) >= iapLedgerRecogEvery && ctx.Err() == nil
+	from := s.ledgerRecogCur
+	recog := (from != iapRecogCursor{} || now.Sub(s.ledgerRecogAt) >= iapLedgerRecogEvery) && ctx.Err() == nil
 	s.iapMu.Unlock()
 	var recognized int
 	var recogErr error
 	if recog {
-		if iapSafely("ledger recognition", func() { recognized, recogErr = s.iapLedgerRecognize(ctx) }) {
+		var next iapRecogCursor
+		var done bool
+		panicked := iapSafely("ledger recognition", func() { recognized, next, done, recogErr = s.iapLedgerRecognizeFrom(ctx, from, 0) })
+		if panicked {
 			recogErr = errors.New("panic in ledger recognition")
 		}
-		if ctx.Err() == nil { // 끝까지 돌았을 때만 다음 10분을 기다린다(시간이 모자랐으면 다음 바퀴에 이어서)
-			s.iapMu.Lock()
-			s.ledgerRecogAt = now
-			s.iapMu.Unlock()
+		s.iapMu.Lock()
+		if done || panicked { // 한 번 다 돌았다(또는 패닉이라 같은 자리에서 되풀이하지 않게 처음부터 10분 뒤에)
+			s.ledgerRecogCur, s.ledgerRecogAt = iapRecogCursor{}, now
+		} else {
+			s.ledgerRecogCur = next
 		}
+		s.iapMu.Unlock()
 	}
 	res.Journaled = fill.posted() + recognized
 	errText := ""

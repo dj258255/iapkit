@@ -1170,6 +1170,23 @@ func reconFeeKeyPrefix(kind string, p time.Time, cur string) string {
 	return "recon:fee:" + kind + ":" + p.Format("2006-01") + ":" + cur + ":"
 }
 
+// reconFeeFamily는 같은 판매를 담아 수수료 확정을 함께 세야 하는 보고서 종류다. 애플 재무 보고서와 상세 재무 보고서는 같은 회계 월의
+// 같은 판매라, 하나로 확정한 차액을 다른 하나가 모르면 같은 차액이 두 번 적힌다(K4에서 찾은 문제. TestReconAppleFeeConfirmOnce)
+func reconFeeFamily(kind string) []string {
+	if kind == reconAppleFinancial || kind == reconAppleDetail {
+		return []string{reconAppleFinancial, reconAppleDetail}
+	}
+	return []string{kind}
+}
+
+func reconFeeKeyPrefixes(kind string, p time.Time, cur string) []string {
+	var out []string
+	for _, k := range reconFeeFamily(kind) {
+		out = append(out, reconFeeKeyPrefix(k, p, cur))
+	}
+	return out
+}
+
 // iapReconFeeDiff는 수수료 차액을 계산한다. 같은 통화(구매 통화 = 정산 통화)만 차액을 낸다. 다른 통화는 환산이 필요해 skipped로만 보인다.
 //
 // 장부 쪽은 그 거래들의 수수료 분개(fee, refund, reversal)의 store_fee 잔액 가운데 보고서 기간에 일어난 것만 센다.
@@ -1274,8 +1291,9 @@ func (s *Kit) iapReconFeeDiff(ctx context.Context, q dbtx, kind string, p time.T
 		if err != nil {
 			return v, err
 		}
+		// 이미 적은 확정(같은 판매를 담은 보고서 종류 모두). ^@는 앞부분이 같은지다(LIKE는 종류 이름의 _를 아무 글자로 읽는다)
 		err = q.QueryRow(ctx, `SELECT coalesce(sum(l.debit_milli - l.credit_milli), 0)::bigint FROM iap_journal j JOIN iap_journal_lines l ON l.journal_id = j.id
-			WHERE j.event_key LIKE $1 || '%' AND l.account = 'store_fee'`, reconFeeKeyPrefix(kind, p, cur)).Scan(&f.Confirmed)
+			WHERE j.event_key ^@ ANY($1::text[]) AND l.account = 'store_fee'`, reconFeeKeyPrefixes(kind, p, cur)).Scan(&f.Confirmed)
 		if err != nil {
 			return v, err
 		}
@@ -1359,8 +1377,11 @@ func (s *Kit) iapAdminReconConfirm(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if err = iapReconLock(ctx, tx, kind, p); err != nil {
-		return err
+	// 같은 판매를 담은 보고서 종류를 모두 잠근다(늘 같은 순서). 애플 두 종류의 확정이 겹쳐도 한쪽씩 서서 앞 확정을 본다
+	for _, k := range reconFeeFamily(kind) {
+		if err = iapReconLock(ctx, tx, k, p); err != nil {
+			return err
+		}
 	}
 	v, err := s.iapReconFeeDiff(ctx, tx, kind, p)
 	if err != nil {
@@ -1385,7 +1406,7 @@ func (s *Kit) iapAdminReconConfirm(w http.ResponseWriter, r *http.Request) error
 	}
 	prefix := reconFeeKeyPrefix(kind, p, body.Currency)
 	var n int
-	if err = tx.QueryRow(ctx, `SELECT count(*)::int FROM iap_journal WHERE event_key LIKE $1 || '%'`, prefix).Scan(&n); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT count(*)::int FROM iap_journal WHERE event_key ^@ $1`, prefix).Scan(&n); err != nil {
 		return err
 	}
 	occurred := cfg.monthEnd(p).Add(-time.Second)

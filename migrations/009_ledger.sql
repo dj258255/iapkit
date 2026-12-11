@@ -110,7 +110,9 @@ END $$;
 CREATE CONSTRAINT TRIGGER iap_journal_has_lines AFTER INSERT ON iap_journal
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION iap_journal_has_lines();
 
--- 닫힌 달(또는 줄이 없는 달)에는 분개도 줄도 넣지 않는다. 달 줄을 FOR SHARE로 잠가 마감과 차례로 선다
+-- 닫힌 달(또는 줄이 없는 달)에는 분개도 줄도 넣지 않는다. 달 줄을 FOR SHARE로 잠가 마감과 차례로 선다.
+-- 뒤의 달이 닫혀 있으면 열린 달이어도 넣지 않는다(닫힌 달 앞의 빈 달에 넣으면 닫힌 달의 시작 잔액이 바뀐다).
+-- 키트는 넣기 전에 가장 늦은 닫힌 달 뒤의 열린 달로 옮기므로(journal.go iapOpenPeriod) 이 검사는 다른 길로 넣을 때의 막이다
 CREATE FUNCTION iap_journal_open_period() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
     p DATE;
@@ -124,6 +126,9 @@ BEGIN
     SELECT state INTO s FROM iap_periods WHERE period = p FOR SHARE;
     IF s IS DISTINCT FROM 'open' THEN
         RAISE EXCEPTION 'period % is not open (state=%)', p, s USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (SELECT 1 FROM iap_periods WHERE period > p AND state = 'closed') THEN
+        RAISE EXCEPTION 'period % is not open (a later period is closed)', p USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
 END $$;

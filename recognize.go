@@ -32,6 +32,7 @@ import (
 
 // iapServiceSlack은 다음 거래의 시작이 달력 계산의 끝보다 이만큼 넘게 늦으면, 그 사이를 결제가 비어 있던 날(결제 재시도, 계정 보류)로 보는 여유다.
 // 애플은 31일에 시작한 월 구독을 2월 말일에 갱신한 뒤 3월 31일로 되돌린다(공식 문서는 30일 예만 있다: 1/30 → 2/28 → 3/30).
+// 구글 Play는 2월 28일로 옮겨진 뒤 계속 28일에 갱신한다(공식 문서 Subscription lifecycle: 1/31 → 2/28 → 3/28). 이때는 달력 계산과 같다.
 // 그러면 2/28 + 1달(3/28)과 실제 다음 갱신(3/31)이 3일 벌어진다. 갱신 거래의 산 시각은 만료 시각과 몇 시간 어긋날 수 있어 하루를 더 둔다
 const iapServiceSlack = 4 * 24 * time.Hour
 
@@ -377,45 +378,83 @@ func (s *Kit) iapPostRecognition(ctx context.Context, tx pgx.Tx, cfg *iapLedgerC
 }
 
 // iapRecogCandidates는 인식할 것이 남은 구독 거래다: 그 거래의 선수수익 잔액이 0이 아니다(다 인식했거나 환불되면 0).
-// (route, transaction_id) 순 keyset.
-const iapRecogCandidates = `SELECT j.route, j.transaction_id FROM iap_journal j JOIN iap_journal_lines l ON l.journal_id = j.id
-	WHERE j.purchase_kind = 'subscription' AND j.transaction_id IS NOT NULL AND l.account = 'deferred_revenue'
-	  AND (j.route, j.transaction_id) > ($1, $2)
-	GROUP BY j.route, j.transaction_id HAVING sum(l.credit_milli - l.debit_milli) <> 0
-	ORDER BY j.route, j.transaction_id LIMIT $3`
+// 구매 분개를 (route, transaction_id) 순으로 색인(iap_journal_txn_idx)을 따라 읽고 거래마다 잔액을 본다(keyset, LIMIT에서 멈춘다).
+//
+// $4, $5가 있으면(끝난 달만 볼 때) 끝난 달이 남았을 수 있는 거래만 고른다. 인식은 이미 적은 마지막 달의 다음 달(없으면 산 달)부터
+// 끝난 달까지만 적으므로 그런 달이 없는 거래는 볼 필요가 없다:
+//   - 인식 분개가 없으면 산 시각이 $4(limit이 든 달의 1일 0시, 회계 시간대)보다 앞
+//   - 있으면 마지막 인식 분개의 시각(그 달 끝 − 1초)이 $5(그 앞 달의 1일 0시)보다 앞
+//
+// 이 거름은 넓은 쪽이다(환불 시각이 limit을 더 줄여도 걸러지지 않는다). 앞에는 이 거름이 없어, 진행 중인 달만 남은 거래(살아 있는 구독마다
+// 하나)의 서비스 기간과 일정을 10분마다 모두 다시 계산했다. 구독 5만 개(로컬 PostgreSQL)에서 할 일이 없는 인식 한 번이 26초,
+// 건강 점검이 23초였고, 장부 단계의 30초를 넘기면 늘 처음부터 다시 해 뒤쪽 거래가 인식되지 않을 수 있었다(K4에서 잼)
+const iapRecogCandidates = `SELECT p.route, p.transaction_id FROM iap_journal p
+	CROSS JOIN LATERAL (SELECT sum(l.credit_milli - l.debit_milli) AS remaining, max(j.occurred_at) FILTER (WHERE j.kind = 'recognition') AS last_recog
+		FROM iap_journal j JOIN iap_journal_lines l ON l.journal_id = j.id
+		WHERE j.route = p.route AND j.transaction_id = p.transaction_id AND l.account = 'deferred_revenue') b
+	WHERE p.kind = 'purchase' AND p.purchase_kind = 'subscription' AND p.transaction_id IS NOT NULL
+	  AND (p.route, p.transaction_id) > ($1, $2) AND b.remaining <> 0
+	  AND ($4::timestamptz IS NULL OR coalesce(b.last_recog < $5::timestamptz, p.occurred_at < $4::timestamptz))
+	ORDER BY p.route, p.transaction_id LIMIT $3`
 
-// iapEachRecogCandidate는 인식할 것이 남은 거래마다 fn을 부른다. fn이 오류를 주면 멈춘다.
-func iapEachRecogCandidate(ctx context.Context, q dbtx, fn func(route, txn string) error) error {
-	route, txn := "", ""
+// iapRecogCursor는 인식 후보를 도는 자리다((route, transaction_id) 순, 이 값 다음부터). 빈 값이면 처음부터다.
+type iapRecogCursor struct{ Route, Txn string }
+
+// recogDueBounds는 limit까지 끝난 달만 볼 때의 거름 경계다(iapRecogCandidates의 $4, $5): limit이 든 달의 1일 0시와 그 앞 달의 1일 0시(회계 시간대).
+func (c *iapLedgerConfig) recogDueBounds(limit time.Time) []any {
+	l := limit.In(c.loc)
+	return []any{time.Date(l.Year(), l.Month(), 1, 0, 0, 0, 0, c.loc), time.Date(l.Year(), l.Month()-1, 1, 0, 0, 0, 0, c.loc)}
+}
+
+// iapEachRecogCandidate는 from 다음의 인식 후보마다 fn을 부른다. due가 nil이면 모든 후보, 있으면 recogDueBounds의 거름을 쓴다.
+// max가 0보다 크면 그만큼만 본다. 마지막으로 끝까지 본 후보(다음에 이어서 할 자리)와 후보를 다 봤는지(done)를 준다.
+// ctx가 끝나 fn이 중간에 끊긴 후보는 자리에 넣지 않는다(다음에 다시 본다). fn이 오류를 주면 멈춘다.
+func iapEachRecogCandidate(ctx context.Context, q dbtx, from iapRecogCursor, due []any, max int, fn func(route, txn string) error) (iapRecogCursor, bool, error) {
+	var dueCur, duePrev any
+	if len(due) == 2 {
+		dueCur, duePrev = due[0], due[1]
+	}
+	cur, seen := from, 0
 	for ctx.Err() == nil {
-		rows, err := q.Query(ctx, iapRecogCandidates, route, txn, iapLedgerBatch)
-		if err != nil {
-			return err
+		page := iapLedgerBatch
+		if max > 0 && max-seen < page {
+			page = max - seen
 		}
-		var list [][2]string
+		rows, err := q.Query(ctx, iapRecogCandidates, cur.Route, cur.Txn, page, dueCur, duePrev)
+		if err != nil {
+			return cur, false, err
+		}
+		var list []iapRecogCursor
 		for rows.Next() {
-			var r [2]string
-			if err = rows.Scan(&r[0], &r[1]); err != nil {
+			var r iapRecogCursor
+			if err = rows.Scan(&r.Route, &r.Txn); err != nil {
 				rows.Close()
-				return err
+				return cur, false, err
 			}
 			list = append(list, r)
 		}
 		rows.Close()
 		if err = rows.Err(); err != nil {
-			return err
+			return cur, false, err
 		}
 		for _, r := range list {
-			route, txn = r[0], r[1]
-			if err = fn(r[0], r[1]); err != nil {
-				return err
+			if err = fn(r.Route, r.Txn); err != nil {
+				return cur, false, err
 			}
+			if ctx.Err() != nil {
+				return cur, false, ctx.Err()
+			}
+			cur = r
+			seen++
 		}
-		if len(list) < iapLedgerBatch {
-			return nil
+		if len(list) < page {
+			return cur, true, nil
+		}
+		if max > 0 && seen >= max {
+			return cur, false, nil
 		}
 	}
-	return ctx.Err()
+	return cur, false, ctx.Err()
 }
 
 // ledgerNow는 장부가 보는 지금 시각이다(시험은 ledgerClock으로 바꾼다).
@@ -426,16 +465,24 @@ func (s *Kit) ledgerNow() time.Time {
 	return time.Now()
 }
 
-// iapLedgerRecognize는 끝난 달의 수익 인식 분개를 채운다. 다시 돌려도 안전하다. 넣은 분개 수와 첫 실패를 준다(한 거래의 실패는 세고 넘어간다).
+// iapLedgerRecognize는 끝난 달의 수익 인식 분개를 처음부터 끝까지 채운다(마감 전 따라잡기). 다시 돌려도 안전하다.
+// 넣은 분개 수와 첫 실패를 준다(한 거래의 실패는 세고 넘어간다).
 func (s *Kit) iapLedgerRecognize(ctx context.Context) (int, error) {
+	posted, _, _, err := s.iapLedgerRecognizeFrom(ctx, iapRecogCursor{}, 0)
+	return posted, err
+}
+
+// iapLedgerRecognizeFrom은 from 다음의 후보부터 인식한다(max > 0이면 그만큼만). 정기 처리는 한 바퀴의 시간 안에 다 못 하면
+// 돌려받은 자리(next)를 들고 있다가 다음 바퀴에 이어서 한다(done이 될 때까지). 처음부터 다시 하면 시간 안에 늘 앞쪽 후보만 보고
+// 뒤쪽 거래(예: apple 뒤의 google)는 인식되지 않는다(K4에서 찾은 문제).
+func (s *Kit) iapLedgerRecognizeFrom(ctx context.Context, from iapRecogCursor, max int) (posted int, next iapRecogCursor, done bool, err error) {
 	cfg, err := s.ledgerConfig()
 	if err != nil {
-		return 0, err
+		return 0, from, false, err
 	}
 	now := s.ledgerNow()
-	posted := 0
 	var firstErr error
-	err = iapEachRecogCandidate(ctx, s.DB, func(route, txn string) error {
+	next, done, err = iapEachRecogCandidate(ctx, s.DB, from, cfg.recogDueBounds(now), max, func(route, txn string) error {
 		var n int
 		_, err := s.iapLedgerTx(ctx, route, txn, func(tx pgx.Tx) (bool, error) {
 			var e error
@@ -454,20 +501,20 @@ func (s *Kit) iapLedgerRecognize(ctx context.Context) (int, error) {
 	if err != nil && ctx.Err() == nil && firstErr == nil {
 		firstErr = err
 	}
-	return posted, firstErr
+	return posted, next, done, firstErr
 }
 
 // iapRecogStatus는 인식이 밀린 정도다(건강 점검, 마감 확인).
 type iapRecogStatus struct {
 	Due      int // 끝난 달인데 인식 분개가 아직 없는 거래
 	DueStale int // 그 가운데 가장 이른 밀린 달이 staleBefore보다 먼저 끝난 거래
-	Unknown  int // 서비스 기간의 끝을 몰라 인식을 기다리는 거래
+	Unknown  int // 끝난 달이 있는데 서비스 기간의 끝을 몰라 인식을 기다리는 거래
 }
 
-// iapRecognitionStatus는 limit까지 끝난 달 가운데 인식되지 않은 것이 있는 거래를 센다.
+// iapRecognitionStatus는 limit까지 끝난 달 가운데 인식되지 않은 것이 있는 거래를 센다(끝난 달이 남았을 수 있는 후보만 본다).
 func (s *Kit) iapRecognitionStatus(ctx context.Context, q dbtx, cfg *iapLedgerConfig, limit, staleBefore time.Time) (iapRecogStatus, error) {
 	var st iapRecogStatus
-	err := iapEachRecogCandidate(ctx, q, func(route, txn string) error {
+	_, _, err := iapEachRecogCandidate(ctx, q, iapRecogCursor{}, cfg.recogDueBounds(limit), 0, func(route, txn string) error {
 		p, err := s.iapRecognitionPlan(ctx, q, cfg, route, txn, limit)
 		if err != nil {
 			return err
@@ -518,7 +565,7 @@ func (s *Kit) iapDeferredSchedule(ctx context.Context, q dbtx, cfg *iapLedgerCon
 		}
 		return r
 	}
-	err := iapEachRecogCandidate(ctx, q, func(route, txn string) error {
+	_, _, err := iapEachRecogCandidate(ctx, q, iapRecogCursor{}, nil, 0, func(route, txn string) error {
 		p, err := s.iapRecognitionPlan(ctx, q, cfg, route, txn, time.Time{})
 		if err != nil || !p.OK {
 			return err
