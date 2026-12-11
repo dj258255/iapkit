@@ -432,18 +432,7 @@ func (s *Kit) iapLogSweep(ctx context.Context, res iapSweepResult) {
 	s.metricGauge(MetricOldestUnconfirmedS, float64(b.OldestUnconfirmedSecs))
 	// 경보는 조건이 이어지는 동안 한 시간에 한 번 남긴다(1분마다 같은 경보가 쌓이지 않게)
 	for _, a := range iapAlerts(b) {
-		s.iapMu.Lock()
-		if s.iapAlertedAt == nil {
-			s.iapAlertedAt = map[string]time.Time{}
-		}
-		due := now.Sub(s.iapAlertedAt[a.Key]) >= time.Hour
-		if due {
-			s.iapAlertedAt[a.Key] = now
-		}
-		s.iapMu.Unlock()
-		if due {
-			s.alert(a.Msg)
-		}
+		s.iapAlertHourly(a, now)
 	}
 	quiet := res == iapSweepResult{} && b.PendingNotices == 0 && b.FailedNotices == 0 && b.Unconfirmed == 0
 	s.iapMu.Lock()
@@ -455,8 +444,8 @@ func (s *Kit) iapLogSweep(ctx context.Context, res iapSweepResult) {
 	if skip {
 		return
 	}
-	log.Printf("iap sweep: notices=%d notices_failed=%d confirmed=%d refreshed=%d backfilled=%d voided=%d renewals=%d refunds=%d refunds_held=%d resting=%d cut=%d | backlog: pending=%d failed=%d unconfirmed=%d oldest_unconfirmed=%ds oldest_pending=%ds over_cap=%d over_cap_apple=%d no_target=%d no_plan=%d",
-		res.Notices, res.NoticesFailed, res.Confirmed, res.Refreshed, res.Backfilled, res.Voided, res.Renewals, res.Refunds, res.RefundsHeld, res.Resting, res.Cut,
+	log.Printf("iap sweep: notices=%d notices_failed=%d confirmed=%d refreshed=%d backfilled=%d voided=%d renewals=%d refunds=%d refunds_held=%d resting=%d cut=%d journaled=%d | backlog: pending=%d failed=%d unconfirmed=%d oldest_unconfirmed=%ds oldest_pending=%ds over_cap=%d over_cap_apple=%d no_target=%d no_plan=%d",
+		res.Notices, res.NoticesFailed, res.Confirmed, res.Refreshed, res.Backfilled, res.Voided, res.Renewals, res.Refunds, res.RefundsHeld, res.Resting, res.Cut, res.Journaled,
 		b.PendingNotices, b.FailedNotices, b.Unconfirmed, b.OldestUnconfirmedSecs, b.OldestPendingSecs, b.OverCap, b.OverCapApple, b.NoTarget, b.NoPlan)
 }
 
@@ -475,9 +464,17 @@ func (s *Kit) iapAdminStats(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// 장부 건강 요약(journal.go). 점검이 실패해도 통계는 준다(장부 문제로 운영 통계가 막히지 않게)
+	var ledger *iapLedgerHealth
+	if h, err := s.iapLedgerCheck(r.Context()); err != nil {
+		log.Printf("iap ledger check failed: %v", err)
+	} else {
+		ledger = &h
+	}
 	writeJSON(w, 200, struct {
 		iapBacklog
-		Notices map[string]int `json:"notices30Days"`
-	}{b, notices})
+		Notices map[string]int   `json:"notices30Days"`
+		Ledger  *iapLedgerHealth `json:"ledger,omitempty"` // 장부 건강(GET /admin/iap/ledger/health와 같다)
+	}{b, notices, ledger})
 	return nil
 }

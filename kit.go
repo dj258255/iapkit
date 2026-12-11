@@ -43,6 +43,14 @@ type Kit struct {
 	users    *usersSQL // 사용자 테이블 설정. nil이면 기본(users(id)). New가 채운다
 	usersErr error     // WithUsers의 이름이 틀렸을 때의 오류. 있으면 유저 줄 잠금이 모두 실패한다
 
+	ledger          *iapLedgerConfig // 장부 설정(WithAccounting). nil이면 기본(UTC, 부가세·수수료 없음). journal.go
+	ledgerErr       error            // 장부 설정이 틀렸을 때의 오류. 있으면 장부를 적지 않는다(틀린 시간대로 적지 않게)
+	ledgerRunAt     time.Time        // 장부 단계를 마지막으로 돌린 때
+	ledgerPosted    int              // 그때 적은 분개 수
+	ledgerLastErr   string           // 그때의 오류(없으면 빈 값)
+	ledgerCheckedAt time.Time        // 완전성 점검을 마지막으로 한 때
+	ledgerPurgedAt  time.Time        // 보관 기간이 지난 분개를 마지막으로 지운 때
+
 	iapMu             sync.Mutex
 	iapHits           map[userID]iapHit
 	iapRenewalAt      time.Time                                             // 갱신 예정 고지를 마지막으로 찾은 때
@@ -72,12 +80,22 @@ type Kit struct {
 // 사용자 테이블이 users(id)가 아니면 opts에 WithUsers를 준다(Migrate에도 같은 값을 준다).
 func New(db *pgxpool.Pool, stores map[iap.Route]iap.Store, rules Rules, sandbox bool, opts ...Option) *Kit {
 	k := &Kit{DB: db, IAP: stores, IAPRules: rules, IAPSandbox: sandbox, HTTP: &http.Client{Timeout: 8 * time.Second}, iapWake: make(chan struct{}, 1)}
-	if u, err := buildUsers(applyOptions(opts).users); err != nil {
+	o := applyOptions(opts)
+	if u, err := buildUsers(o.users); err != nil {
 		k.usersErr = err
 		k.iapConfigProblems = append(k.iapConfigProblems, err.Error())
 		log.Printf("iap alert: %v", err)
 	} else {
 		k.users = u
+	}
+	if o.accounting != nil {
+		if c, err := buildLedgerConfig(*o.accounting); err != nil {
+			k.ledgerErr = err
+			k.iapConfigProblems = append(k.iapConfigProblems, err.Error())
+			log.Printf("iap alert: %v", err)
+		} else {
+			k.ledger = c
+		}
 	}
 	if storeConfigProblem != "" {
 		if len(stores) > 0 {
