@@ -309,3 +309,41 @@ func TestIAPArchiveRacesSubmit(t *testing.T) {
 		t.Fatalf("다시 낸 계정의 거래가 %d줄, err=%v", owned, err)
 	}
 }
+
+// 환불을 아직 못 보낸 넘게 산 거래는 주인이 없어져도 보관 테이블로 옮기지 않는다. 옮기면 대조와 통계에서 사라진다.
+// 환불 요청이 나간 뒤에는 옮긴다.
+func TestIAPArchiveKeepsPendingRefund(t *testing.T) {
+	e := newIAPEnv(t)
+	_, goneID := e.user()
+	pending := iapTestID(t, "pending-refund")
+	if _, err := e.db.Exec(e.ctx, `INSERT INTO iap_purchases(route, transaction_id, original_id, user_id, product_id, kind, env, state, over_cap, refund_attempts, purchased_at, created_at)
+		VALUES('google', $1, $1, $2, $3, 'product', 'production', 'paid', true, 20, now() - interval '9 days', now() - interval '9 days')`, pending, goneID, e.oneTime); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Exec(e.ctx, "DELETE FROM users WHERE id=$1", goneID); err != nil {
+		t.Fatal(err)
+	}
+	where := func() (main, archived int) {
+		t.Helper()
+		if err := e.db.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM iap_purchases WHERE transaction_id=$1),
+			(SELECT count(*) FROM iap_withdrawn_purchases WHERE transaction_id=$1)`, pending).Scan(&main, &archived); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if _, err := e.srv.iapArchiveDetached(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if m, a := where(); m != 1 || a != 0 {
+		t.Fatalf("환불 못 보낸 거래를 옮김: 원장 %d, 보관 %d", m, a)
+	}
+	if _, err := e.db.Exec(e.ctx, "UPDATE iap_purchases SET refund_requested_at=now() WHERE transaction_id=$1", pending); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.srv.iapArchiveDetached(e.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if m, a := where(); m != 0 || a != 1 {
+		t.Fatalf("환불 요청이 나간 뒤: 원장 %d, 보관 %d", m, a)
+	}
+}

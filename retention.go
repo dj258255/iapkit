@@ -68,6 +68,8 @@ const (
 type iapArchived struct{ Purchases, Subscriptions, Notices int64 }
 
 // iapArchiveDetached는 탈퇴로 주인이 없어진 줄을 보관 테이블로 옮긴다. 한 문장이 지우고 넣어서 중간에 끊겨도 줄이 사라지지 않는다.
+// 환불을 아직 못 보낸 넘게 산 거래는 옮기지 않는다. 옮기면 대조·통계(overCap)·경보에서 사라져 돈이 안 돌아간 것을 아무도 모른다.
+// 환불이 나가거나(refund_requested_at) 스토어가 환불을 알려 오면(state) 그때 옮긴다.
 func (s *Kit) iapArchiveDetached(ctx context.Context) (iapArchived, error) {
 	var out iapArchived
 	// 되살아났다가 다시 끝난 구독은 보관 테이블의 옛 줄을 덮어쓴다
@@ -86,6 +88,7 @@ func (s *Kit) iapArchiveDetached(ctx context.Context) (iapArchived, error) {
 			ON CONFLICT (route, original_id) DO UPDATE SET ` + strings.Join(subSet, ", ") + `, archived_at=now()`},
 		{&out.Purchases, `WITH moved AS (DELETE FROM iap_purchases WHERE id IN (SELECT id FROM iap_purchases
 				WHERE user_id IS NULL AND created_at < now() - make_interval(days => $1)
+				  AND NOT (over_cap AND state='paid' AND refund_requested_at IS NULL)
 				ORDER BY id LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING ` + iapArchivePurchaseCols + `)
 			INSERT INTO iap_withdrawn_purchases (` + iapArchivePurchaseCols + `) SELECT ` + iapArchivePurchaseCols + ` FROM moved
 			ON CONFLICT DO NOTHING`},

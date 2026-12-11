@@ -53,6 +53,8 @@ class IapRetention {
                 + " ON CONFLICT (route, original_id) DO UPDATE SET " + set + "archived_at=now()", SETTLE_DAYS, BATCH);
         int p = jdbc.update("WITH moved AS (DELETE FROM iap_purchases WHERE id IN (SELECT id FROM iap_purchases"
                 + " WHERE user_id IS NULL AND created_at < now() - make_interval(days => ?)"
+                // 환불을 아직 못 보낸 넘게 산 거래는 옮기지 않는다(옮기면 대조와 통계에서 사라진다)
+                + " AND NOT (over_cap AND state='paid' AND refund_requested_at IS NULL)"
                 + " ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED) RETURNING " + PURCHASE_COLS + ")"
                 + " INSERT INTO iap_withdrawn_purchases (" + PURCHASE_COLS + ") SELECT " + PURCHASE_COLS + " FROM moved ON CONFLICT DO NOTHING", SETTLE_DAYS, BATCH);
         int n = jdbc.update("WITH moved AS (DELETE FROM iap_notices WHERE id IN (SELECT id FROM iap_notices"
