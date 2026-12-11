@@ -33,8 +33,9 @@ class MigrationTest {
         m.migrate();
         m.migrate(); // 두 번 불러도 같다
         List<String> names = e.jdbc().queryForList("SELECT name FROM iapkit_schema_history ORDER BY version", String.class);
-        assertEquals(List.of("001_iap.sql", "002_notices.sql", "003_plans.sql", "004_intents.sql", "005_order_id.sql", "006_subscription_edge_cases.sql", "007_withdrawn_archive.sql", "008_extensions.sql"), names);
-        assertEquals(12, e.jdbc().queryForObject("SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_name LIKE 'iap\\_%'", Integer.class));
+        assertEquals(List.of("001_iap.sql", "002_notices.sql", "003_plans.sql", "004_intents.sql", "005_order_id.sql", "006_subscription_edge_cases.sql", "007_withdrawn_archive.sql", "008_extensions.sql", "009_ledger.sql"), names);
+        // 009가 장부 테이블 넷(iap_periods, iap_period_log, iap_journal, iap_journal_lines)을 더했다
+        assertEquals(16, e.jdbc().queryForObject("SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_name LIKE 'iap\\_%'", Integer.class));
         // 최종 열 모양: 004가 대상용 계정 연결 값 열을 지웠고 005가 order_id를 더했다
         assertEquals(0, e.jdbc().queryForObject("SELECT count(*) FROM information_schema.columns WHERE table_name='iap_account_tokens' AND column_name='target' AND table_schema=current_schema()", Integer.class));
         assertEquals(1, e.jdbc().queryForObject("SELECT count(*) FROM information_schema.columns WHERE table_name='iap_purchases' AND column_name='order_id' AND table_schema=current_schema()", Integer.class));
@@ -54,7 +55,7 @@ class MigrationTest {
             e.jdbc().update("INSERT INTO iapkit_schema_history(version, name) VALUES (?,?)", f.version(), f.name());
         }
         new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults()).migrate(); // 이미 적용한 것은 건너뛴다(오류 없음)
-        assertEquals(8, e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
+        assertEquals(9, e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
     }
 
     @Test
@@ -86,7 +87,7 @@ class MigrationTest {
         for (int i = 0; i < 4; i++) fs.add(pool.submit(() -> new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults()).migrate()));
         for (var f : fs) f.get();
         pool.shutdown();
-        assertEquals(8, e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
+        assertEquals(9, e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
     }
 
     @Test
