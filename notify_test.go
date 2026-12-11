@@ -858,3 +858,29 @@ func TestIAPNotifyAmbiguousIntentWaitsForApp(t *testing.T) {
 		t.Fatalf("번호를 붙여 내면 2026년: %d %v", code, out)
 	}
 }
+
+// 환불 요청의 답을 못 받았는데 스토어에서는 이미 환불된 거래: 대조가 다시 요청하지 않고 요청한 것으로 적는다
+func TestIAPRefundAlreadyRefundedAtStore(t *testing.T) {
+	e := newIAPEnv(t)
+	token, _ := e.user()
+	a := iapTestID(t, "a")
+	e.google.Purchases[a] = e.oneTimePurchase(a, e.oneTimeToken(token, 2026))
+	if code, body := e.submit(token, "google", e.oneTime, a, false); code != 200 || body["status"] != "granted" {
+		t.Fatalf("구매: %d %v", code, body)
+	}
+	if _, err := e.db.Exec(e.ctx, "UPDATE iap_purchases SET over_cap=true, updated_at=now()-interval '1 hour' WHERE transaction_id=$1", a); err != nil {
+		t.Fatal(err)
+	}
+	p := e.google.Purchases[a]
+	p.State = iap.StateRevoked
+	e.google.Purchases[a] = p
+	before := len(e.google.Refunded)
+	e.sweep()
+	var requested bool
+	if err := e.db.QueryRow(e.ctx, "SELECT refund_requested_at IS NOT NULL FROM iap_purchases WHERE transaction_id=$1", a).Scan(&requested); err != nil {
+		t.Fatal(err)
+	}
+	if !requested || len(e.google.Refunded) != before {
+		t.Fatalf("이미 환불된 거래: 요청 기록 %v, 환불을 다시 부름 %d번", requested, len(e.google.Refunded)-before)
+	}
+}

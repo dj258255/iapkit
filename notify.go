@@ -468,6 +468,13 @@ func (s *Kit) iapSweep(jobCtx context.Context) (iapSweepResult, error) {
 				keep(iapNoteRefundAttempt(ctx, s.DB, o.Route, o.Key, false))
 				return
 			}
+			if p.State == iap.StateRevoked {
+				// 스토어에서는 이미 환불됐다(앞 요청의 답을 못 받았거나 스토어 쪽에서 환불했다). 다시 요청하지 않고 요청한 것으로 적는다.
+				// 환불 알림이 오면 줄의 상태도 바뀐다
+				log.Printf("iap over cap refund: already refunded at store route=%s key=%s", o.Route, iapShortKey(o.Key))
+				keep(iapNoteRefundAttempt(ctx, s.DB, o.Route, o.Key, true))
+				return
+			}
 			if s.iapRefundOverCap(ctx, store, o.Key, p.TransactionID) {
 				res.Refunds++
 			}
