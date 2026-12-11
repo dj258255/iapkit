@@ -527,8 +527,27 @@ func TestLedgerAppendOnly(t *testing.T) {
 			t.Fatalf("설정값을 켠 UPDATE가 막히지 않음: %v", err)
 		}
 	}()
-	// 보관 기간 삭제: 1982년 이전 달의 분개를 줄과 함께 지운다(반대 분개 짝도 함께)
+	// 보관 기간 삭제는 닫힌 달만 지운다. 아직 열린 달이면 아무리 오래돼도 남는다
 	var n int64
+	if err := db.QueryRow(ctx, `SELECT iap_ledger_purge('1982-01-01', 1000)`).Scan(&n); err != nil {
+		t.Fatalf("보관 기간 삭제(열린 달): %v", err)
+	}
+	var kept int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM iap_journal WHERE id=$1 OR reverses_id=$1`, id).Scan(&kept); err != nil || kept != 2 {
+		t.Fatalf("열린 달의 분개가 지워짐: 남은 %d개(분개와 반대 분개 2개여야 함) %v", kept, err)
+	}
+	// 함수 안의 하한: 올해 1월 1일 − 5년보다 늦은 날짜를 주면 거부한다(부를 수 있는 쪽이 최근 분개를 지우지 못하게)
+	for _, recent := range []string{time.Now().UTC().Format("2006-01-02"), time.Now().UTC().AddDate(-4, 0, 0).Format("2006-01-02")} {
+		_, err := db.Exec(ctx, `SELECT iap_ledger_purge($1::date, 1000)`, recent)
+		var pe *pgconn.PgError
+		if !errors.As(err, &pe) || pe.Code != "42501" || !strings.Contains(pe.Message, "minimum retention") {
+			t.Fatalf("하한보다 최근(%s)인데 거부되지 않음: %v", recent, err)
+		}
+	}
+	// 마감한 뒤에는 1982년 이전 달의 분개를 줄과 함께 지운다(반대 분개 짝도 함께)
+	if _, err := db.Exec(ctx, `UPDATE iap_periods SET state='closed', closed_at=now(), closed_by='tester' WHERE period IN ('1981-03-01', '1981-04-01')`); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.QueryRow(ctx, `SELECT iap_ledger_purge('1982-01-01', 1000)`).Scan(&n); err != nil || n < 2 {
 		t.Fatalf("보관 기간 삭제: %d %v", n, err)
 	}

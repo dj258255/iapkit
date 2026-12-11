@@ -32,14 +32,17 @@ CREATE TABLE iap_periods (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 마감, 다시 열기, 검토의 기록. 추가만 한다. 달 줄(iap_periods)은 상태가 바뀌므로 바뀐 이력은 여기에 남는다
+-- 마감, 다시 열기, 검토의 기록. 추가만 한다. 달 줄(iap_periods)은 상태가 바뀌므로 바뀐 이력은 여기에 남는다.
+-- 마감 줄에는 그때의 시산표(snapshot)를 함께 남긴다(다시 열고 다시 마감해도 앞 마감의 숫자가 남게). 다시 열기는 사유가 있어야 한다
 CREATE TABLE iap_period_log (
-    id     BIGSERIAL PRIMARY KEY,
-    period DATE NOT NULL REFERENCES iap_periods (period),
-    action TEXT NOT NULL CHECK (action IN ('close', 'reopen', 'review')),
-    actor  TEXT NOT NULL,
-    reason TEXT,
-    at     TIMESTAMPTZ NOT NULL DEFAULT now()
+    id       BIGSERIAL PRIMARY KEY,
+    period   DATE NOT NULL REFERENCES iap_periods (period),
+    action   TEXT NOT NULL CHECK (action IN ('close', 'reopen', 'review')),
+    actor    TEXT NOT NULL,
+    reason   TEXT,
+    snapshot JSONB,
+    at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (action <> 'reopen' OR length(btrim(coalesce(reason, ''))) > 0)
 );
 CREATE INDEX iap_period_log_period_idx ON iap_period_log (period, at);
 
@@ -153,17 +156,28 @@ ALTER TABLE iap_period_log ENABLE ALWAYS TRIGGER iap_period_log_truncate_guard;
 -- 남는 반대 분개가 가리키는 분개는 남긴다(FK). 한 번에 p_limit개까지. 지운 분개 수를 준다.
 -- SECURITY DEFINER: 앱 역할을 소유자와 나눠 장부 테이블에 INSERT, SELECT만 준 배포에서도 이 함수로만 지울 수 있게.
 -- search_path는 만들 때의 값으로 고정한다(키트 테이블이 public이 아닌 스키마에 있어도 찾게)
+-- 함수 안의 막이(이 함수를 부를 수 있는 쪽이 최근 분개를 지우지 못하게. 수정 금지 트리거를 여는 유일한 길이라 여기서 지킨다)
+--  * p_before는 "올해 1월 1일 − 최소 보관 5년"보다 늦을 수 없다(키트 설정 JournalKeepYears의 하한 iapJournalKeepYearsMin과 같은 값).
+--    올해는 UTC 시각에 하루를 더해 정한다(회계 시간대가 UTC보다 최대 14시간 앞서도 새해 첫날 키트의 계산이 거부되지 않게. 하루 일찍 허용될 뿐 5년은 지킨다)
+--  * 닫힌 달(iap_periods.state = 'closed')의 분개만 지운다. 열린 달은 아무리 오래돼도 남긴다
 CREATE FUNCTION iap_ledger_purge(p_before DATE, p_limit INT) RETURNS BIGINT LANGUAGE plpgsql
     SECURITY DEFINER SET search_path FROM CURRENT AS $$
 DECLARE
-    n BIGINT;
+    n     BIGINT;
+    bound DATE := make_date(extract(year FROM (now() AT TIME ZONE 'UTC') + interval '1 day')::int - 5, 1, 1);
 BEGIN
+    IF p_before IS NULL OR p_before > bound THEN
+        RAISE EXCEPTION 'iap_ledger_purge: % is later than the minimum retention bound %', p_before, bound USING ERRCODE = '42501';
+    END IF;
     PERFORM set_config('iap.allow_purge', 'on', true);
     -- 한 문장이라 FK(줄 → 분개, 반대 분개 → 분개)는 문장 끝에 한 번 검사된다
     WITH ids AS (
         SELECT j.id FROM iap_journal j
         WHERE j.period < p_before
-          AND NOT EXISTS (SELECT 1 FROM iap_journal r WHERE r.reverses_id = j.id AND r.period >= p_before)
+          AND EXISTS (SELECT 1 FROM iap_periods p WHERE p.period = j.period AND p.state = 'closed')
+          -- 지우지 않고 남는 반대 분개(기준보다 늦은 달이거나 열린 달)가 가리키는 분개는 남긴다
+          AND NOT EXISTS (SELECT 1 FROM iap_journal r WHERE r.reverses_id = j.id
+                          AND (r.period >= p_before OR NOT EXISTS (SELECT 1 FROM iap_periods rp WHERE rp.period = r.period AND rp.state = 'closed')))
         -- 번호가 큰 것부터: 반대 분개는 원래 분개보다 번호가 커서, 묶음이 끊겨도 원래 분개만 먼저 지워지는 일이 없다
         ORDER BY j.id DESC LIMIT p_limit
     ), gone AS (

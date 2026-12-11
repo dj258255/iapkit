@@ -26,7 +26,7 @@ import (
 //   - refund: 그 거래의 분개 잔액을 모두 되돌린다. 인식한 매출(revenue 잔액)은 refunds로, 남은 선수수익과 부가세는 그대로 차변,
 //     수수료는 대변, 받을 돈(store_receivable)은 대변. 환불된 때의 달에 적는다
 //   - reversal: 환불이 되돌려지면(애플) 그 환불 분개를 뒤집는다
-//   - recognition(수익 인식)은 아직 없다. 구독 구매는 deferred_revenue로만 적는다. iapServicePeriod 주석을 본다
+//   - recognition(수익 인식): 구독의 선수수익을 서비스 기간에 걸쳐 끝난 달마다 revenue로 옮긴다(recognize.go)
 //
 // 가격이 0인 거래(무료 체험, 같은 요금제로 다시 가입한 0원 주문)와 가격을 모르는 거래(구글 주문 조회 실패)는 분개를 만들지 않고
 // 건강 점검에서 따로 센다. 나중에 가격이 채워지면 다음 바퀴에 적힌다. 샌드박스 거래는 적지 않는다(D15).
@@ -241,23 +241,6 @@ func iapAddMonthsClamped(base time.Time, n int) time.Time {
 	return time.Date(first.Year(), first.Month(), d, base.Hour(), base.Minute(), base.Second(), base.Nanosecond(), base.Location())
 }
 
-// errIAPServicePeriod는 서비스 기간 계산이 아직 없다는 뜻이다(수익 인식 단계가 채운다).
-var errIAPServicePeriod = errors.New("iapkit: service period is not implemented yet")
-
-// iapServicePeriod는 구독 거래 하나의 서비스 기간 [start, end)를 준다. 수익 인식(recognition 분개)이 이 기간의 날짜 수로
-// (P − V)를 달마다 나눈다. 아직 비어 있다. 다음 단계가 아래 규칙대로 채운다(plan.json design.ledger.postings.serviceperiod).
-//   - start: 그 거래의 purchased_at
-//   - end: LEAST(그 거래의 만료 시각, 같은 (route, original_id)의 다음 거래의 purchased_at). 마지막 거래는
-//     iap_subscriptions.expires_at(스토어가 준 값, 유예는 뺀다. 구글은 유예 중 expiryTime을 늘려 두므로 유예 중에는 확정하지 않는다)
-//   - 둘 다 없으면 iap_plans.period로 달력 계산: iapAddMonthsClamped(start, 1 또는 12). AddDate를 그대로 쓰지 않는다
-//   - 날짜는 회계 시간대(iapLedgerConfig.loc)로 내려 반개구간 [시작 날짜, 끝 날짜)로 센다. 2월은 28일(윤년 29일), 3월은 31일로
-//     날짜 차이에서 자연히 맞는다(28일 달과 31일 달의 인식액이 다른 것이 맞는 동작이다)
-//   - 다음 갱신이 들어와 끝이 바뀌면 이미 적은 인식 분개와의 차액을 분개로 맞춘다. 기간 연장(iap_extensions), 결제 재시도 뒤 회복,
-//     업그레이드로 기간이 겹치는 경우를 함께 정한다
-func (s *Kit) iapServicePeriod(ctx context.Context, q dbtx, route, transactionID string) (start, end time.Time, err error) {
-	return time.Time{}, time.Time{}, errIAPServicePeriod
-}
-
 // iapJournalLine은 분개의 줄 하나다. Debit과 Credit 중 하나만 양수다.
 type iapJournalLine struct {
 	Account       string
@@ -273,7 +256,12 @@ type iapJournalEntry struct {
 	ReversesID                                    int64
 	Basis, Memo, Actor                            string
 	Lines                                         []iapJournalLine
+	// Strict면 발생 시각의 달이 닫혀 있을 때 다른 달로 옮기지 않고 errIAPPeriodClosed를 준다(사람이 적는 조정 분개는 고른 달에만 들어간다)
+	Strict bool
 }
+
+// errIAPPeriodClosed는 닫힌 달에 적으려 했다는 뜻이다(Strict 분개).
+var errIAPPeriodClosed = apiError{409, "ledger_period_closed", "닫힌 달이에요. 그 달을 다시 열거나 열린 달에 적어 주세요"}
 
 // iapLedgerAccounts는 줄에 쓸 수 있는 계정이다(마이그레이션의 CHECK와 같다).
 var iapLedgerAccounts = map[string]bool{
@@ -356,6 +344,9 @@ func (s *Kit) iapInsertJournal(ctx context.Context, tx pgx.Tx, e iapJournalEntry
 	}
 	var originArg any
 	if !period.Equal(origin) {
+		if e.Strict {
+			return 0, false, errIAPPeriodClosed
+		}
 		originArg = origin
 	}
 	var reverses any
@@ -571,13 +562,17 @@ func refundLines(bal map[string]int64) []iapJournalLine {
 // iapLedgerFillResult는 채우기 한 번의 결과다.
 type iapLedgerFillResult struct {
 	Purchases, Fees, Refunds, Reversals int
+	Recognitions                        int // 환불 분개 직전에 적은 수익 인식 분개(recognize.go)
 	Failed                              int
 }
 
-func (r iapLedgerFillResult) posted() int { return r.Purchases + r.Fees + r.Refunds + r.Reversals }
+func (r iapLedgerFillResult) posted() int {
+	return r.Purchases + r.Fees + r.Refunds + r.Reversals + r.Recognitions
+}
 
 // iapLedgerFill은 원장에 있는데 장부에 없는 분개를 채운다. 다시 돌려도 안전하다(이미 적힌 사건은 건너뛴다).
-// 순서: 구매 → 수수료 → 환불 → 환불 되돌림(앞 분개가 있어야 뒤 분개의 잔액을 안다). 한 쪽은 iapLedgerBatch줄이고
+// 순서: 구매 → 수수료 → 환불 → 환불 되돌림(앞 분개가 있어야 뒤 분개의 잔액을 안다). 끝난 달의 수익 인식은 iapLedgerRecognize가 따로 하고,
+// 환불 단계는 환불 분개 직전에 그 거래의 인식(환불 시각 전에 끝난 달까지)을 같은 트랜잭션에서 먼저 적는다. 한 쪽은 iapLedgerBatch줄이고
 // ctx가 끝날 때까지 다음 쪽으로 넘어간다(번호 순 keyset이라 실패하는 줄이 앞을 막지 않는다). 남은 것은 다음 바퀴에 한다.
 // 줄 하나의 실패는 세고 넘어간다. 돌려주는 오류는 첫 실패다.
 func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
@@ -586,6 +581,7 @@ func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
 	if err != nil {
 		return res, err
 	}
+	now := s.ledgerNow()
 	var firstErr error
 	keep := func(e error) {
 		if e != nil {
@@ -663,6 +659,11 @@ func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
 					if err != nil || open != 0 {
 						return false, err
 					}
+					// 환불 시각 전에 끝난 달의 인식을 먼저 적는다. 그래야 아래 잔액의 revenue가 "환불 때까지 인식한 금액 R"이다
+					recognized, err := s.iapPostRecognition(ctx, tx, cfg, r.Route, r.TxnID, now)
+					if err != nil {
+						return false, err
+					}
 					bal, err := iapTxnBalances(ctx, tx, r.Route, r.TxnID)
 					if err != nil {
 						return false, err
@@ -680,6 +681,9 @@ func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
 						Route: r.Route, TransactionID: r.TxnID, ProductID: cur.ProductID, PurchaseKind: cur.Kind,
 						Country: cur.Country, Currency: cur.Currency, OccurredAt: at, Lines: lines,
 					})
+					if posted && err == nil {
+						res.Recognitions += recognized // 커밋이 실패하면 함께 되돌려지지만 수는 세어진다(로그용 수라 괜찮다)
+					}
 					return posted, err
 				})
 			},
@@ -699,7 +703,7 @@ func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
 					if err != nil || open == 0 {
 						return false, err
 					}
-					_, posted, err := s.iapReverseJournal(ctx, tx, open, time.Now(), "refund reversed at store", "")
+					_, posted, err := s.iapReverseJournal(ctx, tx, open, now, "refund reversed at store", "")
 					return posted, err
 				})
 			},
@@ -799,6 +803,9 @@ type iapLedgerHealth struct {
 	SkippedFree           int                   `json:"skippedFree"`           // 가격이 0이라 적지 않은 운영 거래(무료 체험 등)
 	SkippedNoPrice        int                   `json:"skippedNoPrice"`        // 가격이나 통화를 몰라 적지 않은 운영 거래(구글 주문 조회 실패 등). 가격이 채워지면 적힌다
 	NoCountry             int                   `json:"noCountry"`             // 부가세율이 설정됐는데 나라를 몰라 부가세 줄 없이 적힌 구매 분개
+	RecognitionDue        int                   `json:"recognitionDue"`        // 끝난 달인데 수익 인식 분개가 아직 없는 구독 거래(10분마다 채운다)
+	RecognitionDueStale   int                   `json:"recognitionDueStale"`   // 그 가운데 밀린 달이 끝난 지 1시간이 넘은 것(경보)
+	RecognitionUnknown    int                   `json:"recognitionUnknown"`    // 서비스 기간의 끝을 몰라 인식을 기다리는 구독 거래(유예 중이고 요금제 주기를 모름 등)
 	LastRunAt             *time.Time            `json:"lastRunAt,omitempty"`   // 이 서버가 장부 단계를 마지막으로 돌린 때
 	LastPosted            int                   `json:"lastPosted"`            // 그때 적은 분개 수
 	LastError             string                `json:"lastError,omitempty"`   // 그때의 오류
@@ -881,6 +888,15 @@ func (s *Kit) iapLedgerCheck(ctx context.Context) (iapLedgerHealth, error) {
 	if err = rows.Err(); err != nil {
 		return h, err
 	}
+	// 수익 인식이 밀렸는지(설정이 틀렸으면 장부를 적지 않으니 보지 않는다)
+	if cfgErr == nil {
+		now := s.ledgerNow()
+		st, err := s.iapRecognitionStatus(ctx, s.DB, cfg, now, now.Add(-iapLedgerStaleAfter))
+		if err != nil {
+			return h, err
+		}
+		h.RecognitionDue, h.RecognitionDueStale, h.RecognitionUnknown = st.Due, st.DueStale, st.Unknown
+	}
 	s.iapMu.Lock()
 	if !s.ledgerRunAt.IsZero() {
 		at := s.ledgerRunAt
@@ -888,7 +904,8 @@ func (s *Kit) iapLedgerCheck(ctx context.Context) (iapLedgerHealth, error) {
 	}
 	h.LastPosted, h.LastError = s.ledgerPosted, s.ledgerLastErr
 	s.iapMu.Unlock()
-	h.OK = balanced && cfgErr == nil && h.MissingPurchasesStale == 0 && h.MissingRefundsStale == 0 && h.MissingReversals == 0 && h.Unbalanced == 0 && h.LastError == ""
+	h.OK = balanced && cfgErr == nil && h.MissingPurchasesStale == 0 && h.MissingRefundsStale == 0 && h.MissingReversals == 0 && h.Unbalanced == 0 && h.LastError == "" &&
+		h.RecognitionDueStale == 0
 	return h, nil
 }
 
@@ -898,9 +915,9 @@ func iapLedgerAlerts(h iapLedgerHealth) []iapAlert {
 	if h.Config.Problem != "" {
 		out = append(out, iapAlert{"ledger:config", h.Config.Problem})
 	}
-	if n := h.MissingPurchasesStale + h.MissingRefundsStale + h.MissingReversals; n > 0 {
-		out = append(out, iapAlert{"ledger:missing", fmt.Sprintf("ledger is missing %d journals for over 1h (purchases=%d refunds=%d reversals=%d, see /admin/iap/ledger/health)",
-			n, h.MissingPurchasesStale, h.MissingRefundsStale, h.MissingReversals)})
+	if n := h.MissingPurchasesStale + h.MissingRefundsStale + h.MissingReversals + h.RecognitionDueStale; n > 0 {
+		out = append(out, iapAlert{"ledger:missing", fmt.Sprintf("ledger is missing %d journals for over 1h (purchases=%d refunds=%d reversals=%d recognitions=%d, see /admin/iap/ledger/health)",
+			n, h.MissingPurchasesStale, h.MissingRefundsStale, h.MissingReversals, h.RecognitionDueStale)})
 	}
 	unbalancedTotals := 0
 	for _, t := range h.Totals {
@@ -961,7 +978,8 @@ func (s *Kit) iapLedgerPurge(ctx context.Context, now time.Time) (int64, error) 
 	return n, err
 }
 
-// iapLedgerStage는 정기 처리의 마지막 단계다: 빠진 분개 채우기, 10분마다 완전성 점검과 경보, 하루에 한 번 보관 기간이 지난 분개 지우기.
+// iapLedgerStage는 정기 처리의 마지막 단계다: 빠진 분개 채우기, 10분마다 수익 인식(recognize.go)과 완전성 점검·경보,
+// 하루에 한 번 보관 기간이 지난 분개 지우기.
 // 앞 단계가 남긴 시간 안에서 최대 iapLedgerStageMax만 쓴다. 실패하거나 시간이 넘어도 다른 단계에 영향이 없다:
 // 오류는 정기 처리의 결과 오류로 올리지 않고 로그와 경보로 알리며, 패닉은 이 단계 안에 가둔다. 남은 일은 다음 바퀴에 한다.
 func (s *Kit) iapLedgerStage(jobCtx context.Context, res *iapSweepResult) {
@@ -980,7 +998,23 @@ func (s *Kit) iapLedgerStage(jobCtx context.Context, res *iapSweepResult) {
 	if iapSafely("ledger", func() { fill, fillErr = s.iapLedgerFill(ctx) }) {
 		fillErr = errors.New("panic in ledger fill")
 	}
-	res.Journaled = fill.posted()
+	// 수익 인식(끝난 달만이라 10분마다). 채우기가 시간을 다 썼으면 다음 바퀴에 한다
+	s.iapMu.Lock()
+	recog := now.Sub(s.ledgerRecogAt) >= iapLedgerRecogEvery && ctx.Err() == nil
+	s.iapMu.Unlock()
+	var recognized int
+	var recogErr error
+	if recog {
+		if iapSafely("ledger recognition", func() { recognized, recogErr = s.iapLedgerRecognize(ctx) }) {
+			recogErr = errors.New("panic in ledger recognition")
+		}
+		if ctx.Err() == nil { // 끝까지 돌았을 때만 다음 10분을 기다린다(시간이 모자랐으면 다음 바퀴에 이어서)
+			s.iapMu.Lock()
+			s.ledgerRecogAt = now
+			s.iapMu.Unlock()
+		}
+	}
+	res.Journaled = fill.posted() + recognized
 	errText := ""
 	if fillErr != nil && jobCtx.Err() == nil {
 		errText = fmt.Sprintf("%d failed, first: %v", fill.Failed, fillErr)
@@ -988,11 +1022,17 @@ func (s *Kit) iapLedgerStage(jobCtx context.Context, res *iapSweepResult) {
 			errText = "" // 단계 시간이 다 된 것은 실패가 아니다. 다음 바퀴에 이어서 한다
 		}
 	}
+	if recogErr != nil && ctx.Err() == nil {
+		if errText != "" {
+			errText += "; "
+		}
+		errText += recogErr.Error()
+	}
 	s.iapMu.Lock()
 	if errText != "" && errText != s.ledgerLastErr {
 		log.Printf("iap ledger fill: %s", errText) // 같은 오류가 이어지면 다시 적지 않는다(경보가 한 시간마다 알린다)
 	}
-	s.ledgerRunAt, s.ledgerPosted, s.ledgerLastErr = now, fill.posted(), errText
+	s.ledgerRunAt, s.ledgerPosted, s.ledgerLastErr = now, fill.posted()+recognized, errText
 	check := now.Sub(s.ledgerCheckedAt) >= iapLedgerCheckEvery
 	if check {
 		s.ledgerCheckedAt = now
