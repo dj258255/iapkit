@@ -272,6 +272,16 @@ var iapLedgerAccounts = map[string]bool{
 	"store_fee": true, "cash": true, "fx_difference": true, "adjustment": true,
 }
 
+// iapLedgerNormal은 계정의 성격(잔액이 보통 서는 쪽)이다. 자산·비용은 debit, 부채·수익은 credit.
+// 보여 주기만 한다. 잔액의 부호는 계정과 상관없이 늘 차변 − 대변이다(시산표와 같다).
+//   - refunds는 수익 차감 계정이라 debit
+//   - fx_difference(환차)는 손실 쪽 비용으로 보고 debit. 이익이 크면 잔액이 음수가 된다
+//   - adjustment는 조정 분개의 상대 계정(임시 계정)이라 성격이 없지만 debit으로 둔다
+var iapLedgerNormal = map[string]string{
+	"store_receivable": "debit", "cash": "debit", "store_fee": "debit", "refunds": "debit", "fx_difference": "debit", "adjustment": "debit",
+	"deferred_revenue": "credit", "vat_payable": "credit", "revenue": "credit",
+}
+
 // check는 넣기 전에 분개의 모양을 본다. DB도 같은 것을 막지만(CHECK, 합 0 트리거) 여기서 먼저 알기 쉬운 오류를 준다.
 func (e iapJournalEntry) check() error {
 	if e.Key == "" || e.Kind == "" || e.OccurredAt.IsZero() || len(e.Currency) != 3 {
