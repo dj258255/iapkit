@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/dj258255/iapkit/iap"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/dj258255/iapkit/iap"
 )
 
 // 결제 테이블(V21)을 읽고 쓰는 함수들. 지급 판단은 여기서 하지 않는다. 부르는 쪽이 스토어 조회와 iap.Check를 끝낸 뒤 부른다.
@@ -260,16 +260,21 @@ func iapRecordPurchase(ctx context.Context, q dbtx, user userID, kind iap.Kind, 
 		account = ""
 	}
 	key, order := iapTransactionKey(kind, p), iapOrderID(kind, p)
+	var periodStart, periodEnd *time.Time
+	if kind == iap.KindSubscription && !p.ServicePeriodStart.IsZero() && p.ServicePeriodEnd.After(p.ServicePeriodStart) {
+		periodStart, periodEnd = &p.ServicePeriodStart, &p.ServicePeriodEnd
+	}
 	tag, err := q.Exec(ctx, `INSERT INTO iap_purchases
-		(route,transaction_id,original_id,user_id,account_token,product_id,kind,env,state,purchased_at,currency,price_milli,country,confirmed_at,target,order_id,offer_kind)
+		(route,transaction_id,original_id,user_id,account_token,product_id,kind,env,state,purchased_at,currency,price_milli,country,confirmed_at,target,order_id,offer_kind,
+		 service_period_start,service_period_end)
 		VALUES($1,$2,$3,$4,nullif($5,'')::uuid,$6,$7,$8,'paid',$9,nullif($10,''),nullif($11,0),nullif($12,''),CASE WHEN $13 THEN now() END,
 			-- 주인 없이 넣는 거래(결제한 계정이 탈퇴)는 주지 않은 거래라 대상을 비운다(NULL). $16이 "주인 없음"이다
 			CASE WHEN $7='product' AND ($16 OR $14) THEN NULL
 			     WHEN $7='product' THEN '' END,
-			nullif($15,''), nullif($17::text,''))
+			nullif($15,''), nullif($17::text,''), $18, $19)
 		ON CONFLICT (route,transaction_id) DO NOTHING`,
 		string(p.Route), key, p.OriginalTransactionID, user, account, p.ProductID, string(kind), string(p.Env),
-		p.PurchasedAt, p.Currency, p.PriceMilli, p.Country, p.Acknowledged, targeted, order, user.none(), p.OfferKind)
+		p.PurchasedAt, p.Currency, p.PriceMilli, p.Country, p.Acknowledged, targeted, order, user.none(), p.OfferKind, periodStart, periodEnd)
 	if err != nil {
 		return false, err
 	}
@@ -297,6 +302,14 @@ func iapRecordPurchase(ctx context.Context, q dbtx, user userID, kind iap.Kind, 
 		if _, err = q.Exec(ctx, `UPDATE iap_purchases SET currency=$3, price_milli=$4, updated_at=now()
 			WHERE route=$1 AND transaction_id=$2 AND price_milli IS NULL`,
 			string(p.Route), iapTransactionKey(kind, p), p.Currency, p.PriceMilli); err != nil {
+			return false, err
+		}
+	}
+	// 기간이 없던 거래를 스토어에서 다시 확인하면 한 번 채운다. 이미 기록한 기간은 보존한다.
+	if periodStart != nil {
+		if _, err = q.Exec(ctx, `UPDATE iap_purchases SET service_period_start=$3, service_period_end=$4
+			WHERE route=$1 AND transaction_id=$2 AND kind='subscription' AND service_period_start IS NULL`,
+			string(p.Route), key, periodStart, periodEnd); err != nil {
 			return false, err
 		}
 	}

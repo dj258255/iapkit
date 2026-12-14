@@ -163,7 +163,7 @@ func fromApple(t *api.JWSTransaction) Purchase {
 	if t.RevocationDate != 0 {
 		state = StateRevoked
 	}
-	return Purchase{
+	p := Purchase{
 		Route:                 RouteApple,
 		State:                 state,
 		Acknowledged:          true,
@@ -181,6 +181,10 @@ func fromApple(t *api.JWSTransaction) Purchase {
 		Country:               Country(t.Storefront),
 		OfferKind:             appleOfferKind(t.OfferType, t.OfferDiscountType),
 	}
+	if t.Type == api.AutoRenewable && !p.PurchasedAt.IsZero() && p.ExpiresAt.After(p.PurchasedAt) {
+		p.ServicePeriodStart, p.ServicePeriodEnd = p.PurchasedAt, p.ExpiresAt
+	}
+	return p
 }
 
 // appleOfferKind는 거래의 혜택 값(offerType, offerDiscountType)을 우리 값으로 줄인다. 혜택이 없으면 빈 값이다.
