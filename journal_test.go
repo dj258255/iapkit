@@ -408,6 +408,91 @@ func TestLedgerFill(t *testing.T) {
 	}
 }
 
+func TestLedgerFeeBackfillDoesNotStarveRefunds(t *testing.T) {
+	ctx, db := iapSchemaDB(t, "fee_backfill")
+	if _, err := db.Exec(ctx, `CREATE TABLE users (id BIGSERIAL PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	user := iapTestUser(t, ctx, db)
+	const bought = "2046-01-10T00:00:00Z"
+	const revoked = "2046-02-01T00:00:00Z"
+	ledgerInsert(t, ctx, db, user, ledgerRow{txn: "early", country: "KR", price: 1_000_000, at: bought})
+	for i := 1; i < iapLedgerBatch; i++ {
+		ledgerInsert(t, ctx, db, user, ledgerRow{txn: fmt.Sprintf("ignored-%d", i), price: 1_000_000, at: bought})
+	}
+	ledgerInsert(t, ctx, db, user, ledgerRow{txn: "later", country: "JP", price: 1_000_000, at: bought})
+	ledgerInsert(t, ctx, db, user, ledgerRow{txn: "charged", country: "US", price: 1_000_000, at: bought, revoked: revoked, archived: true})
+	ledgerInsert(t, ctx, db, user, ledgerRow{txn: "uncharged", country: "CA", price: 1_000_000, at: bought, revoked: revoked})
+
+	first, cancel := context.WithCancel(ctx)
+	defer cancel()
+	changed := false
+	k := iapTestKit(db, WithAccounting(Accounting{FeeRate: func(in FeeInput) int {
+		switch in.Country {
+		case "JP":
+			// 첫 바퀴에 수수료 탐색이 다음 쪽까지 가면 작업 시간이 소진된 상황을 재현한다.
+			if !changed {
+				cancel()
+			}
+			return 3000
+		case "US":
+			return 3000
+		case "KR", "CA":
+			if changed {
+				return 1500
+			}
+		}
+		return 0
+	}}))
+	fill := func(ctx context.Context) iapLedgerFillResult {
+		t.Helper()
+		res, err := k.iapLedgerFill(ctx)
+		if err != nil {
+			t.Fatalf("채우기: %+v, %v", res, err)
+		}
+		return res
+	}
+	if res := fill(first); res.Refunds != 2 || res.Fees != 1 {
+		t.Fatalf("첫 바퀴에 환불 둘과 해당 수수료 하나를 기록해야 함: %+v", res)
+	}
+	refund, ok := ledgerGet(t, ctx, db, "refund:apple:charged:1")
+	if !ok || !sameLines(refund.lines, map[string]int64{"refunds": 1_000_000, "store_fee": -300_000, "store_receivable": -700_000}) {
+		t.Fatalf("보관 거래의 환불이 수수료를 되돌리지 않음: %+v", refund)
+	}
+	refund, ok = ledgerGet(t, ctx, db, "refund:apple:uncharged:1")
+	if !ok || !sameLines(refund.lines, map[string]int64{"refunds": 1_000_000, "store_receivable": -1_000_000}) {
+		t.Fatalf("수수료가 0인 거래의 환불 잔액: %+v", refund)
+	}
+	changed = true
+	fill(ctx)
+	if _, ok := ledgerGet(t, ctx, db, "fee:apple:later"); !ok {
+		t.Fatal("다음 바퀴에 뒷쪽 거래의 수수료를 이어서 채워야 함")
+	}
+	fill(ctx)
+	if fee, ok := ledgerGet(t, ctx, db, "fee:apple:early"); !ok || fee.lines["store_fee"] != 150_000 {
+		t.Fatalf("탐색이 처음으로 돌아오면 새 수수료율을 적용해야 함: %+v", fee)
+	}
+	if _, ok := ledgerGet(t, ctx, db, "fee:apple:uncharged"); ok {
+		t.Fatal("이미 환불된 거래에 뒤늦은 수수료가 남음")
+	}
+	if _, err := db.Exec(ctx, `UPDATE iap_purchases SET state='paid', revoked_at=NULL WHERE transaction_id='uncharged'`); err != nil {
+		t.Fatal(err)
+	}
+	if res := fill(ctx); res.Reversals != 1 {
+		t.Fatalf("환불 되돌림 누락: %+v", res)
+	}
+	fill(ctx)
+	if fee, ok := ledgerGet(t, ctx, db, "fee:apple:uncharged"); !ok || fee.lines["store_fee"] != 150_000 {
+		t.Fatalf("환불을 되돌린 거래의 수수료가 누락됨: %+v", fee)
+	}
+	if res := fill(ctx); res.posted() != 0 {
+		t.Fatalf("재실행이 분개를 중복 기록함: %+v", res)
+	}
+}
+
 // 합 0 트리거: 균형 분개는 커밋되고, 불균형·줄 없는 머리·줄 하나 지우기는 커밋에서 거부된다(INSERT가 아니라 Commit이 실패한다)
 func TestLedgerBalanceTrigger(t *testing.T) {
 	ctx, db := iapTestDB(t)

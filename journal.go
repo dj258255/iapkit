@@ -46,7 +46,7 @@ type Accounting struct {
 	// VATRounding은 부가세를 통화의 최소 단위(원, 센트)로 맞추는 방법이다. 기본은 내림(RoundDown)
 	VATRounding Rounding
 	// FeeRate는 거래 하나의 스토어 수수료율(만분율, 30% = 3000)을 준다. nil이면 수수료 분개가 없다. 0을 주면 그 거래는 수수료 분개를 만들지 않는다
-	// (그런 거래는 매 바퀴 다시 살핀다). 같은 거래에는 늘 같은 값을 줘야 한다(한 번 적은 수수료는 고치지 않는다)
+	// (수수료 탐색이 처음으로 돌아오면 다시 살핀다). 같은 거래에는 늘 같은 값을 줘야 한다(한 번 적은 수수료는 고치지 않는다)
 	FeeRate func(FeeInput) int
 	// FeeOnNet이면 수수료를 부가세를 뺀 금액(P − V)에 매긴다. 기본은 소비자 가격(P)에 매긴다.
 	// 어느 쪽이 맞는지는 스토어 계약과 정산 보고서로 확인한다(확인 못 함). 수수료는 추정값이고 정산 대사가 차액을 맞춘다
@@ -100,6 +100,7 @@ const (
 
 const (
 	iapLedgerBatch      = 500              // 채우기 한 쪽의 줄 수
+	iapLedgerFeeMax     = 5 * time.Second  // 일반 수수료 탐색에 쓰는 시간 상한
 	iapLedgerCheckEvery = 10 * time.Minute // 건강 점검과 경보
 	iapLedgerStaleAfter = time.Hour        // 이보다 오래 빠져 있으면 경보(그 전은 다음 바퀴가 채운다)
 )
@@ -458,6 +459,15 @@ func iapScanLedgerRows(rows pgx.Rows) ([]iapLedgerRow, error) {
 
 const iapLedgerRowCols = `src.id, src.route, src.transaction_id, src.product_id, src.kind, src.state, src.country, src.currency, src.price_milli, src.purchased_at, src.revoked_at`
 
+func (s *Kit) iapLedgerCandidates(ctx context.Context, where string, after int64) ([]iapLedgerRow, error) {
+	rows, err := s.DB.Query(ctx, `SELECT `+iapLedgerRowCols+` FROM `+iapLedgerSource+` src
+		WHERE `+iapLedgerPostable+` AND src.id > $1 AND `+where+` ORDER BY src.id LIMIT $2`, after, iapLedgerBatch)
+	if err != nil {
+		return nil, err
+	}
+	return iapScanLedgerRows(rows)
+}
+
 // iapLedgerReread는 잠근 뒤 거래를 다시 읽는다(고른 뒤 환불되거나 되돌려졌을 수 있다).
 func iapLedgerReread(ctx context.Context, q dbtx, route, txn string) (iapLedgerRow, bool, error) {
 	rows, err := q.Query(ctx, `SELECT `+iapLedgerRowCols+` FROM `+iapLedgerSource+` src
@@ -520,6 +530,96 @@ func (c *iapLedgerConfig) feeEntry(r iapLedgerRow, vat int64) (iapJournalEntry, 
 		Country: r.Country, Currency: r.Currency, OccurredAt: r.PurchasedAt, Memo: fmt.Sprintf("fee %dbp", rate),
 		Lines: []iapJournalLine{{Account: "store_fee", Debit: f}, {Account: "store_receivable", Credit: f}},
 	}, true
+}
+
+// 이미 잠근 거래에 수수료 분개를 넣는다. 부가세는 해당 구매 분개의 값을 쓴다.
+func (s *Kit) iapLedgerInsertFee(ctx context.Context, tx pgx.Tx, cfg *iapLedgerConfig, r iapLedgerRow) (bool, error) {
+	if cfg.fee == nil {
+		return false, nil
+	}
+	var vat int64
+	err := tx.QueryRow(ctx, `SELECT coalesce(sum(l.credit_milli), 0)::bigint FROM iap_journal j
+		LEFT JOIN iap_journal_lines l ON l.journal_id=j.id AND l.account='vat_payable'
+		WHERE j.event_key=$1 AND NOT EXISTS (SELECT 1 FROM iap_journal f WHERE f.event_key=$2) GROUP BY j.id`,
+		iapPurchaseKey(r.Route, r.TxnID), iapFeeKey(r.Route, r.TxnID)).Scan(&vat)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	e, ok := cfg.feeEntry(r, vat)
+	if !ok {
+		return false, nil
+	}
+	_, posted, err := s.iapInsertJournal(ctx, tx, e)
+	return posted, err
+}
+
+// iapLedgerPostFee는 환불과 같은 거래 잠금을 쓴다.
+func (s *Kit) iapLedgerPostFee(ctx context.Context, cfg *iapLedgerConfig, r iapLedgerRow) (bool, error) {
+	return s.iapLedgerTx(ctx, r.Route, r.TxnID, func(tx pgx.Tx) (bool, error) {
+		if _, open, err := iapTxnRefunds(ctx, tx, r.Route, r.TxnID); err != nil || open != 0 {
+			return false, err
+		}
+		cur, ok, err := iapLedgerReread(ctx, tx, r.Route, r.TxnID)
+		if err != nil || !ok {
+			return false, err
+		}
+		return s.iapLedgerInsertFee(ctx, tx, cfg, cur)
+	})
+}
+
+const iapLedgerOpenRefund = `EXISTS (SELECT 1 FROM iap_journal r WHERE r.route = src.route AND r.transaction_id = src.transaction_id AND r.kind = 'refund'
+	AND NOT EXISTS (SELECT 1 FROM iap_journal v WHERE v.reverses_id = r.id))`
+
+// 수수료 시도에 부모 작업의 남은 시간 중 1/4까지만 쓰고 다음 단계에 시간을 남긴다.
+func iapLedgerFeeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	budget := iapLedgerFeeMax
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)/4)
+	}
+	return context.WithTimeout(ctx, budget)
+}
+
+// iapLedgerFillFees는 한 번에 한 쪽을 본다. 끝까지 보면 처음으로 돌아가 이전에 수수료가 0이던 거래도 다시 살핀다.
+// 환불 대상은 환불 단계에서 따로 시도한다. 다른 채우기가 탐색 중이면 기다리지 않고 환불 단계로 넘어간다.
+func (s *Kit) iapLedgerFillFees(ctx context.Context, cfg *iapLedgerConfig, keep func(error)) int {
+	if cfg.fee == nil || !s.ledgerFeeMu.TryLock() {
+		return 0
+	}
+	defer s.ledgerFeeMu.Unlock()
+	ctx, cancel := iapLedgerFeeContext(ctx)
+	defer cancel()
+	list, err := s.iapLedgerCandidates(ctx, `src.state <> 'revoked'
+		AND EXISTS (SELECT 1 FROM iap_journal j WHERE j.event_key = 'purchase:' || src.route || ':' || src.transaction_id)
+		AND NOT EXISTS (SELECT 1 FROM iap_journal j WHERE j.event_key = 'fee:' || src.route || ':' || src.transaction_id)
+		AND NOT `+iapLedgerOpenRefund, s.ledgerFeeAfter)
+	if err != nil {
+		if ctx.Err() == nil {
+			keep(err)
+		}
+		return 0
+	}
+	var fees int
+	for _, r := range list {
+		if ctx.Err() != nil {
+			return fees
+		}
+		// 잠금이나 오류로 오래 걸린 거래는 다음 탐색에서 다시 보고, 이번에는 뒤의 거래로 진행한다.
+		s.ledgerFeeAfter = r.ID
+		posted, err := s.iapLedgerPostFee(ctx, cfg, r)
+		if err != nil && ctx.Err() == nil {
+			keep(fmt.Errorf("fee route=%s id=%d: %w", r.Route, r.ID, err))
+		}
+		if posted {
+			fees++
+		}
+	}
+	if len(list) < iapLedgerBatch {
+		s.ledgerFeeAfter = 0
+	}
+	return fees
 }
 
 // iapTxnRefunds는 그 거래의 환불 분개 수와, 되돌려지지 않은 환불 분개(있으면)의 번호다.
@@ -609,10 +709,10 @@ func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
 		}
 	}
 	type step struct {
-		where string
-		post  func(r iapLedgerRow) (bool, error)
-		n     *int
-		off   bool
+		where  string
+		post   func(r iapLedgerRow) (bool, error)
+		before func()
+		n      *int
 	}
 	steps := []step{
 		{ // 구매 분개가 없는 거래
@@ -630,50 +730,25 @@ func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
 			},
 			n: &res.Purchases,
 		},
-		{ // 구매 분개는 있고 수수료 분개가 없는 거래(수수료율 설정이 있을 때만)
-			where: `EXISTS (SELECT 1 FROM iap_journal j WHERE j.event_key = 'purchase:' || src.route || ':' || src.transaction_id)
-				AND NOT EXISTS (SELECT 1 FROM iap_journal j WHERE j.event_key = 'fee:' || src.route || ':' || src.transaction_id)`,
-			post: func(r iapLedgerRow) (bool, error) {
-				return s.iapLedgerTx(ctx, r.Route, r.TxnID, func(tx pgx.Tx) (bool, error) {
-					// 환불이 이미 적혔으면 적지 않는다. 그 환불은 수수료 잔액 0으로 적혔으니 지금 적으면 되돌리지 못한 수수료가 남는다.
-					// 환불이 되돌려지면 다음 바퀴에 적힌다
-					if _, open, err := iapTxnRefunds(ctx, tx, r.Route, r.TxnID); err != nil || open != 0 {
-						return false, err
-					}
-					cur, ok, err := iapLedgerReread(ctx, tx, r.Route, r.TxnID)
-					if err != nil || !ok {
-						return false, err
-					}
-					// 부가세는 구매 분개에 적힌 값을 쓴다(설정이 그사이 바뀌어도 그 거래의 값으로)
-					var vat int64
-					if err = tx.QueryRow(ctx, `SELECT coalesce(sum(l.credit_milli), 0)::bigint FROM iap_journal j JOIN iap_journal_lines l ON l.journal_id=j.id
-						WHERE j.event_key=$1 AND l.account='vat_payable'`, iapPurchaseKey(r.Route, r.TxnID)).Scan(&vat); err != nil {
-						return false, err
-					}
-					e, ok := cfg.feeEntry(cur, vat)
-					if !ok {
-						return false, nil
-					}
-					_, posted, err := s.iapInsertJournal(ctx, tx, e)
-					return posted, err
-				})
-			},
-			n:   &res.Fees,
-			off: cfg.fee == nil,
-		},
 		{ // 환불됐는데 되돌려지지 않은 환불 분개가 없는 거래
+			before: func() { res.Fees += s.iapLedgerFillFees(ctx, cfg, keep) },
 			where: `src.state = 'revoked'
 				AND EXISTS (SELECT 1 FROM iap_journal j WHERE j.event_key = 'purchase:' || src.route || ':' || src.transaction_id)
-				AND NOT EXISTS (SELECT 1 FROM iap_journal r WHERE r.route = src.route AND r.transaction_id = src.transaction_id AND r.kind = 'refund'
-					AND NOT EXISTS (SELECT 1 FROM iap_journal v WHERE v.reverses_id = r.id))`,
+				AND NOT ` + iapLedgerOpenRefund,
 			post: func(r iapLedgerRow) (bool, error) {
-				return s.iapLedgerTx(ctx, r.Route, r.TxnID, func(tx pgx.Tx) (bool, error) {
+				var feePosted bool
+				posted, err := s.iapLedgerTx(ctx, r.Route, r.TxnID, func(tx pgx.Tx) (bool, error) {
 					cur, ok, err := iapLedgerReread(ctx, tx, r.Route, r.TxnID)
 					if err != nil || !ok || cur.State != "revoked" {
 						return false, err
 					}
 					count, open, err := iapTxnRefunds(ctx, tx, r.Route, r.TxnID)
 					if err != nil || open != 0 {
+						return false, err
+					}
+					// 일반 수수료 탐색과 무관하게 이 거래의 수수료를 환불과 같은 트랜잭션에서 먼저 적는다.
+					feePosted, err = s.iapLedgerInsertFee(ctx, tx, cfg, cur)
+					if err != nil {
 						return false, err
 					}
 					// 환불 시각 전에 끝난 달의 인식을 먼저 적는다. 그래야 아래 잔액의 revenue가 "환불 때까지 인식한 금액 R"이다
@@ -703,13 +778,15 @@ func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
 					}
 					return posted, err
 				})
+				if err == nil && posted && feePosted {
+					res.Fees++
+				}
+				return posted, err
 			},
 			n: &res.Refunds,
 		},
 		{ // 환불이 되돌려진 거래(애플): 되돌려지지 않은 환불 분개가 있는데 거래는 paid
-			where: `src.state = 'paid'
-				AND EXISTS (SELECT 1 FROM iap_journal r WHERE r.route = src.route AND r.transaction_id = src.transaction_id AND r.kind = 'refund'
-					AND NOT EXISTS (SELECT 1 FROM iap_journal v WHERE v.reverses_id = r.id))`,
+			where: `src.state = 'paid' AND ` + iapLedgerOpenRefund,
 			post: func(r iapLedgerRow) (bool, error) {
 				return s.iapLedgerTx(ctx, r.Route, r.TxnID, func(tx pgx.Tx) (bool, error) {
 					cur, ok, err := iapLedgerReread(ctx, tx, r.Route, r.TxnID)
@@ -728,18 +805,12 @@ func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
 		},
 	}
 	for _, st := range steps {
-		if st.off {
-			continue
+		if st.before != nil {
+			st.before()
 		}
 		var cursor int64
 		for ctx.Err() == nil {
-			rows, err := s.DB.Query(ctx, `SELECT `+iapLedgerRowCols+` FROM `+iapLedgerSource+` src
-				WHERE `+iapLedgerPostable+` AND src.id > $1 AND `+st.where+` ORDER BY src.id LIMIT $2`, cursor, iapLedgerBatch)
-			if err != nil {
-				keep(err)
-				break
-			}
-			list, err := iapScanLedgerRows(rows)
+			list, err := s.iapLedgerCandidates(ctx, st.where, cursor)
 			if err != nil {
 				keep(err)
 				break
