@@ -396,9 +396,9 @@ kit.AdminName = func(r *http.Request) string { return myAdminName(r) } // 마감
 
 1. `GET /admin/iap/ledger/health`가 `ok: true`인지 본다. 빠진 분개(`missingPurchases`, `missingRefunds`, `missingReversals`, `recognitionDue` 등)가 있으면 정기 대조가 채울 때까지 기다리거나 원인을 고친다
 2. `GET /admin/iap/ledger/trial-balance?period=YYYY-MM`으로 시산표를 본다. `balanced`가 true여야 한다(통화마다 차변 합 = 대변 합)
-3. `GET /admin/iap/ledger/summary`, `GET /admin/iap/ledger/deferred`로 매출, 환불, 수수료, 선수수익 잔액을 본다. 총액 방식과 순액 방식을 둘 다 준다(어느 쪽으로 신고할지는 세무사 확인 항목)
+3. `GET /admin/iap/ledger/summary`, `GET /admin/iap/ledger/deferred`로 매출, 환불, 수수료, 선수수익 잔액을 본다. 요약은 총액 방식과 순액 방식을 둘 다 주며 `basis=estimated`(추정) 또는 `basis=confirmed`(확정)를 붙이면 해당 분개의 금액과 이월만 보여 준다. 조정 분개도 그 분개의 `basis`에 따라 집계한다.
 4. 고칠 것이 있으면 `POST /admin/iap/ledger/adjustments`로 열린 달에 조정 분개를 적는다(사유 필수, 합 0)
-5. `POST /admin/iap/ledger/periods/YYYY-MM/close`. 앞 달이 모두 닫혀 있고 그 달까지의 분개가 다 적혔을 때만 닫힌다(빠졌으면 `409 ledger_not_ready`와 `missing`). 닫는 순간의 시산표가 남는다
+5. `GET /admin/iap/ledger/periods/YYYY-MM/check`로 끝난 달까지의 미기록 분개 수(`missing`)를 읽을 수 있다. `POST /admin/iap/ledger/periods/YYYY-MM/close`는 앞 달이 모두 닫혀 있고 그 달까지의 분개가 다 적혔을 때 닫는다(빠졌으면 `409 ledger_not_ready`와 `missing`). 닫는 순간의 시산표가 남는다.
 6. 다른 사람이 원본 자료(스토어 보고서, 정산 대사 결과)와 견준 뒤 `POST /admin/iap/ledger/periods/YYYY-MM/review`
 7. 회계 프로그램에 옮길 때는 `GET /admin/iap/ledger/export?period=YYYY-MM&kind=totals|lines`(CSV, UTF-8 BOM)
 

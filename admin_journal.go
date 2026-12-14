@@ -25,6 +25,7 @@ import (
 //   - GET  /admin/iap/ledger/summary                달마다 총액 방식과 순액 방식 숫자
 //   - GET  /admin/iap/ledger/deferred               이연수익 표(결제한 달 × 인식하는 달, 앞으로의 일정 포함)
 //   - GET  /admin/iap/ledger/periods                달 목록과 마감 기록(period.go)
+//   - GET  /admin/iap/ledger/periods/{period}/check 끝난 달의 미기록 분개 수(period.go)
 //   - POST /admin/iap/ledger/periods/{period}/close, /reopen, /review (period.go)
 //   - GET  /admin/iap/ledger/export                 CSV(UTF-8 BOM)
 //   - POST /admin/iap/ledger/adjustments            사람이 적는 조정 분개
@@ -41,6 +42,7 @@ func (s *Kit) routeIAPLedger(m *http.ServeMux) {
 	m.HandleFunc("GET /admin/iap/ledger/summary", s.wrap(s.iapAdminLedgerSummary))
 	m.HandleFunc("GET /admin/iap/ledger/deferred", s.wrap(s.iapAdminDeferred))
 	m.HandleFunc("GET /admin/iap/ledger/periods", s.wrap(s.iapAdminPeriods))
+	m.HandleFunc("GET /admin/iap/ledger/periods/{period}/check", s.wrap(s.iapAdminPeriodCheck))
 	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/close", s.wrap(s.iapAdminPeriodAction("close")))
 	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/reopen", s.wrap(s.iapAdminPeriodAction("reopen")))
 	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/review", s.wrap(s.iapAdminPeriodAction("review")))
@@ -234,6 +236,7 @@ func (s *Kit) iapLedgerMonths(r *http.Request, cfg *iapLedgerConfig) (from, to t
 // iapAdminLedgerSummary는 달마다의 요약이다. GET /admin/iap/ledger/summary?[from=YYYY-MM&to=YYYY-MM] (기본 지금 달까지 12달, 최대 120달)
 //
 // 분개의 적힌 달(period) 기준이다. 금액은 1/1000 단위이고 통화별로 따로다(환산하지 않는다).
+// basis=estimated 또는 confirmed로 거르면 조회 범위 이전의 이월 금액에도 같은 조건을 적용한다.
 //   - billingsMilli: 결제 총액(구매 분개의 받을 돈, 부가세 포함 소비자가)
 //   - vatMilli: 부가세 예수금의 증감(환불은 뺀다), feeMilli: 수수료(추정, 환불되면 되돌림)
 //   - revenueMilli: 인식한 매출(한 번 사는 상품 + 구독 인식 + 조정), refundsMilli: 인식한 매출의 환불(매출 차감)
@@ -253,6 +256,10 @@ func (s *Kit) iapAdminLedgerSummary(w http.ResponseWriter, r *http.Request) erro
 	if !ok {
 		return bad
 	}
+	basis := r.URL.Query().Get("basis")
+	if basis != "" && basis != "estimated" && basis != "confirmed" {
+		return bad
+	}
 	ctx := r.Context()
 	rows, err := s.DB.Query(ctx, `WITH m AS (
 			SELECT j.period, j.currency,
@@ -266,11 +273,11 @@ func (s *Kit) iapAdminLedgerSummary(w http.ResponseWriter, r *http.Request) erro
 				count(DISTINCT j.id) FILTER (WHERE j.kind = 'purchase') AS purchases,
 				count(DISTINCT j.id) FILTER (WHERE j.kind = 'refund') AS refund_count
 			FROM iap_journal j JOIN iap_journal_lines l ON l.journal_id = j.id
-			WHERE j.period <= $1 GROUP BY 1, 2)
+			WHERE j.period <= $1 AND ($2 = '' OR j.basis = $2) GROUP BY 1, 2)
 		SELECT to_char(period, 'YYYY-MM'), currency, billings, vat, fee, revenue, refunds, deferred, receivable, purchases, refund_count,
 			(sum(deferred) OVER w)::bigint, (sum(receivable) OVER w)::bigint
 		FROM m WINDOW w AS (PARTITION BY currency ORDER BY period)
-		ORDER BY period, currency`, to)
+		ORDER BY period, currency`, to, basis)
 	if err != nil {
 		return err
 	}
@@ -297,7 +304,11 @@ func (s *Kit) iapAdminLedgerSummary(w http.ResponseWriter, r *http.Request) erro
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	writeJSON(w, 200, map[string]any{"timezone": cfg.tz, "from": from.Format("2006-01"), "to": to.Format("2006-01"), "items": items})
+	out := map[string]any{"timezone": cfg.tz, "from": from.Format("2006-01"), "to": to.Format("2006-01"), "items": items}
+	if basis != "" {
+		out["basis"] = basis
+	}
+	writeJSON(w, 200, out)
 	return nil
 }
 

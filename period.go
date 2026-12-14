@@ -375,6 +375,39 @@ type iapPeriodBody struct {
 	Reason string `json:"reason"`
 }
 
+// iapAdminPeriodCheck는 이미 끝난 달을 닫기 전에 빠진 분개 수를 읽는다.
+func (s *Kit) iapAdminPeriodCheck(w http.ResponseWriter, r *http.Request) error {
+	if !s.adminOK(r) {
+		return notFound
+	}
+	p, ok := iapParsePeriod(r.PathValue("period"))
+	if !ok {
+		return bad
+	}
+	cfg, err := s.ledgerConfig()
+	if err != nil {
+		return err
+	}
+	if s.ledgerNow().Before(cfg.monthEnd(p)) {
+		return errLedgerNotEnded
+	}
+	ctx := r.Context()
+	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	missing, err := s.iapCloseCheck(ctx, tx, cfg, p)
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]any{"period": p.Format("2006-01"), "missing": missing})
+	return nil
+}
+
 func (b iapPeriodBody) reason() (string, bool) {
 	r := strings.TrimSpace(b.Reason)
 	return r, len([]rune(r)) <= 500

@@ -139,6 +139,25 @@ func TestLedgerCloseRules(t *testing.T) {
 	}
 	// 빠진 분개: 이 거래의 분개만 DB가 거부하게 해 채우기가 실패하게 한다
 	e.buy(lb{txn: "boom-1", kind: "product", product: "ledger.item", at: "2031-04-20 10:00"})
+	for _, tc := range []struct {
+		period  string
+		missing float64
+	}{
+		{"2031-03", 0},
+		{"2031-04", 1},
+	} {
+		code, out, _ := e.do("GET", "/admin/iap/ledger/periods/"+tc.period+"/check", "", nil)
+		missing, _ := out["missing"].(map[string]any)
+		if code != 200 || out["period"] != tc.period || missing["purchases"] != tc.missing {
+			t.Fatalf("%s 마감 전 점검: %d %v", tc.period, code, out)
+		}
+	}
+	if code, out, _ := e.do("GET", "/admin/iap/ledger/periods/2031-06/check", "", nil); code != 409 || errCode(out) != "ledger_period_not_ended" {
+		t.Fatalf("진행 중인 달 마감 전 점검: %d %v", code, out)
+	}
+	if code, _, _ := e.do("GET", "/admin/iap/ledger/periods/2031-13/check", "", nil); code != 400 {
+		t.Fatalf("잘못된 마감 전 점검 월: %d", code)
+	}
 	if _, err := e.db.Exec(e.ctx, `CREATE FUNCTION ledger_test_boom() RETURNS trigger LANGUAGE plpgsql AS $$
 		BEGIN IF NEW.transaction_id = 'boom-1' THEN RAISE EXCEPTION 'boom'; END IF; RETURN NEW; END $$;
 		CREATE TRIGGER ledger_test_boom BEFORE INSERT ON iap_journal FOR EACH ROW EXECUTE FUNCTION ledger_test_boom();`); err != nil {

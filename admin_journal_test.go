@@ -219,6 +219,36 @@ func TestLedgerAdminPaths(t *testing.T) {
 	if out["kind"] != "adjustment" || out["actor"] != "ops-a" || out["basis"] != "confirmed" || out["memo"] != "4월 수수료 정산 차이(보고서 기준)" || out["purchaseId"] != nil {
 		t.Fatalf("조정 분개: %v", out)
 	}
+	for _, tc := range []struct {
+		basis string
+		fee   int64
+		items int
+	}{
+		{"confirmed", 500_000, 1},
+		{"estimated", 3_300_000, 2},
+		{"", 3_800_000, 2},
+	} {
+		code, out, _ = e.do("GET", "/admin/iap/ledger/summary?from=2031-04&to=2031-04&basis="+tc.basis, "", nil)
+		rows, _ := out["items"].([]any)
+		if code != 200 || len(rows) != tc.items {
+			t.Fatalf("%q 요약: %d %v", tc.basis, code, out)
+		}
+		if tc.basis != "" && out["basis"] != tc.basis || tc.basis == "" && out["basis"] != nil {
+			t.Fatalf("%q 요약 기준: %v", tc.basis, out)
+		}
+		first := rows[0].(map[string]any)
+		if first["currency"] != "KRW" || first["feeMilli"] != float64(tc.fee) {
+			t.Fatalf("%q 요약 수수료: %v", tc.basis, first)
+		}
+	}
+	code, out, _ = e.do("GET", "/admin/iap/ledger/summary?from=2031-05&to=2031-05&basis=estimated", "", nil)
+	rows, _ := out["items"].([]any)
+	if code != 200 || len(rows) != 1 || rows[0].(map[string]any)["receivableEndMilli"] != float64(7_700_000) {
+		t.Fatalf("추정 요약 이월: %d %v", code, out)
+	}
+	if code, _, _ = e.do("GET", "/admin/iap/ledger/summary?basis=guess", "", nil); code != 400 {
+		t.Fatalf("틀린 요약 기준: %d", code)
+	}
 	// 지금 달(requestId 없이): 발생 시각은 지금, 6월
 	if code, out = adj(map[string]any{"currency": "KRW", "reason": "현금 입금 확인", "lines": []map[string]any{{"account": "cash", "debitMilli": 7_700_000}, {"account": "store_receivable", "creditMilli": 7_700_000}}}); code != 201 || out["period"] != "2031-06" {
 		t.Fatalf("지금 달 조정: %d %v", code, out)
