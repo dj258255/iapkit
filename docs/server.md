@@ -388,6 +388,10 @@ kit.AdminName = func(r *http.Request) string { return myAdminName(r) } // 마감
 
 설정이 틀리면(모르는 시간대 등) 장부를 적지 않고 `configProblems`와 경보에 남는다. 설정 없이 올려도 장부는 UTC로 적힌다(부가세·수수료 없이).
 
+스토어별로 수수료 기준을 고르려면 `New`에 `WithFeeBasis(func(FeeInput) FeeBasis)`를 함께 준다. 함수에서 `in.Route`(`apple`, `google`)를 보고 `FeeBasisGross`(소비자가)나 `FeeBasisNet`(부가세를 뺀 금액)을 돌려준다. 함수가 없거나 `FeeBasisDefault`처럼 두 기준 이외의 값을 돌려주면 `Accounting.FeeOnNet`을 따른다. 같은 거래에는 늘 같은 값을 줘야 한다.
+
+장부 건강 응답의 `config.feeOnNet`은 기본 기준을 보여 준다. `config.feeBasisOverride`가 true면 `WithFeeBasis`에 함수가 설정되어 있다.
+
 `Kit.AdminName`이 이름을 주면 검토는 마감한 사람과 다른 사람만 할 수 있다. 이름이 없거나 빈 값이거나 예약된 `admin`이면 모두 `admin`으로 적혀 같은 사람인지 알 수 없고, 검토 응답의 `separationChecked`가 false다.
 
 ### 월 마감 절차

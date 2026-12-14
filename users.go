@@ -73,7 +73,8 @@ type Option func(*options)
 
 type options struct {
 	users      Users
-	accounting *Accounting // 장부 설정(WithAccounting, journal.go). New만 본다
+	accounting *Accounting             // 장부 설정(WithAccounting, journal.go). New만 본다
+	feeBasis   func(FeeInput) FeeBasis // 수수료 기준 설정(WithFeeBasis, journal.go). New만 본다
 }
 
 // WithUsers는 앱의 사용자 테이블을 알려 준다. 기본(users(id))과 다를 때만 준다.

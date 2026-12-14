@@ -48,7 +48,7 @@ type Accounting struct {
 	// FeeRate는 거래 하나의 스토어 수수료율(만분율, 30% = 3000)을 준다. nil이면 수수료 분개가 없다. 0을 주면 그 거래는 수수료 분개를 만들지 않는다
 	// (그런 거래는 매 바퀴 다시 살핀다). 같은 거래에는 늘 같은 값을 줘야 한다(한 번 적은 수수료는 고치지 않는다)
 	FeeRate func(FeeInput) int
-	// FeeOnNet이면 수수료를 부가세를 뺀 금액(P − V)에 매긴다. 기본은 소비자 가격(P)에 매긴다.
+	// FeeOnNet은 WithFeeBasis로 기준을 정하지 않은 거래에 적용한다. true면 부가세를 뺀 금액(P − V), 기본은 소비자 가격(P)이다.
 	// 어느 쪽이 맞는지는 스토어 계약과 정산 보고서로 확인한다(확인 못 함). 수수료는 추정값이고 정산 대사가 차액을 맞춘다
 	FeeOnNet bool
 	// ProductRecognition은 한 번 사는 상품의 매출을 언제 인식하는지다. RecognizeImmediate(기본)면 산 때 revenue로,
@@ -72,7 +72,16 @@ const (
 	RecognizeDeferred  = "deferred"
 )
 
-// FeeInput은 수수료율을 정할 때 보는 거래의 값이다.
+// FeeBasis는 스토어 수수료를 매길 금액의 기준이다.
+type FeeBasis string
+
+const (
+	FeeBasisDefault FeeBasis = ""      // Accounting.FeeOnNet을 따름
+	FeeBasisGross   FeeBasis = "gross" // 소비자 가격
+	FeeBasisNet     FeeBasis = "net"   // 부가세를 뺀 금액
+)
+
+// FeeInput은 수수료율과 수수료 기준을 정할 때 보는 거래의 값이다.
 type FeeInput struct {
 	Route       string // apple, google
 	ProductID   string
@@ -86,6 +95,13 @@ type FeeInput struct {
 // WithAccounting은 장부 설정을 준다(New에만 쓰인다. Migrate는 보지 않는다).
 func WithAccounting(a Accounting) Option {
 	return func(o *options) { o.accounting = &a }
+}
+
+// WithFeeBasis는 추정 수수료의 기준을 정한다(New에만 쓰인다). FeeInput.Route로 스토어를 구분할 수 있다.
+// 함수가 nil이거나 FeeBasisGross와 FeeBasisNet 이외의 값을 주면 Accounting.FeeOnNet을 따른다.
+// 같은 거래에는 늘 같은 값을 줘야 한다.
+func WithFeeBasis(fn func(FeeInput) FeeBasis) Option {
+	return func(o *options) { o.feeBasis = fn }
 }
 
 // 분개 보관 기간의 기본값. 상법 제33조는 상업장부를 10년 보존하게 하고, 그 기간을 장부를 폐쇄한 날부터 센다
@@ -115,6 +131,7 @@ type iapLedgerConfig struct {
 	vatRound         Rounding
 	fee              func(FeeInput) int
 	feeOnNet         bool
+	feeBasis         func(FeeInput) FeeBasis
 	productImmediate bool
 	keepYears        int // 0 이하면 지우지 않는다
 }
@@ -505,9 +522,19 @@ func (c *iapLedgerConfig) feeEntry(r iapLedgerRow, vat int64) (iapJournalEntry, 
 	if c.fee == nil {
 		return iapJournalEntry{}, false
 	}
-	rate := c.fee(FeeInput{Route: r.Route, ProductID: r.ProductID, Kind: r.Kind, Country: r.Country, Currency: r.Currency, PriceMilli: r.Price, PurchasedAt: r.PurchasedAt})
+	in := FeeInput{Route: r.Route, ProductID: r.ProductID, Kind: r.Kind, Country: r.Country, Currency: r.Currency, PriceMilli: r.Price, PurchasedAt: r.PurchasedAt}
+	rate := c.fee(in)
+	onNet := c.feeOnNet
+	if c.feeBasis != nil {
+		switch c.feeBasis(in) {
+		case FeeBasisGross:
+			onNet = false
+		case FeeBasisNet:
+			onNet = true
+		}
+	}
 	base := r.Price
-	if c.feeOnNet {
+	if onNet {
 		base -= vat
 	}
 	f := iapFeeAmount(base, rate, r.Currency)
@@ -837,9 +864,10 @@ type iapLedgerTotal struct {
 
 type iapLedgerHealthConfig struct {
 	Timezone           string         `json:"timezone"`
-	VATRates           map[string]int `json:"vatRates"` // 나라마다 만분율
-	Fee                bool           `json:"fee"`      // 수수료 분개를 적는지
-	FeeOnNet           bool           `json:"feeOnNet"`
+	VATRates           map[string]int `json:"vatRates"`                   // 나라마다 만분율
+	Fee                bool           `json:"fee"`                        // 수수료 분개를 적는지
+	FeeOnNet           bool           `json:"feeOnNet"`                   // 수수료 기준의 기본값
+	FeeBasisOverride   bool           `json:"feeBasisOverride,omitempty"` // 거래별 기준 함수가 설정됐는지
 	ProductRecognition string         `json:"productRecognition"`
 	KeepYears          int            `json:"keepYears"` // 0이면 지우지 않는다
 	Problem            string         `json:"problem,omitempty"`
@@ -858,7 +886,7 @@ func (s *Kit) iapLedgerCheck(ctx context.Context) (iapLedgerHealth, error) {
 		recognition = RecognizeImmediate
 	}
 	h.Config = iapLedgerHealthConfig{Timezone: cfg.tz, VATRates: cfg.vat, Fee: cfg.fee != nil, FeeOnNet: cfg.feeOnNet,
-		ProductRecognition: recognition, KeepYears: cfg.keepYears, Problem: problem}
+		FeeBasisOverride: cfg.feeBasis != nil, ProductRecognition: recognition, KeepYears: cfg.keepYears, Problem: problem}
 	countries := make([]string, 0, len(cfg.vat))
 	for c, r := range cfg.vat {
 		if r > 0 {

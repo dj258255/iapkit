@@ -288,6 +288,85 @@ func TestLedgerAddMonthsClamped(t *testing.T) {
 	}
 }
 
+func TestLedgerFeeBasisFallback(t *testing.T) {
+	row := iapLedgerRow{Route: "apple", Kind: "product", Country: "KR", Currency: "KRW", Price: 11_000_000}
+	for _, c := range []struct {
+		onNet bool
+		basis FeeBasis
+		fee   int64
+	}{
+		{false, FeeBasisDefault, 1_650_000},
+		{true, FeeBasisDefault, 1_500_000},
+		{false, FeeBasisNet, 1_500_000},
+		{true, FeeBasis("unknown"), 1_500_000},
+	} {
+		k := iapTestKit(nil,
+			WithAccounting(Accounting{VATRates: map[string]int{"KR": 1000}, FeeRate: func(FeeInput) int { return 1500 }, FeeOnNet: c.onNet}),
+			WithFeeBasis(func(FeeInput) FeeBasis { return c.basis }),
+		)
+		cfg, err := k.ledgerConfig()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, vat := cfg.purchaseEntry(row)
+		entry, ok := cfg.feeEntry(row, vat)
+		if !ok || len(entry.Lines) != 2 || entry.Lines[0].Debit != c.fee {
+			t.Errorf("FeeOnNet=%t, 기준=%q: 수수료 분개 %+v, 기대 %d", c.onNet, c.basis, entry.Lines, c.fee)
+		}
+	}
+}
+
+func TestLedgerFeeBasisByRoute(t *testing.T) {
+	ctx, db := iapTestDB(t)
+	user := iapTestUser(t, ctx, db)
+	k := iapTestKit(db,
+		WithAccounting(Accounting{
+			VATRates: map[string]int{"KR": 1000},
+			FeeRate:  func(FeeInput) int { return 1500 },
+			FeeOnNet: true,
+		}),
+		WithFeeBasis(func(in FeeInput) FeeBasis {
+			switch in.Route {
+			case "apple":
+				return FeeBasisGross
+			case "google":
+				return FeeBasisNet
+			default:
+				return FeeBasisDefault
+			}
+		}),
+	)
+	cases := []struct {
+		route, txn string
+		fee        int64
+	}{
+		{"apple", iapTestID(t, "apple-gross"), 1_650_000},
+		{"google", iapTestID(t, "google-net"), 1_500_000},
+	}
+	for _, c := range cases {
+		ledgerInsert(t, ctx, db, user, ledgerRow{
+			route: c.route, txn: c.txn, country: "KR", price: 11_000_000, at: "2060-01-10T00:00:00Z",
+		})
+	}
+	if _, err := k.iapLedgerFill(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		j, ok := ledgerGet(t, ctx, db, iapFeeKey(c.route, c.txn))
+		want := map[string]int64{"store_fee": c.fee, "store_receivable": -c.fee}
+		if !ok || !sameLines(j.lines, want) {
+			t.Errorf("%s 수수료 분개: %+v, 기대 %v", c.route, j, want)
+		}
+	}
+	h, err := k.iapLedgerCheck(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !h.Config.Fee || !h.Config.FeeOnNet || !h.Config.FeeBasisOverride {
+		t.Errorf("장부 건강의 수수료 설정: %+v", h.Config)
+	}
+}
+
 // 채우기: 구매·수수료·환불 분개, 멱등, 탈퇴 보관 거래, 샌드박스·가격 0·가격 없음 건너뜀, 환불 되돌림과 다시 환불
 func TestLedgerFill(t *testing.T) {
 	ctx, db := iapTestDB(t)
