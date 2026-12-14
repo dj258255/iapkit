@@ -55,7 +55,7 @@ class MigrationTest {
             e.jdbc().update("INSERT INTO iapkit_schema_history(version, name) VALUES (?,?)", f.version(), f.name());
         }
         new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults()).migrate(); // 이미 적용한 것은 건너뛴다(오류 없음)
-        assertEquals(10, e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
+        assertEquals(files.size(), e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
     }
 
     @Test
@@ -87,7 +87,7 @@ class MigrationTest {
         for (int i = 0; i < 4; i++) fs.add(pool.submit(() -> new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults()).migrate()));
         for (var f : fs) f.get();
         pool.shutdown();
-        assertEquals(10, e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
+        assertEquals(IapMigrator.files().size(), e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
     }
 
     @Test
