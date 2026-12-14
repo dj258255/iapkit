@@ -458,11 +458,11 @@ func (s *Kit) iapAdminLedgerExport(w http.ResponseWriter, r *http.Request) error
 
 // iapAdjustmentBody는 조정 분개 요청이다.
 type iapAdjustmentBody struct {
-	Period    string `json:"period"`    // YYYY-MM. 없으면 지금 달(회계 시간대). 열린 달만, 앞으로의 달은 안 된다
-	Currency  string `json:"currency"`  // ISO 4217 세 글자
-	Reason    string `json:"reason"`    // 필수. 분개의 memo로 남는다
-	Basis     string `json:"basis"`     // estimated(기본) | confirmed(정산 보고서로 확인한 값)
-	RequestID string `json:"requestId"` // 선택. 같은 값으로 다시 보내면 새로 적지 않고 처음 것을 준다(두 번 누름 방지)
+	Period    *string `json:"period"`    // YYYY-MM. 생략하면 지금 달(회계 시간대). 빈 문자열과 앞으로의 달은 안 된다
+	Currency  string  `json:"currency"`  // ISO 4217 세 글자
+	Reason    string  `json:"reason"`    // 필수. 분개의 memo로 남는다
+	Basis     string  `json:"basis"`     // estimated(기본) | confirmed(정산 보고서로 확인한 값)
+	RequestID string  `json:"requestId"` // 선택. 같은 값으로 다시 보내면 새로 적지 않고 처음 것을 준다(두 번 누름 방지)
 	Lines     []struct {
 		Account string `json:"account"`
 		Debit   int64  `json:"debitMilli"`
@@ -475,7 +475,7 @@ var iapCurrencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 // iapAdminAdjustment는 사람이 적는 조정 분개다. POST /admin/iap/ledger/adjustments
 //
 //	본문: {"period", "currency", "reason", "basis", "requestId", "lines": [{"account", "debitMilli", "creditMilli"}]}
-//	  - 사유 필수(500자까지), 줄 2~50개, 줄마다 차변이나 대변 한쪽만 양수, 차변 합 = 대변 합, 계정은 정해진 목록(iapLedgerAccounts)
+//	  - 사유 필수(500자까지), 줄 2~50개, 줄마다 차변이나 대변 한쪽만 양수이고 통화 최소 단위의 배수, 차변 합 = 대변 합, 계정은 정해진 목록(iapLedgerAccounts)
 //	  - 열린 달에만 적는다(닫힌 달이면 409 ledger_period_closed. 다른 달로 옮기지 않는다). 지금 달이면 발생 시각은 지금, 지난 달이면 그 달의 마지막 순간
 //	  - 거래에 묶지 않는다(거래의 잔액으로 환불·인식을 계산하므로, 조정이 그 계산을 흔들지 않게)
 //	응답: 201 {"id", "period", "posted": true} 또는 같은 requestId로 이미 적혔으면 200 {"id", "period", "posted": false}
@@ -509,9 +509,12 @@ func (s *Kit) iapAdminAdjustment(w http.ResponseWriter, r *http.Request) error {
 	now := s.ledgerNow()
 	current := cfg.period(now)
 	p := current
-	if body.Period != "" {
+	if body.Period != nil {
+		if *body.Period == "" {
+			return apiError{400, "ledger_period_empty", "회계 월을 YYYY-MM 형식으로 입력해 주세요"}
+		}
 		var ok bool
-		if p, ok = iapParsePeriod(body.Period); !ok || p.After(current) {
+		if p, ok = iapParsePeriod(*body.Period); !ok || p.After(current) {
 			return bad
 		}
 	}
@@ -520,10 +523,14 @@ func (s *Kit) iapAdminAdjustment(w http.ResponseWriter, r *http.Request) error {
 		occurred = cfg.monthEnd(p).Add(-time.Second)
 	}
 	lines := make([]iapJournalLine, 0, len(body.Lines))
+	unit := iapCurrencyUnit(body.Currency)
 	var d, c int64
 	for _, l := range body.Lines {
 		if !iapLedgerAccounts[l.Account] || l.Debit < 0 || l.Credit < 0 || (l.Debit > 0) == (l.Credit > 0) || l.Debit > iapMaxPrice || l.Credit > iapMaxPrice {
 			return bad
+		}
+		if l.Debit%unit != 0 || l.Credit%unit != 0 {
+			return apiError{400, "ledger_invalid_amount_unit", "차변과 대변 금액을 통화의 최소 단위에 맞춰 입력해 주세요"}
 		}
 		d, c = d+l.Debit, c+l.Credit
 		lines = append(lines, iapJournalLine{Account: l.Account, Debit: l.Debit, Credit: l.Credit})

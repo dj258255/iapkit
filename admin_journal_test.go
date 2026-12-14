@@ -194,7 +194,7 @@ func TestLedgerAdminPaths(t *testing.T) {
 	lines2 := []map[string]any{{"account": "store_fee", "debitMilli": 500_000}, {"account": "store_receivable", "creditMilli": 500_000}}
 	for name, b := range map[string]map[string]any{
 		"사유 없음":    {"currency": "KRW", "lines": lines2},
-		"불균형":      {"currency": "KRW", "reason": "x", "lines": []map[string]any{{"account": "store_fee", "debitMilli": 500}, {"account": "store_receivable", "creditMilli": 400}}},
+		"불균형":      {"currency": "KRW", "reason": "x", "lines": []map[string]any{{"account": "store_fee", "debitMilli": 2_000}, {"account": "store_receivable", "creditMilli": 1_000}}},
 		"모르는 계정":   {"currency": "KRW", "reason": "x", "lines": []map[string]any{{"account": "bonus", "debitMilli": 500}, {"account": "store_receivable", "creditMilli": 500}}},
 		"양쪽 금액":    {"currency": "KRW", "reason": "x", "lines": []map[string]any{{"account": "store_fee", "debitMilli": 500, "creditMilli": 500}, {"account": "store_receivable", "creditMilli": 500}}},
 		"줄 하나":     {"currency": "KRW", "reason": "x", "lines": lines2[:1]},
@@ -233,6 +233,67 @@ func TestLedgerAdminPaths(t *testing.T) {
 	_, _, body = get("/admin/iap/ledger/export?period=2031-06&kind=lines")
 	if !strings.Contains(body, "'=HYPERLINK") {
 		t.Fatalf("수식 칸이 막히지 않음: %s", body)
+	}
+}
+
+func TestLedgerAdjustmentPeriod(t *testing.T) {
+	e := newLedgerEnv(t, "2031-06-01 00:30")
+	body := map[string]any{
+		"currency": "KRW",
+		"reason":   "기간 확인",
+		"lines": []map[string]any{
+			{"account": "store_fee", "debitMilli": 1_000},
+			{"account": "store_receivable", "creditMilli": 1_000},
+		},
+	}
+	body["period"] = ""
+	code, out, _ := e.do("POST", "/admin/iap/ledger/adjustments", "ops-a", body)
+	reply, _ := out["error"].(map[string]any)
+	if code != 400 || reply["code"] != "ledger_period_empty" {
+		t.Fatalf("빈 period: %d %v", code, out)
+	}
+
+	delete(body, "period")
+	code, out, _ = e.do("POST", "/admin/iap/ledger/adjustments", "ops-a", body)
+	if code != 201 || out["period"] != "2031-06" || out["posted"] != true {
+		t.Fatalf("period 생략: %d %v", code, out)
+	}
+}
+
+func TestLedgerAdjustmentCurrencyUnit(t *testing.T) {
+	e := newLedgerEnv(t, "2031-06-15 12:00")
+	for _, tc := range []struct {
+		name, currency  string
+		debits, credits []int64
+		wantStatus      int
+	}{
+		{"KRW_소수_차변", "KRW", []int64{500, 500}, []int64{1_000}, 400},
+		{"USD_소수_대변", "USD", []int64{1_000}, []int64{499, 501}, 400},
+		{"USD_센트", "USD", []int64{2_990}, []int64{2_990}, 201},
+		{"KWD_천분의_일", "KWD", []int64{1}, []int64{1}, 201},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var lines []map[string]any
+			for _, amount := range tc.debits {
+				lines = append(lines, map[string]any{"account": "store_fee", "debitMilli": amount})
+			}
+			for _, amount := range tc.credits {
+				lines = append(lines, map[string]any{"account": "store_receivable", "creditMilli": amount})
+			}
+			body := map[string]any{"period": "2031-05", "currency": tc.currency, "reason": "금액 확인", "lines": lines}
+			code, out, _ := e.do("POST", "/admin/iap/ledger/adjustments", "ops-a", body)
+			if code != tc.wantStatus {
+				t.Fatalf("통화 최소 단위: %d %v", code, out)
+			}
+			if tc.wantStatus == 400 {
+				reply, _ := out["error"].(map[string]any)
+			if reply["code"] != "ledger_invalid_amount_unit" {
+					t.Fatalf("금액 오류: %v", out)
+				}
+			} else if out["period"] != "2031-05" || out["posted"] != true {
+				t.Fatalf("조정 분개: %v", out)
+			}
+		})
 	}
 }
 
