@@ -22,7 +22,7 @@
 | 결제 고지 기록(알림함): 결제 완료, 실패, 만료, 환불, 갱신 예정, 넘김 | `notices.go` |
 | 구매 내역, 사업자 정보, 운영자 통계 | `history.go` |
 | 스토어 API 호출(서명 확인, 조회, 확인·소비, 환불) | `iap/` 하위 패키지 |
-| 회계 장부(분개, 수익 인식, 월 마감)와 정산 보고서 대사. Go판만 | `journal.go`, `recognize.go`, `period.go`, `admin_journal.go`, `recon.go`, `recon_parse.go`. [아래 절](#회계-장부와-정산-대사go판만) |
+| 회계 장부(분개, 수익 인식, 월 마감)와 정산 보고서 대사. Go판만 | `journal.go`, `recognize.go`, `period.go`, `admin_journal.go`, `admin_accounts.go`, `recon.go`, `recon_parse.go`. [아래 절](#회계-장부와-정산-대사go판만) |
 
 ## 붙이는 법
 
@@ -170,7 +170,7 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `GET /admin/iap/notifications` | 운영자용. 받은 스토어 알림 목록(`result`, `route`, `from`·`to`, `before`)과 결과별 건수. 원문과 오류 문구는 없다 |
 | `POST /admin/iap/purchases/{id}/resync` | 운영자용. 원장의 거래 한 줄을 스토어에 다시 묻고 그 답으로 맞춘다. 알림 처리와 같은 함수라 스토어가 말한 것만 반영된다. 손으로 주거나 뺏는 길은 없다 |
 | `POST /admin/iap/extend?request=이름&days=N` | 운영자용. 지금 유효한 구독의 기간을 스토어에서 N일(1~90) 무료로 늘린다(서비스 장애 보상). `user=번호`면 한 사용자만, `dry=1`이면 대상 수만 센다. 한 번에 50건이고 응답의 `remaining`이 0이 될 때까지 같은 요청을 다시 부른다. 같은 `request` 이름은 구독마다 한 번만 늘린다. 되돌릴 수 없다. 애플은 한 사람에게 365일 동안 2번까지다 |
-| `/admin/iap/ledger/*` | 운영자용. 회계 장부: 건강 점검, 분개, 시산표, 월 요약, 이연수익 표, 달 마감·다시 열기·검토, CSV 내보내기, 조정 분개. [아래 절](#회계-장부와-정산-대사go판만), 경로마다의 요청·응답은 [`spec.md` 3.8](spec.md#38-운영자-경로선택) |
+| `/admin/iap/ledger/*` | 운영자용. 회계 장부: 건강 점검, 분개, 시산표, 계정별 원장, 총계정원장, 월 요약, 이연수익 표, 달 마감·다시 열기·검토, CSV 내보내기, 조정 분개. [아래 절](#회계-장부와-정산-대사go판만), 경로마다의 요청·응답은 [`spec.md` 3.8](spec.md#38-운영자-경로선택) |
 | `/admin/iap/recon/*` | 운영자용. 정산 보고서 올리기, 대사 결과, 처리, 다시 맞추기, 수수료 차액 확정. 같은 곳에 있다 |
 
 요청·응답의 자세한 규칙은 각 핸들러 위 주석에 있다(`purchase.go`의 `iapSubmit`, `iapTargetTokenFor`).
@@ -400,7 +400,9 @@ kit.AdminName = func(r *http.Request) string { return myAdminName(r) } // 마감
 4. 고칠 것이 있으면 `POST /admin/iap/ledger/adjustments`로 열린 달에 조정 분개를 적는다(사유 필수, 합 0)
 5. `POST /admin/iap/ledger/periods/YYYY-MM/close`. 앞 달이 모두 닫혀 있고 그 달까지의 분개가 다 적혔을 때만 닫힌다(빠졌으면 `409 ledger_not_ready`와 `missing`). 닫는 순간의 시산표가 남는다
 6. 다른 사람이 원본 자료(스토어 보고서, 정산 대사 결과)와 견준 뒤 `POST /admin/iap/ledger/periods/YYYY-MM/review`
-7. 회계 프로그램에 옮길 때는 `GET /admin/iap/ledger/export?period=YYYY-MM&kind=totals|lines`(CSV, UTF-8 BOM)
+7. 회계 프로그램에 옮길 때는 `GET /admin/iap/ledger/export?period=YYYY-MM&kind=totals|lines`(CSV, UTF-8 BOM). 계정 하나의 원장은 `kind=account&account=계정&currency=통화`
+
+계정 하나의 움직임은 `GET /admin/iap/ledger/accounts/{계정}?period=YYYY-MM&currency=통화`(계정별 원장: 시작 잔액, 줄마다 상대 계정과 잔액, 끝 잔액), 한 해의 계정 × 달은 `GET /admin/iap/ledger/general?year=YYYY&currency=통화`(총계정원장)로 본다. 잔액은 시산표와 같이 차변 − 대변이라 부채·수익 계정은 보통 음수다. 응답의 `normal`(`debit` 또는 `credit`)이 계정의 성격이다. `refunds`(수익 차감)와 `cash`, `fx_difference`, `adjustment`는 `debit`으로 둔다(v0.8.0)
 
 닫힌 달에 속할 일이 늦게 오면(늦은 환불 등) 가장 늦은 닫힌 달 뒤의 가장 이른 열린 달에 적고 `originPeriod`에 원래 달을 남긴다. 분개가 없어 달 줄이 없던 달(빈 달)도 그 뒤의 달이 닫혔으면 닫힌 것으로 본다(빈 달에 적으면 닫힌 달의 시작 잔액이 바뀌어서다). 닫힌 달 자체를 고쳐야 하면 `POST .../reopen`(사유 필수)으로 연다. 그 뒤의 닫힌 달도 함께 열린다.
 

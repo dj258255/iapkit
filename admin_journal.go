@@ -22,6 +22,8 @@ import (
 //   - GET  /admin/iap/ledger/journal                분개 목록(줄 포함)
 //   - GET  /admin/iap/ledger/journal/{id}           분개 하나(반대 분개, 같은 거래의 다른 분개)
 //   - GET  /admin/iap/ledger/trial-balance          시산표(period.go)
+//   - GET  /admin/iap/ledger/accounts/{account}     계정별 원장(admin_accounts.go)
+//   - GET  /admin/iap/ledger/general                총계정원장(계정 × 달, admin_accounts.go)
 //   - GET  /admin/iap/ledger/summary                달마다 총액 방식과 순액 방식 숫자
 //   - GET  /admin/iap/ledger/deferred               이연수익 표(결제한 달 × 인식하는 달, 앞으로의 일정 포함)
 //   - GET  /admin/iap/ledger/periods                달 목록과 마감 기록(period.go)
@@ -38,6 +40,8 @@ func (s *Kit) routeIAPLedger(m *http.ServeMux) {
 	m.HandleFunc("GET /admin/iap/ledger/journal", s.wrap(s.iapAdminJournal))
 	m.HandleFunc("GET /admin/iap/ledger/journal/{id}", s.wrap(s.iapAdminJournalOne))
 	m.HandleFunc("GET /admin/iap/ledger/trial-balance", s.wrap(s.iapAdminTrialBalance))
+	m.HandleFunc("GET /admin/iap/ledger/accounts/{account}", s.wrap(s.iapAdminAccountLedger))
+	m.HandleFunc("GET /admin/iap/ledger/general", s.wrap(s.iapAdminGeneralLedger))
 	m.HandleFunc("GET /admin/iap/ledger/summary", s.wrap(s.iapAdminLedgerSummary))
 	m.HandleFunc("GET /admin/iap/ledger/deferred", s.wrap(s.iapAdminDeferred))
 	m.HandleFunc("GET /admin/iap/ledger/periods", s.wrap(s.iapAdminPeriods))
@@ -383,12 +387,15 @@ func iapCSVSafe(v string) string {
 	return v
 }
 
-// iapAdminLedgerExport는 한 달의 장부를 CSV로 준다. GET /admin/iap/ledger/export?period=YYYY-MM&kind=totals|lines
+// iapAdminLedgerExport는 한 달의 장부를 CSV로 준다. GET /admin/iap/ledger/export?period=YYYY-MM&kind=totals|lines|account[&account=&currency=]
 //
 //	UTF-8 BOM으로 시작한다(엑셀이 한글을 깨뜨리지 않게). 금액은 통화 단위의 십진수다(4900원 → 4900, 2.99달러 → 2.99).
 //	totals: 통화 × 계정의 시작 잔액, 차변, 대변, 끝 잔액(시산표와 같다). 칸: period, currency, account, opening, debit, credit, closing
 //	lines: 그 달에 적힌 분개의 줄마다 한 행. 칸: journal_no, journal_date(회계 시간대의 발생일), period, origin_period, kind, basis, route,
 //	  product_id, purchase_id, country, currency, account, debit, credit, memo, actor, posted_at
+//	account: 계정별 원장(account, currency 필수). 첫 행은 kind=opening(시작 잔액), 줄마다 한 행, 끝 행은 kind=closing(달의 차변·대변 합과 끝 잔액).
+//	  칸: period, currency, account, journal_no, line_no, journal_date, kind, basis, route, product_id, purchase_id, origin_period,
+//	  counter(상대 계정, 공백으로 나눔), debit, credit, balance, memo
 //	거래 ID와 구매 토큰은 넣지 않는다. 메모와 운영자 이름은 수식으로 읽히지 않게 앞에 '를 붙일 수 있다
 func (s *Kit) iapAdminLedgerExport(w http.ResponseWriter, r *http.Request) error {
 	if !s.adminOK(r) {
@@ -404,12 +411,50 @@ func (s *Kit) iapAdminLedgerExport(w http.ResponseWriter, r *http.Request) error
 	if kind == "" {
 		kind = "totals"
 	}
-	if !ok || (kind != "totals" && kind != "lines") {
+	if !ok || (kind != "totals" && kind != "lines" && kind != "account") {
 		return bad
+	}
+	name := kind
+	account, cur := q.Get("account"), q.Get("currency")
+	if kind == "account" {
+		if _, ok = iapAccountParams(account, q.Get("period"), cur); !ok {
+			return bad
+		}
+		name = "account-" + account + "-" + cur
 	}
 	ctx := r.Context()
 	var records [][]string
 	switch kind {
+	case "account":
+		var al iapAccountLedger
+		err = s.iapReadOnly(ctx, func(tx pgx.Tx) error {
+			var err error
+			al, err = iapAccountLedgerOf(ctx, tx, account, p, cur, 0, 0)
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		records = append(records, []string{"period", "currency", "account", "journal_no", "line_no", "journal_date", "kind", "basis", "route",
+			"product_id", "purchase_id", "origin_period", "counter", "debit", "credit", "balance", "memo"})
+		records = append(records, []string{al.Period, cur, account, "", "", "", "opening", "", "", "", "", "", "", "", "", iapFormatMilli(al.Opening), ""})
+		str := func(v *string) string {
+			if v == nil {
+				return ""
+			}
+			return *v
+		}
+		for _, l := range al.Lines {
+			purchase := ""
+			if l.PurchaseID != nil {
+				purchase = strconv.FormatInt(*l.PurchaseID, 10)
+			}
+			records = append(records, []string{al.Period, cur, account, strconv.FormatInt(l.JournalID, 10), strconv.FormatInt(l.LineID, 10),
+				l.OccurredAt.In(cfg.loc).Format("2006-01-02"), l.Kind, l.Basis, str(l.Route), iapCSVSafe(str(l.ProductID)), purchase, str(l.OriginPeriod),
+				strings.Join(l.Counter, " "), iapFormatMilli(l.Debit), iapFormatMilli(l.Credit), iapFormatMilli(l.Balance), iapCSVSafe(str(l.Memo))})
+		}
+		records = append(records, []string{al.Period, cur, account, "", "", "", "closing", "", "", "", "", "", "", iapFormatMilli(al.Debit),
+			iapFormatMilli(al.Credit), iapFormatMilli(al.Closing), ""})
 	case "totals":
 		tb, err := iapTrialBalanceOf(ctx, s.DB, p)
 		if err != nil {
@@ -448,7 +493,7 @@ func (s *Kit) iapAdminLedgerExport(w http.ResponseWriter, r *http.Request) error
 		}
 	}
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="iap-ledger-%s-%s.csv"`, p.Format("2006-01"), kind))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="iap-ledger-%s-%s.csv"`, p.Format("2006-01"), name))
 	w.WriteHeader(200)
 	_, _ = w.Write([]byte("\xEF\xBB\xBF"))
 	cw := csv.NewWriter(w)
