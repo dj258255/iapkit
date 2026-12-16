@@ -67,7 +67,7 @@ func (e *ledgerEnv) adjust(key string, at time.Time, amount int64) (int64, error
 // 시산 검사: 통화마다 차변 합 = 대변 합, 끝 잔액 = 시작 잔액 + 증감, 다음 달 시작 잔액 = 이번 달 끝 잔액
 func TestLedgerTrialBalance(t *testing.T) {
 	e := newLedgerEnv(t, "2031-06-15 12:00")
-	e.k.ledger.fee = func(FeeInput) int { return 3000 }
+	e.k.ledger.setFeeRate(func(FeeInput) int { return 3000 })
 	e.plan("ledger.monthly", "month")
 	e.buy(lb{txn: "s-1", at: "2031-03-10 10:00"})
 	e.sub("s-1", "ledger.monthly", "2031-04-10 10:00", "", "s-1")

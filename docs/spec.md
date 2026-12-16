@@ -274,7 +274,7 @@
 | `POST /admin/iap/extend?request=&days=[&user=][&dry=1]` | (Go판만) 지금 유효한 구독(`state='paid'`, 만료 전, 주인 있음)의 기간을 스토어에서 `days`일(1~90) 늘린다. 구독마다 `iap_extensions`에 `(request_id, route, original_id)` 한 줄을 먼저 쓰고 스토어를 부른다. 끝난 줄은 건너뛰고, 전에 시도한 줄은 만료일을 다시 물어 `expires_before + days`에 닿았으면 부르지 않고 끝낸다. 5번 실패하면 더 시도하지 않는다. 응답 `{"request","days","targets","extended","already","failed","remaining"}` |
 | `POST /admin/iap/purchases/{id}/resync` | 원장의 거래 한 줄을 스토어에 다시 묻고 알림 처리와 같은 함수로 맞춘다. 응답 `{"result": 메모, "purchase": {…}}`. 스토어 조회 실패는 `502 iap_store_unavailable`, 그 route가 꺼져 있으면 `409 iap_store_off`, 줄이 없으면 `404` |
 
-회계 장부와 정산 대사(v0.7.0, 계정별 원장·총계정원장은 v0.8.0, 모두 Go판만). 금액은 1/1000 단위, 통화마다 따로다. 거래 ID, 구매 토큰, 분개의 멱등 키는 내보내지 않고 원장 줄 번호(`purchaseId`)로 가리킨다. 쪽 넘김은 번호가 큰 순이고 `next`를 `before`로, `limit` 1~500(기본 100). 계정별 원장만 오름차순이다(아래). 이름을 남기는 경로는 `Kit.AdminName`(없으면 `admin`)을 쓴다. 사용법과 한계는 [`server.md`의 장부 절](server.md#회계-장부와-정산-대사go판만).
+회계 장부와 정산 대사(v0.7.0, 계정별 원장·총계정원장은 v0.8.0, 수수료 부가세 계정·보관 삭제 보류는 v0.9.0, 모두 Go판만). 금액은 1/1000 단위, 통화마다 따로다. 거래 ID, 구매 토큰, 분개의 멱등 키는 내보내지 않고 원장 줄 번호(`purchaseId`)로 가리킨다. 쪽 넘김은 번호가 큰 순이고 `next`를 `before`로, `limit` 1~500(기본 100). 계정별 원장만 오름차순이다(아래). 이름을 남기는 경로는 `Kit.AdminName`(없으면 `admin`)을 쓴다. 사용법과 한계는 [`server.md`의 장부 절](server.md#회계-장부와-정산-대사go판만).
 
 | 경로 | 하는 일 |
 |---|---|
@@ -284,21 +284,22 @@
 | `GET /admin/iap/ledger/trial-balance?period=YYYY-MM[&snapshot=1]` | (Go판만) 시산표. `{period, rows[{currency, account, openingMilli, debitMilli, creditMilli, closingMilli}], totals[{currency, debitMilli, creditMilli, openingMilli, closingMilli, balanced}], balanced, journals}`. 잔액은 차변 − 대변. `snapshot=1`은 마감할 때 남긴 것(없으면 `404`) |
 | `GET /admin/iap/ledger/accounts/{account}?period=YYYY-MM&currency=XXX[&limit=&after=]` | (Go판만) 계정별 원장. `account`는 장부 계정 가운데 하나, `period`·`currency` 필수(틀리면 `400`). 응답 `{account, period, currency, normal(debit\|credit), openingMilli, debitMilli, creditMilli, closingMilli, lines[{journalId, lineId, occurredAt, postedAt, kind, originPeriod, memo, route, productId, purchaseId, basis, reversesId, counter[상대 계정], debitMilli, creditMilli, balanceMilli}], next}`. 잔액은 시산표와 같이 차변 − 대변이고 `closingMilli`는 시산표의 끝 잔액과 같다. 줄은 분개 번호, 줄 번호 순. 쪽 넘김은 이 경로만 오름차순: `next`(줄 번호)를 `after`로, `limit` 1~500(기본 200). 다음 쪽의 `balanceMilli`는 앞 쪽에서 이어진다 |
 | `GET /admin/iap/ledger/general?year=YYYY&currency=XXX` | (Go판만) 총계정원장. `{year, currency, accounts[{account, normal, openingMilli(그 해 앞까지), months[{period, debitMilli, creditMilli, closingMilli, closed}]}]}`. 달은 1~12월 모두, 그 해 끝까지 줄이 없는 계정은 빠진다. `closed`는 닫힌 달(달 줄이 없는 빈 달은 뒤의 달이 닫혔으면 닫힌 것) |
-| `GET /admin/iap/ledger/summary?[from=&to=]` | (Go판만) 달 × 통화마다 `billingsMilli, vatMilli, feeMilli, revenueMilli, refundsMilli, deferredChangeMilli, deferredEndMilli, receivableEndMilli, gross{revenueMilli, feeMilli, resultMilli}, net{revenueMilli}`. 기본 지금 달까지 12달, 최대 120달 |
+| `GET /admin/iap/ledger/summary?[from=&to=]` | (Go판만) 달 × 통화마다 `billingsMilli, vatMilli, inputVatMilli, feeMilli, revenueMilli, refundsMilli, deferredChangeMilli, deferredEndMilli, receivableEndMilli, gross{revenueMilli, feeMilli, resultMilli}, net{revenueMilli}, basis{estimated, confirmed}`. `inputVatMilli`(수수료 부가세, v0.9.0)는 `feeMilli`에 들지 않는다. `basis`(v0.9.0)는 `vatMilli, inputVatMilli, feeMilli, revenueMilli, refundsMilli, deferredChangeMilli`를 분개의 `basis`로 나눈 것이고 두 칸의 합이 위의 값이다. 기본 지금 달까지 12달, 최대 120달 |
 | `GET /admin/iap/ledger/deferred` | (Go판만) 이연수익 표. `{timezone, asOf, booked[{currency, purchasePeriod, month, amountMilli}], schedule(앞으로의 인식 일정), remaining[{currency, balanceMilli, scheduledMilli, unscheduledMilli, otherMilli, unknownCount}]}` |
-| `GET /admin/iap/ledger/periods` | (Go판만) `{timezone, current, firstOpen, items[{period, state, closedAt, closedBy, reviewedAt, reviewedBy, journals, hasSnapshot}], log[{period, action, actor, reason, at}]}` |
+| `GET /admin/iap/ledger/periods` | (Go판만) `{timezone, current, firstOpen, items[{period, state, closedAt, closedBy, reviewedAt, reviewedBy, journals, hasSnapshot, holdUntil}], log[{period, action, actor, reason, holdUntil, at}], closeCheck}`. `holdUntil`(v0.9.0)은 보관 삭제 보류 날짜(`YYYY-MM-DD`, 없으면 null). `closeCheck`(v0.9.0)는 다음에 닫을 달(가장 이른 열린 달, 없으면 가장 늦은 닫힌 달의 다음 달)의 `{period, ended, missing{purchases, refunds, reversals, recognitions}}`. `missing`은 그 달 끝까지 일어난 일 가운데 적히지 않은 분개 수로 마감이 막는 수와 같고, 달이 안 끝났으면 null. 닫을 달이 없으면 `closeCheck`가 null |
 | `POST /admin/iap/ledger/periods/{YYYY-MM}/close` | (Go판만) 본문 `{reason}` 선택. 그 달이 끝났고 앞 달이 모두 닫혔고 빠진 분개가 없을 때만. 응답 `{period, state, closedBy, trialBalance}`. 오류 `409 ledger_period_not_ended`, `ledger_previous_open`, `ledger_period_closed`, `ledger_not_ready`(+`missing{purchases, refunds, reversals, recognitions}`) |
 | `POST /admin/iap/ledger/periods/{YYYY-MM}/reopen` | (Go판만) 본문 `{reason}` 필수(`400 ledger_reason_required`). 그 달과 뒤의 닫힌 달을 모두 연다. 응답 `{reopened: [YYYY-MM…]}`. 닫힌 달이 아니면 `409 ledger_period_open` |
+| `POST /admin/iap/ledger/periods/{YYYY-MM}/hold` | (Go판만, v0.9.0) 보관 삭제 보류. 본문 `{until: "YYYY-MM-DD" \| null, reason}`. 사유 필수(`400 ledger_reason_required`), `until`은 오늘(UTC)보다 늦어야 한다(아니면 `400 bad_request`), null이면 푼다. 그 날까지(그 날 포함) 그 달의 분개와 정산 보고서는 보관 기간이 지나도 지우지 않는다. 달 줄이 없는 달은 `404`. 응답 `{period, holdUntil}`. 기록에 `action=hold`로 남는다 |
 | `POST /admin/iap/ledger/periods/{YYYY-MM}/review` | (Go판만) 닫힌 달에 한 번. 운영자 이름이 있으면 마감한 사람과 같을 때 `409 ledger_same_reviewer`. 이름이 없거나 예약된 `admin`이면 그 조건을 볼 수 없다. 응답 `{period, reviewedBy, separationChecked}`. 두 번째는 `409 ledger_already_reviewed` |
 | `GET /admin/iap/ledger/export?period=YYYY-MM&kind=totals\|lines\|account[&account=&currency=]` | (Go판만) CSV(UTF-8 BOM, 수식 주입 막음). `totals`: 통화 × 계정의 시작·차변·대변·끝. `lines`: 분개 줄마다 한 행. `account`: 계정별 원장(`account`, `currency` 필수). 시작 잔액 행, 줄마다 한 행(상대 계정, 잔액), 끝 행 |
-| `POST /admin/iap/ledger/adjustments` | (Go판만) 사람이 적는 조정 분개. `{period?, currency, reason, basis?, requestId?, lines[{account, debitMilli\|creditMilli}]}`. 사유 필수, 줄 2~50개, 합 0(`400 ledger_unbalanced`), 계정은 정해진 목록, 앞으로의 달 금지, 닫힌 달이면 `409 ledger_period_closed`. 새로 적으면 `201 {id, period, posted: true}`, 같은 `requestId`면 `200 posted: false` |
+| `POST /admin/iap/ledger/adjustments` | (Go판만) 사람이 적는 조정 분개. `{period, currency, reason, basis?, requestId?, lines[{account, debitMilli\|creditMilli}]}`. `period`는 v0.9.0부터 필수(없거나 틀리면 `400 bad_request`). 사유 필수, 줄 2~50개, 금액은 그 통화의 최소 단위의 배수(KRW는 1000, USD는 10의 배수. 아니면 `400 ledger_amount_unit`, v0.9.0), 합 0(`400 ledger_unbalanced`), 계정은 정해진 목록, 앞으로의 달 금지, 닫힌 달이면 `409 ledger_period_closed`. 새로 적으면 `201 {id, period, posted: true}`, 같은 `requestId`면 `200 posted: false` |
 | `POST /admin/iap/recon/reports?kind=&period=YYYY-MM&name=[&timezone=]` | (Go판만) 정산 보고서 올리기. 본문은 파일 바이트 그대로(32 MiB, 푼 크기 256 MiB, 100만 줄까지). `kind`: `google_earnings`, `google_sales`, `apple_financial`, `apple_financial_detail`. 응답 `201 {report, counts, superseded}`, 같은 파일이면 `200 {report, counts, duplicate: true}`. 오류 `400 recon_bad_file`, `recon_missing_columns`, `recon_period_mismatch`, `413 recon_too_large` |
 | `GET /admin/iap/recon/reports?[kind=&period=]` | (Go판만) `{items[{id, kind, period, fileName, sha256, sizeBytes, rawBytes, rawNote, timezone, lines, skipped, rangeStart, rangeEnd, supersededBy, uploadedBy, uploadedAt, counts}], next}` |
 | `GET /admin/iap/recon/reports/{id}?[status=]` | (Go판만) 보고서와 그 (종류, 달)의 대사 결과. `status`는 다섯 상태 가운데 하나 또는 `open`(처리하지 않은 것). 응답 `{report, counts{matched, mismatch, only_store, only_ledger, pending, unresolved}, items[{id, key, status, reasons, reportId, productId, country, currency, storeQuantity, storeAmountMilli, storeRefunded, storeFeeMilli, storeNetMilli, storeNetCurrency, ledgerQuantity, ledgerAmountMilli, ledgerRefunded, purchaseId, checkedAt, resolvedAt, resolvedBy, resolution}], next}` |
 | `GET /admin/iap/recon/reports/{id}/raw` | (Go판만) 보관한 원문(gzip). 구글은 구매자 위치·기기 칸을 지운 CSV |
 | `POST /admin/iap/recon/reconcile` | (Go판만) `{kind, period}`를 다시 맞춘다. 응답 `{kind, period, counts}`. 올린 보고서가 없으면 `404` |
 | `POST /admin/iap/recon/items/{id}/resolve` | (Go판만) `{reason}` 필수. 응답 `{id, resolvedBy, resolvedAt}`. `409 recon_nothing_to_resolve`(맞은 결과), `recon_already_resolved` |
-| `GET /admin/iap/recon/confirm?kind=&period=` | (Go판만) 수수료 차액. `{kind, period, counts, currencies[{currency, items, reportFeeMilli, ledgerFeeMilli, confirmedMilli, diffMilli, lines}], skipped{noLedger, crossCurrency[{currency, netCurrency, feeMilli, items}]}}`. 구글 Earnings와 애플 재무 보고서만(`400 recon_no_fee`) |
+| `GET /admin/iap/recon/confirm?kind=&period=` | (Go판만) 수수료 차액. `{kind, period, counts, currencies[{currency, items, reportFeeMilli, ledgerFeeMilli, ledgerFeeVatMilli, confirmedMilli, diffMilli, lines}], skipped{noLedger, crossCurrency[{currency, netCurrency, feeMilli, items}]}}`. `diffMilli = reportFeeMilli − ledgerFeeMilli − ledgerFeeVatMilli − confirmedMilli`(`ledgerFeeVatMilli`는 장부의 수수료 부가세 `input_vat`, v0.9.0). 차액은 `store_fee`에만 적는다. 구글 Earnings와 애플 재무 보고서만(`400 recon_no_fee`) |
 | `POST /admin/iap/recon/confirm` | (Go판만) `{kind, period, currency}`. 처리하지 않은 결과가 있으면 `409 recon_unresolved`(+`counts`). 차액을 조정 분개(`kind=adjustment`, `basis=confirmed`, 키 `recon:fee:<kind>:<YYYY-MM>:<통화>:<n>`)로 적는다. 응답 `201 {id, period, posted: true, diffMilli}`, 차액이 0이면 `200 posted: false` |
 
 근거: `admin.go`, `history.go`(`iapAdminStats`), `journal.go`, `recognize.go`, `period.go`, `admin_journal.go`, `admin_accounts.go`, `recon.go`, `recon_parse.go`
@@ -511,19 +512,19 @@
 ### 5.10 회계 장부(009, Go판만 쓴다)
 
 - `iap_journal`: 분개 머리. `event_key`(멱등 키, UNIQUE: `purchase:<route>:<거래>`, `fee:…`, `refund:<route>:<거래>:<n>`, `reversal:<분개 번호>`, `recognition:<route>:<거래>:<YYYY-MM>`, `adjustment:<요청 번호>`, `recon:fee:…`), `kind`(purchase, fee, recognition, refund, settlement, adjustment, reversal), `route`, `transaction_id`, `product_id`, `purchase_kind`, `env`(production 또는 NULL), `country`, `currency`, `occurred_at`, `posted_at`, `period`(회계 시간대 달의 1일), `origin_period`(닫힌 달 대신 적었을 때 원래 달), `reverses_id`(UNIQUE, 한 분개는 한 번만 반대), `basis`(estimated, confirmed), `memo`, `actor`. 사용자 번호와 원장 FK가 없다
-- `iap_journal_lines`: `journal_id`, `account`(9개 계정), `debit_milli`, `credit_milli`(한쪽만 양수)
-- `iap_periods`: 달마다 한 줄. `state`(open, closed), `closed_at/by`, `reviewed_at/by`, `snapshot`(마감 시산표). `iap_period_log`: 마감·다시 열기·검토 기록(다시 열기는 사유 필수)
-- 불변식: 분개마다 차변 합 = 대변 합(커밋 때 검사하는 DEFERRABLE constraint trigger), 줄 없는 머리 금지, 닫힌 달에 넣기 금지(넣기는 달 줄을 `FOR SHARE`로 잡고 마감은 그 줄을 고친다), 분개·줄·기록의 UPDATE·DELETE·TRUNCATE 금지(`ENABLE ALWAYS` 트리거). 보관 기간이 지난 분개는 `iap_ledger_purge(p_before, p_limit)`(SECURITY DEFINER)로만 지운다. 이 함수는 5년보다 최근 날짜를 거부하고(42501) 닫힌 달만 지운다
-- 보관: `Accounting.JournalKeepYears`(기본 10년, 최소 5년), 달이 든 해의 다음 해 1월 1일부터 센다
+- `iap_journal_lines`: `journal_id`, `account`(10개 계정: `store_receivable`, `deferred_revenue`, `vat_payable`, `revenue`, `refunds`, `store_fee`, `cash`, `fx_difference`, `adjustment`, 011이 더한 `input_vat`), `debit_milli`, `credit_milli`(한쪽만 양수)
+- `iap_periods`: 달마다 한 줄. `state`(open, closed), `closed_at/by`, `reviewed_at/by`, `snapshot`(마감 시산표), `purge_hold_until`(011, 보관 삭제 보류 날짜. NULL이면 없음). `iap_period_log`: 마감·다시 열기·검토·보류 기록(다시 열기와 보류는 사유 필수. 보류 기록의 `hold_until`은 그때 건 날짜, 푼 기록은 NULL)
+- 불변식: 분개마다 차변 합 = 대변 합(커밋 때 검사하는 DEFERRABLE constraint trigger), 줄 없는 머리 금지, 닫힌 달에 넣기 금지(넣기는 달 줄을 `FOR SHARE`로 잡고 마감은 그 줄을 고친다), 분개·줄·기록의 UPDATE·DELETE·TRUNCATE 금지(`ENABLE ALWAYS` 트리거). 보관 기간이 지난 분개는 `iap_ledger_purge(p_before, p_limit)`(SECURITY DEFINER)로만 지운다. 이 함수는 5년보다 최근 날짜를 거부하고(42501) 닫힌 달만 지운다. 011부터 보류 중인 달(`purge_hold_until`이 오늘(UTC) 이후)은 건너뛰고, 보류 중인 달의 반대 분개가 가리키는 분개도 남긴다. search_path 고정과 PUBLIC 실행 권한 회수는 그대로다
+- 보관: `Accounting.JournalKeepYears`(기본 10년, 최소 5년), 달이 든 해의 다음 해 1월 1일부터 센다. 보류 중인 달은 보류 날짜까지 더 남는다
 
 ### 5.11 정산 대사(010, Go판만 쓴다)
 
 - `iap_recon_reports`: 올린 보고서. `kind`, `period`, `file_name`, `sha256`(UNIQUE, 같은 파일 두 번 막기), `size_bytes`, `raw`(gzip, 32 MiB 상한), `raw_note`(지운 칸), `timezone`, `line_count`, `skipped`, `range_start`·`range_end`, `superseded_by`, `uploaded_by`, `uploaded_at`
 - `iap_recon_lines`: 파싱한 줄. 주문 번호, 거래 종류, 시각 또는 기간, 상품, 나라, 통화, 금액, 수량, 세금, 정산 통화와 금액
 - `iap_recon_items`: (종류, 달, 맞춘 키)마다 한 줄(UNIQUE). `status`(matched, mismatch, only_store, only_ledger, pending), `reasons`, 보고서 쪽과 원장 쪽 값, `purchase_id`, `fingerprint`(다시 맞춘 결과가 같으면 `resolved_*`가 남는다), `resolved_at/by`, `resolution`
-- 보관: 장부와 같은 기간
+- 보관: 장부와 같은 기간. 장부의 보류가 걸린 달(`iap_periods.purge_hold_until`)의 보고서와 결과도 그때까지 남는다
 
-근거: `migrations/009_ledger.sql`, `migrations/010_recon.sql`, `journal.go`, `period.go`, `recon.go`
+근거: `migrations/009_ledger.sql`, `migrations/010_recon.sql`, `migrations/011_ledger_fees.sql`, `journal.go`, `period.go`, `recon.go`
 
 ## 6. 마이그레이션과 적용 기록
 
@@ -549,7 +550,7 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 - 적용 여부는 번호(`version`)만 본다. 이름은 기록용이다
 - 구현이 달라도 같은 DB를 쓸 수 있으려면 이 기록 모양과 락 키를 따른다
 
-현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11). 009와 010은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다.
+현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11), `011_ledger_fees`(장부 계정 `input_vat`, 보관 삭제 보류 칸, 보관 삭제 함수 교체, 5.10). 009~011은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다.
 
 근거: `migrate.go`, `users.go`, `migrations/`
 

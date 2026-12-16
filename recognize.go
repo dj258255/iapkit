@@ -31,9 +31,9 @@ import (
 //   - 한 번 사는 상품은 여기서 다루지 않는다(ProductRecognition이 deferred면 사람이 조정 분개로 옮긴다)
 
 // iapServiceSlack은 다음 거래의 시작이 달력 계산의 끝보다 이만큼 넘게 늦으면, 그 사이를 결제가 비어 있던 날(결제 재시도, 계정 보류)로 보는 여유다.
-// 애플은 31일에 시작한 월 구독을 2월 말일에 갱신한 뒤 3월 31일로 되돌린다(공식 문서는 30일 예만 있다: 1/30 → 2/28 → 3/30).
-// 구글 Play는 2월 28일로 옮겨진 뒤 계속 28일에 갱신한다(공식 문서 Subscription lifecycle: 1/31 → 2/28 → 3/28). 이때는 달력 계산과 같다.
-// 그러면 2/28 + 1달(3/28)과 실제 다음 갱신(3/31)이 3일 벌어진다. 갱신 거래의 산 시각은 만료 시각과 몇 시간 어긋날 수 있어 하루를 더 둔다
+// 달력 계산은 스토어마다 규칙을 따른다(iapCalendarEnd): 애플은 첫 거래의 날로 돌아가고(1/31 → 2/28 → 3/31), 구글은 줄어든 날에 머문다
+// (1/31 → 2/28 → 3/28). 첫 거래를 원장에서 못 찾거나 결제 재시도 뒤 갱신일이 바뀐 애플 구독은 달력 계산이 최대 3일 이르다
+// (2/28 + 1달 = 3/28, 실제 3/31). 갱신 거래의 산 시각은 만료 시각과 몇 시간 어긋날 수 있어 하루를 더 둔다
 const iapServiceSlack = 4 * 24 * time.Hour
 
 // iapLedgerRecogEvery는 정기 처리에서 수익 인식을 도는 간격이다. 끝난 달만 인식하므로 10분 늦어도 숫자는 같다.
@@ -68,8 +68,15 @@ const iapLedgerSubs = `(SELECT 0 AS src, route, original_id, product_id, plan_id
 //     (구글은 유예 중 expiryTime을 유예 끝까지 늘려 두므로 유예 중에는 확정하지 않는다. research-ledger-open.md 2-2)
 //   - 운영자 연장(iap_extensions, 장애 보상): 연장 전의 만료 시각에서 끝낸다. 원래 결제한 기간에만 인식하고 연장한 날은 인식에 넣지 않는다
 //     (조사 2-3의 권고. 스토어 문서도 Stripe 문서도 이 경우를 정하지 않았다). 다음 거래가 있는 거래에도 같다
-//   - 위에서 못 정하면 iap_plans.period로 달력 계산: iapAddMonthsClamped(시작, 1 또는 12). 말일을 넘기지 않는다(1/31 + 1달 = 2/28).
-//     AddDate(0, 1, 0)은 3/3을 주므로 쓰지 않는다. 실제 갱신일은 스토어가 정하고 이 계산과 며칠 다를 수 있다
+//   - 위에서 못 정하면 iap_plans.period로 달력 계산(iapCalendarEnd). 시작은 이 거래의 산 시각이고, 거기에 1 또는 12달을 더한다.
+//     이 거래는 그 구독의 직전 갱신이므로 "직전 갱신일 기준"이다. 말일을 넘기지 않는다(1/31 + 1달 = 2/28). AddDate(0, 1, 0)은 3/3을 주므로 쓰지 않는다
+//     구글: 직전 갱신일 기준 그대로(공식 문서: 2월 28일로 옮겨진 뒤 계속 28일). 스토어 규칙과 어긋나는 날은 없다
+//     (갱신 거래의 산 시각이 갱신 시각과 다르면 그만큼만 다르다)
+//     애플: 원래 날짜로 돌아간다(공식 문서의 예: 1/30 → 2/28 → 3/30). 이 거래의 날이 그 달의 말일이고 같은 구독의 첫 거래의 날이 그보다 크면
+//     첫 거래의 날(그 달에 없으면 말일)로 계산한다: 2/28 시작, 첫 거래 1/31이면 3/31. 그 밖에는 직전 갱신일 기준과 같다.
+//     첫 거래는 원장(iap_purchases, 탈퇴 보관)에서 같은 original_id의 가장 이른 운영 거래다. 원장에 없거나(키트 전의 구매)
+//     결제 재시도로 갱신일이 바뀐 구독은 직전 갱신일 기준으로 남아 최대 3일(2/28 → 3/28, 실제 3/31) 이르게 끝난다.
+//     거꾸로 결제 재시도로 갱신일이 말일 쪽으로 당겨진 구독(첫 거래 31일, 회복 6/30)은 1일 늦게(7/31, 실제 7/30) 끝날 수 있다
 //   - 그래도 못 정하면 errIAPServicePeriod(인식을 기다린다. 건강 점검의 recognitionUnknown에 센다)
 //
 // 확인 못 한 것: 구글 계정 보류 뒤 expiryTime의 값, 애플 연장이 그 거래의 expiresDate를 바꾸는지, 구글 주문 조회가 실패해
@@ -118,7 +125,19 @@ func (s *Kit) iapServicePeriod(ctx context.Context, q dbtx, route, txn string) (
 		if cfg, err := s.ledgerConfig(); err == nil {
 			loc = cfg.loc
 		}
-		calEnd = iapAddMonthsClamped(sp.Start.In(loc), months)
+		var first time.Time
+		if route == "apple" {
+			// 애플만: 같은 구독의 첫 거래(원장에서 읽기만 한다)
+			var at *time.Time
+			if err = q.QueryRow(ctx, `SELECT min(c.purchased_at) FROM `+iapLedgerChain+` c WHERE c.route=$1 AND c.original_id=$2 AND c.env='production'`,
+				route, original).Scan(&at); err != nil {
+				return sp, err
+			}
+			if at != nil {
+				first = at.In(loc)
+			}
+		}
+		calEnd = iapCalendarEnd(route, sp.Start.In(loc), first, months)
 	}
 	// 연장 전의 만료 시각(이 거래의 기간 안에서 처음 한 연장)
 	extendedFrom := func(before time.Time) (time.Time, error) {
@@ -163,6 +182,28 @@ func (s *Kit) iapServicePeriod(ctx context.Context, q dbtx, route, txn string) (
 		return sp, nil
 	}
 	return sp, errIAPServicePeriod
+}
+
+// iapCalendarEnd는 요금제 주기로 계산한 서비스 기간의 끝이다(스토어 값이 없을 때만 쓴다). start는 이 거래의 시작(회계 시간대),
+// first는 같은 구독의 첫 거래(애플만, 모르면 zero).
+//   - 구글과 그 밖: iapAddMonthsClamped(start, months). 직전 갱신일 기준(줄어든 날에 머문다)
+//   - 애플: start가 그 달의 말일이고 first의 날이 더 크면 first의 날로 돌아간다(그 달에 없으면 말일). 시각은 start의 시각
+func iapCalendarEnd(route string, start, first time.Time, months int) time.Time {
+	end := iapAddMonthsClamped(start, months)
+	if route != "apple" || first.IsZero() {
+		return end
+	}
+	y, m, d := start.Date()
+	lastOfStart := time.Date(y, m+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	anchor := first.Day()
+	if d != lastOfStart || anchor <= d {
+		return end
+	}
+	ey, em, _ := end.Date()
+	if last := time.Date(ey, em+1, 0, 0, 0, 0, 0, time.UTC).Day(); anchor > last {
+		anchor = last
+	}
+	return time.Date(ey, em, anchor, end.Hour(), end.Minute(), end.Second(), end.Nanosecond(), end.Location())
 }
 
 // iapPlanMonths는 요금제 주기를 달 수로 준다(month 1, year 12, 모르면 0). 같은 요금제가 없으면 요금제 이름이 빈 줄(애플),

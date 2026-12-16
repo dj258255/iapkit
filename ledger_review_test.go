@@ -244,7 +244,7 @@ func TestLedgerPurgedSource(t *testing.T) {
 // 서버 시간대(time.Local)와 DB 세션 시간대가 달라도 장부가 같다. 시각을 문자열로 비교하거나 세션 시간대에 기대는 곳이 없어야 한다
 func TestLedgerSessionTimezone(t *testing.T) {
 	scenario := func(e *ledgerEnv) string {
-		e.k.ledger.fee = func(FeeInput) int { return 1500 }
+		e.k.ledger.setFeeRate(func(FeeInput) int { return 1500 })
 		e.plan("ledger.monthly", "month")
 		e.plan("ledger.yearly", "year")
 		// 회계 시간대(서울) 자정 앞뒤, 1월 29·30·31일, 윤년 2월 29일, 연 구독
@@ -348,12 +348,12 @@ func TestLedgerInvariantProperty(t *testing.T) {
 func ledgerInvariantRun(t *testing.T, seed int64) {
 	rng := rand.New(rand.NewSource(seed))
 	e := newLedgerEnv(t, "2030-12-01 00:00")
-	e.k.ledger.fee = func(in FeeInput) int {
+	e.k.ledger.setFeeRate(func(in FeeInput) int {
 		if in.Kind == "product" {
 			return 3000
 		}
 		return 1500
-	}
+	})
 	e.plan("ledger.monthly", "month")
 	e.plan("ledger.yearly", "year")
 	type ev struct {
@@ -552,7 +552,8 @@ func TestLedgerAdminHiddenAndNoLeak(t *testing.T) {
 		{"GET", "/admin/iap/ledger/health"}, {"GET", "/admin/iap/ledger/journal"}, {"GET", "/admin/iap/ledger/journal/1"},
 		{"GET", "/admin/iap/ledger/trial-balance?period=2031-04"}, {"GET", "/admin/iap/ledger/summary"}, {"GET", "/admin/iap/ledger/deferred"},
 		{"GET", "/admin/iap/ledger/periods"}, {"POST", "/admin/iap/ledger/periods/2031-04/close"}, {"POST", "/admin/iap/ledger/periods/2031-04/reopen"},
-		{"POST", "/admin/iap/ledger/periods/2031-04/review"}, {"GET", "/admin/iap/ledger/export?period=2031-04"}, {"POST", "/admin/iap/ledger/adjustments"},
+		{"POST", "/admin/iap/ledger/periods/2031-04/review"}, {"POST", "/admin/iap/ledger/periods/2031-04/hold"},
+		{"GET", "/admin/iap/ledger/export?period=2031-04"}, {"POST", "/admin/iap/ledger/adjustments"},
 		{"POST", "/admin/iap/recon/reports?kind=google_sales&period=2031-04&name=a.csv"}, {"GET", "/admin/iap/recon/reports"},
 		{"GET", "/admin/iap/recon/reports/1"}, {"GET", "/admin/iap/recon/reports/1/raw"}, {"POST", "/admin/iap/recon/reconcile"},
 		{"POST", "/admin/iap/recon/items/1/resolve"}, {"GET", "/admin/iap/recon/confirm?kind=google_earnings&period=2031-04"}, {"POST", "/admin/iap/recon/confirm"},

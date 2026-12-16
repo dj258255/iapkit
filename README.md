@@ -12,7 +12,7 @@
 - 환불 반영, 환불 요청
 - 사용자 고지 기록(결제 완료, 자동 갱신 꺼짐 등)
 - 운영자 통계, 월별 집계
-- 회계 장부(Go판만): 결제를 차변·대변 분개로 적음, 구독 수익을 달마다 날짜 수로 나눠 인식, 월 마감과 검토, 시산표·계정별 원장·총계정원장 조회
+- 회계 장부(Go판만): 결제를 차변·대변 분개로 적음, 구독 수익을 달마다 날짜 수로 나눠 인식, 스토어별 수수료와 수수료 부가세, 월 마감과 검토, 시산표·계정별 원장·총계정원장 조회, 보관 삭제 보류
 - 정산 대사(Go판만): 구글·애플 정산 보고서를 올려 원장과 맞춰 보고, 수수료 차액은 사람이 확인해 적음
 
 ## 하지 않는 일
@@ -35,11 +35,11 @@
 ## 상태
 - 이 저장소가 원본. 책장한켠 서버는 판 태그를 받아 씀(2026-12-10 전환, #5)
 - 책장한켠 앱에서 떼어 낸 코드. 두 스토어 샌드박스 시험 통과(2026-12)
-- 지금 판 `v0.8.0`(첫 판 `v0.1.0`). v0 동안의 약속과 변경 기록은 [`CHANGELOG.md`](CHANGELOG.md)
+- 지금 판 `v0.9.0`(첫 판 `v0.1.0`). v0 동안의 약속과 변경 기록은 [`CHANGELOG.md`](CHANGELOG.md)
 - 남은 일은 이슈와 마일스톤 참고
 
 ## 설치
-- 서버(Go): `go get github.com/dj258255/iapkit@v0.8.0`. 붙이는 법은 [`docs/server.md`](docs/server.md)
+- 서버(Go): `go get github.com/dj258255/iapkit@v0.9.0`. 붙이는 법은 [`docs/server.md`](docs/server.md)
 - 앱(Flutter): git 의존성. `pubspec.yaml`에 `url`, `path: flutter`, `ref`를 적는다([`flutter/README.md`](flutter/README.md)). pub.dev에는 올리지 않았다
 - 앱(React Native): npm에 올리지 않았다. 폴더째 복사하거나 `file:` 의존성([`react-native/README.md`](react-native/README.md))
 - 서버(Java): 어디에도 배포하지 않았다. 로컬에서 `./gradlew publishToMavenLocal`([`java/README.md`](java/README.md))

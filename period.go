@@ -25,7 +25,9 @@ import (
 //     마감 전에 시작한 넣기가 모두 보이고, 마감 뒤의 넣기는 다음 열린 달에 origin_period와 함께 들어간다(TestLedgerCloseConcurrent)
 //   - 다시 열기(reopen): 사유가 있어야 한다. 그 달과 그 뒤의 닫힌 달이 모두 함께 열린다(NetSuite와 같다. 앞 달이 닫혀야 뒤 달을 닫는 규칙과 맞춘다)
 //   - 검토(review): 닫힌 달만, 한 번. 운영자 이름(Kit.AdminName)이 있으면 마감한 사람과 다른 사람이어야 한다(2명 팀의 보완 통제: 한 사람이 처리하고 다른 사람이 본다)
-//   - 마감·다시 열기·검토는 모두 iap_period_log에 남는다(추가만, 고치기·지우기는 트리거가 막는다)
+//   - 보관 삭제 보류(hold): 달 줄의 purge_hold_until까지 보관 기간 삭제(iap_ledger_purge)가 그 달을 건너뛴다(마이그레이션 011).
+//     사유가 있어야 한다. 이월결손금 공제처럼 장부를 보관 기간보다 오래 둬야 할 때 쓴다. 상태(열림·닫힘)와 상관없이 걸 수 있다
+//   - 마감·다시 열기·검토·보류는 모두 iap_period_log에 남는다(추가만, 고치기·지우기는 트리거가 막는다)
 //   - 상태를 바꾸는 일은 advisory lock 하나로 차례로 선다(두 사람이 같이 눌러도 한쪽씩)
 
 // iapTBRow는 시산표의 한 줄(통화 × 계정)이다. 잔액은 차변 − 대변이다(자산·비용은 양수, 부채·수익은 음수).
@@ -437,11 +439,96 @@ func (s *Kit) iapAdminPeriodAction(action string) handler {
 	}
 }
 
+// iapPeriodHold는 달 p의 보관 삭제 보류를 걸거나(until) 푼다(until이 zero). 달 줄이 없으면 errNoPeriod.
+func (s *Kit) iapPeriodHold(ctx context.Context, p, until time.Time, actor, reason string) error {
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err = iapPeriodLock(ctx, tx); err != nil {
+		return err
+	}
+	var untilArg any
+	if !until.IsZero() {
+		untilArg = until
+	}
+	tag, err := tx.Exec(ctx, `UPDATE iap_periods SET purge_hold_until = $2 WHERE period = $1`, p, untilArg)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return notFound
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO iap_period_log (period, action, actor, reason, hold_until) VALUES ($1, 'hold', $2, $3, $4)`,
+		p, actor, reason, untilArg); err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	log.Printf("iap ledger period purge hold: period=%s until=%v actor=%s", p.Format("2006-01"), untilArg, actor)
+	return nil
+}
+
+// iapHoldBody는 보류 요청이다. until이 null(또는 없음)이면 보류를 푼다.
+type iapHoldBody struct {
+	Until  *string `json:"until"`
+	Reason string  `json:"reason"`
+}
+
+// iapAdminPeriodHold는 달의 보관 삭제 보류를 걸거나 푼다. POST /admin/iap/ledger/periods/{period}/hold
+//
+//	본문: {"until": "YYYY-MM-DD" | null, "reason"}. 사유 필수(500자까지, 없으면 400 ledger_reason_required).
+//	until은 오늘(UTC)보다 늦어야 한다(아니면 400 bad_request). null이면 보류를 푼다. 그 날까지(그 날 포함) 그 달의 분개는 보관 기간이 지나도 지우지 않는다.
+//	달 줄이 없는 달(분개가 한 번도 없던 달)은 404. 응답 {"period", "holdUntil"(없으면 null)}. iap_period_log에 action=hold로 남는다
+func (s *Kit) iapAdminPeriodHold(w http.ResponseWriter, r *http.Request) error {
+	if !s.adminOK(r) {
+		return notFound
+	}
+	p, ok := iapParsePeriod(r.PathValue("period"))
+	if !ok {
+		return bad
+	}
+	var body iapHoldBody
+	if err := decode(r, &body); err != nil {
+		return err
+	}
+	reason, ok := iapPeriodBody{Reason: body.Reason}.reason()
+	if !ok {
+		return bad
+	}
+	if reason == "" {
+		return errLedgerReason
+	}
+	var until time.Time
+	var holdUntil any
+	if body.Until != nil {
+		t, err := time.Parse("2006-01-02", *body.Until)
+		today := time.Now().UTC().Truncate(24 * time.Hour)
+		if err != nil || !t.After(today) || t.Year() > 9999 {
+			return bad
+		}
+		until, holdUntil = t, t.Format("2006-01-02")
+	}
+	actor, _ := s.adminName(r)
+	if err := s.iapPeriodHold(r.Context(), p, until, actor, reason); err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]any{"period": p.Format("2006-01"), "holdUntil": holdUntil})
+	return nil
+}
+
 // iapAdminPeriods는 달 목록과 기록이다. GET /admin/iap/ledger/periods
 //
 //	응답: {"timezone", "current": 지금 달, "firstOpen": 가장 이른 열린 달(없으면 null),
-//	  "items": [{period, state, closedAt, closedBy, reviewedAt, reviewedBy, journals, hasSnapshot}] (늦은 달 먼저),
-//	  "log": [{period, action, actor, reason, at}] (최근 200건)}
+//	  "items": [{period, state, closedAt, closedBy, reviewedAt, reviewedBy, journals, hasSnapshot, holdUntil}] (늦은 달 먼저),
+//	  "log": [{period, action, actor, reason, holdUntil, at}] (최근 200건),
+//	  "closeCheck": 다음에 닫을 달의 마감 점검(없으면 null)}
+//	holdUntil은 보관 삭제 보류 날짜(YYYY-MM-DD, 없으면 null).
+//	closeCheck는 {period, ended, missing: {purchases, refunds, reversals, recognitions}}다. period는 가장 이른 열린 달
+//	(열린 달이 없으면 가장 늦은 닫힌 달의 다음 달), ended는 그 달이 끝났는지, missing은 그 달 끝까지 일어난 일 가운데 아직 적히지 않은
+//	분개 수다(마감이 같은 수로 막는다. 건강 점검의 missing*는 지금까지 전체라 다르다). 아직 안 끝난 달이면 missing은 null이다
 //	마감 스냅샷은 GET /admin/iap/ledger/trial-balance?period=YYYY-MM&snapshot=1로 본다
 func (s *Kit) iapAdminPeriods(w http.ResponseWriter, r *http.Request) error {
 	if !s.adminOK(r) {
@@ -454,26 +541,46 @@ func (s *Kit) iapAdminPeriods(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	items, err := iapAdminRows(ctx, s.DB, `SELECT to_char(p.period, 'YYYY-MM') AS period, p.state, p.closed_at AS "closedAt", p.closed_by AS "closedBy",
 			p.reviewed_at AS "reviewedAt", p.reviewed_by AS "reviewedBy", (p.snapshot IS NOT NULL) AS "hasSnapshot",
-			(SELECT count(*) FROM iap_journal j WHERE j.period = p.period) AS journals
+			(SELECT count(*) FROM iap_journal j WHERE j.period = p.period) AS journals,
+			to_char(p.purge_hold_until, 'YYYY-MM-DD') AS "holdUntil"
 		FROM iap_periods p ORDER BY p.period DESC`)
 	if err != nil {
 		return err
 	}
-	logRows, err := iapAdminRows(ctx, s.DB, `SELECT id, to_char(period, 'YYYY-MM') AS period, action, actor, reason, at
+	logRows, err := iapAdminRows(ctx, s.DB, `SELECT id, to_char(period, 'YYYY-MM') AS period, action, actor, reason,
+			to_char(hold_until, 'YYYY-MM-DD') AS "holdUntil", at
 		FROM iap_period_log ORDER BY id DESC LIMIT 200`)
 	if err != nil {
 		return err
 	}
 	var firstOpen any
-	var fo *time.Time
-	if err = s.DB.QueryRow(ctx, `SELECT min(period) FROM iap_periods WHERE state = 'open'`).Scan(&fo); err != nil {
+	var fo, lc *time.Time
+	if err = s.DB.QueryRow(ctx, `SELECT min(period) FILTER (WHERE state = 'open'), max(period) FILTER (WHERE state = 'closed') FROM iap_periods`).Scan(&fo, &lc); err != nil {
 		return err
 	}
 	if fo != nil {
 		firstOpen = fo.Format("2006-01")
 	}
+	// 다음에 닫을 달의 마감 점검(마감 경로와 같은 계산. 그 달이 끝났을 때만 센다)
+	var closeCheck any
+	next := fo
+	if next == nil && lc != nil {
+		t := lc.AddDate(0, 1, 0)
+		next = &t
+	}
+	if next != nil {
+		cc := map[string]any{"period": next.Format("2006-01"), "ended": !s.ledgerNow().Before(cfg.monthEnd(*next)), "missing": nil}
+		if cc["ended"] == true {
+			missing, err := s.iapCloseCheck(ctx, s.DB, cfg, *next)
+			if err != nil {
+				return err
+			}
+			cc["missing"] = missing
+		}
+		closeCheck = cc
+	}
 	writeJSON(w, 200, map[string]any{"timezone": cfg.tz, "current": cfg.period(s.ledgerNow()).Format("2006-01"), "firstOpen": firstOpen,
-		"items": items, "log": logRows})
+		"items": items, "log": logRows, "closeCheck": closeCheck})
 	return nil
 }
 

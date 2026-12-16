@@ -9,6 +9,28 @@
 - DB 마이그레이션이 든 판은 "DB" 줄에 번호를 적는다. 받는 쪽은 배포 때 `Migrate`가 그 번호를 적용한다는 뜻이다
 - 이미 나간 마이그레이션 파일은 내용을 바꾸지 않는다(적용 기록은 번호만 본다)
 
+## v0.9.0 (2026-12-16)
+
+회계 장부의 후속 과제(Go판만). 지급 판정, 검증, 스토어 알림 처리는 그대로다. 장부는 전처럼 정기 대조가 원장을 읽어 뒤따라 적는다.
+
+- DB: 011(`iap_journal_lines`의 계정 목록에 `input_vat`, `iap_periods.purge_hold_until`, `iap_period_log.hold_until`과 `action`의 `hold`, 보관 삭제 함수 `iap_ledger_purge` 교체). 칸을 더하고 CHECK를 넓히기만 하므로 기존 줄은 그대로다
+- 깨지는 변경
+  - `POST /admin/iap/ledger/adjustments`의 `period`가 필수다. 없거나 틀리면 `400 bad_request`(전에는 지금 달로 적었다)
+  - 같은 경로에서 금액이 통화의 최소 단위의 배수가 아니면 `400 ledger_amount_unit`(새 오류 코드. KRW·JPY는 1000, 대부분 통화는 10의 배수)
+  - 수수료 분개의 메모: `OnNet`이면 ` on net`, 수수료 부가세가 있으면 `, vat on fee <n>bp`가 붙는다(옛 설정만 쓰고 `FeeOnNet`이 꺼져 있으면 그대로 `fee <n>bp`)
+- 서버(Go): 스토어별 수수료 설정 `Accounting.Fees map[string]StoreFee`(`"apple"`, `"google"`). `StoreFee{RateBP, Rate, OnNet, VATOnFeeBP}`
+  - 기본값은 없다. 요율은 스토어 계약과 세무사 확인 뒤 넣는다
+  - `FeeRate`, `FeeOnNet`은 Deprecated. `Fees`가 비어 있을 때만 보고(두 스토어에 같이, 수수료 부가세 없음), 둘 다 주면 `Fees`만 쓰고 로그를 남긴다. 건강 점검 `config`에 `fees`, `feeSource`, `feeLegacyIgnored`를 더했다
+  - 요율이 0~10000을 벗어나거나 모르는 스토어 키면 설정 오류로 장부를 적지 않는다
+- 서버(Go): 수수료 부가세. 새 계정 `input_vat`(부가세대급금, 자산, `debit`). 수수료 분개는 차변 `store_fee` F, `input_vat` FV / 대변 `store_receivable` F + FV. FV는 통화의 최소 단위로 반올림. 환불은 거래 잔액을 0으로 되돌리므로 `input_vat`도 함께 되돌린다. 시산표, 계정별 원장, 총계정원장, CSV, 건강 점검이 새 계정을 안다
+- 서버(Go): `GET /admin/iap/ledger/summary`에 `inputVatMilli`(`feeMilli`에 들지 않음)와 `basis{estimated, confirmed}`
+- 서버(Go): 정산 대사 수수료 확정(`/admin/iap/recon/confirm`)은 장부 쪽을 `store_fee` + `input_vat`로 견준다. 응답에 `ledgerFeeVatMilli`. 차액은 `store_fee`에만 적는다
+- 서버(Go): 정기 대조의 수수료 분개 단계가 본 자리를 기억해 이어 간다. 끝까지 본 뒤에는 그 뒤의 새 거래만 보고 10분마다 처음부터 다시 훑는다. 수수료 설정을 나중에 켜면 지난 거래에도 적히는 동작은 그대로다(닫힌 달의 거래는 열린 달에 `originPeriod`와 함께)
+- 서버(Go): 보관 삭제 보류 `POST /admin/iap/ledger/periods/{YYYY-MM}/hold {"until": "YYYY-MM-DD"|null, "reason"}`. 사유 필수, 기록에 `action: hold`. 보류 중인 달은 분개와 정산 보고서·대사 결과를 지우지 않는다. `iap_ledger_purge`의 5년 하한, `SECURITY DEFINER`, 고정한 `search_path`, PUBLIC 실행 권한 회수는 그대로
+- 서버(Go): `GET /admin/iap/ledger/periods`의 `items`와 `log`에 `holdUntil`, 응답에 `closeCheck{period, ended, missing}`(다음에 닫을 달 기준의 빠진 분개 수)
+- 서버(Go): 요금제 주기로 서비스 기간을 계산할 때(스토어 값이 없을 때만) 스토어마다 규칙을 따른다. 구글은 직전 갱신일에 더하고(1/31 → 2/28 → 3/28), 애플은 같은 구독의 첫 거래의 날로 돌아간다(1/31 → 2/28 → 3/31)
+- Java 서버에는 없다(011은 Java판에서도 적용된다)
+
 ## v0.8.0 (2026-12-12)
 
 회계 장부에 읽기만 하는 운영자 경로 둘을 더했다(Go판만). 장부에 쓰는 코드, 지급 판정, DB는 그대로다. 깨지는 변경 없음.

@@ -27,7 +27,7 @@ import (
 //   - GET  /admin/iap/ledger/summary                달마다 총액 방식과 순액 방식 숫자
 //   - GET  /admin/iap/ledger/deferred               이연수익 표(결제한 달 × 인식하는 달, 앞으로의 일정 포함)
 //   - GET  /admin/iap/ledger/periods                달 목록과 마감 기록(period.go)
-//   - POST /admin/iap/ledger/periods/{period}/close, /reopen, /review (period.go)
+//   - POST /admin/iap/ledger/periods/{period}/close, /reopen, /review, /hold (period.go)
 //   - GET  /admin/iap/ledger/export                 CSV(UTF-8 BOM)
 //   - POST /admin/iap/ledger/adjustments            사람이 적는 조정 분개
 //
@@ -48,6 +48,7 @@ func (s *Kit) routeIAPLedger(m *http.ServeMux) {
 	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/close", s.wrap(s.iapAdminPeriodAction("close")))
 	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/reopen", s.wrap(s.iapAdminPeriodAction("reopen")))
 	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/review", s.wrap(s.iapAdminPeriodAction("review")))
+	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/hold", s.wrap(s.iapAdminPeriodHold))
 	m.HandleFunc("GET /admin/iap/ledger/export", s.wrap(s.iapAdminLedgerExport))
 	m.HandleFunc("POST /admin/iap/ledger/adjustments", s.wrap(s.iapAdminAdjustment))
 }
@@ -245,6 +246,9 @@ func (s *Kit) iapLedgerMonths(r *http.Request, cfg *iapLedgerConfig) (from, to t
 //   - gross(총액 방식): {revenueMilli: 매출 − 환불, feeMilli: 수수료 비용, resultMilli: 둘의 차}
 //   - net(순액 방식): {revenueMilli: 매출 − 환불 − 수수료}. 어느 방식이 맞는지는 세무사 확인 항목이라 둘 다 준다
 //     (조사 2절: Chargebee는 총액, Stripe 애플 연동은 정산액 기준)
+//   - inputVatMilli: 수수료 부가세(부가세대급금 input_vat)의 증감. 수수료 비용(feeMilli)에 넣지 않는다(공제받는 매입세액이라 자산이다)
+//   - basis: {estimated: {...}, confirmed: {...}} 같은 금액 칸(vat, inputVat, fee, revenue, refunds, deferredChange)을 분개의 basis로 나눈 것.
+//     estimated는 서버 값으로 적은 분개, confirmed는 정산 보고서로 확인해 적은 분개(수수료 확정, basis=confirmed 조정). 두 칸의 합이 위의 값이다
 func (s *Kit) iapAdminLedgerSummary(w http.ResponseWriter, r *http.Request) error {
 	if !s.adminOK(r) {
 		return notFound
@@ -261,17 +265,15 @@ func (s *Kit) iapAdminLedgerSummary(w http.ResponseWriter, r *http.Request) erro
 	rows, err := s.DB.Query(ctx, `WITH m AS (
 			SELECT j.period, j.currency,
 				coalesce(sum(l.debit_milli) FILTER (WHERE j.kind = 'purchase' AND l.account = 'store_receivable'), 0)::bigint AS billings,
-				coalesce(sum(l.credit_milli - l.debit_milli) FILTER (WHERE l.account = 'vat_payable'), 0)::bigint AS vat,
-				coalesce(sum(l.debit_milli - l.credit_milli) FILTER (WHERE l.account = 'store_fee'), 0)::bigint AS fee,
-				coalesce(sum(l.credit_milli - l.debit_milli) FILTER (WHERE l.account = 'revenue'), 0)::bigint AS revenue,
-				coalesce(sum(l.debit_milli - l.credit_milli) FILTER (WHERE l.account = 'refunds'), 0)::bigint AS refunds,
-				coalesce(sum(l.credit_milli - l.debit_milli) FILTER (WHERE l.account = 'deferred_revenue'), 0)::bigint AS deferred,
+				`+iapSummaryCols("")+`,
+				`+iapSummaryCols("confirmed")+`,
 				coalesce(sum(l.debit_milli - l.credit_milli) FILTER (WHERE l.account = 'store_receivable'), 0)::bigint AS receivable,
 				count(DISTINCT j.id) FILTER (WHERE j.kind = 'purchase') AS purchases,
 				count(DISTINCT j.id) FILTER (WHERE j.kind = 'refund') AS refund_count
 			FROM iap_journal j JOIN iap_journal_lines l ON l.journal_id = j.id
 			WHERE j.period <= $1 GROUP BY 1, 2)
-		SELECT to_char(period, 'YYYY-MM'), currency, billings, vat, fee, revenue, refunds, deferred, receivable, purchases, refund_count,
+		SELECT to_char(period, 'YYYY-MM'), currency, billings, vat, input_vat, fee, revenue, refunds, deferred,
+			c_vat, c_input_vat, c_fee, c_revenue, c_refunds, c_deferred, receivable, purchases, refund_count,
 			(sum(deferred) OVER w)::bigint, (sum(receivable) OVER w)::bigint
 		FROM m WINDOW w AS (PARTITION BY currency ORDER BY period)
 		ORDER BY period, currency`, to)
@@ -282,20 +284,26 @@ func (s *Kit) iapAdminLedgerSummary(w http.ResponseWriter, r *http.Request) erro
 	items := []map[string]any{}
 	for rows.Next() {
 		var period, cur string
-		var billings, vat, fee, revenue, refunds, deferred, receivable, deferredEnd, receivableEnd, purchases, refundCount int64
-		if err = rows.Scan(&period, &cur, &billings, &vat, &fee, &revenue, &refunds, &deferred, &receivable, &purchases, &refundCount,
+		var all, conf iapSummaryAmounts
+		var billings, receivable, deferredEnd, receivableEnd, purchases, refundCount int64
+		if err = rows.Scan(&period, &cur, &billings, &all.vat, &all.inputVat, &all.fee, &all.revenue, &all.refunds, &all.deferred,
+			&conf.vat, &conf.inputVat, &conf.fee, &conf.revenue, &conf.refunds, &conf.deferred, &receivable, &purchases, &refundCount,
 			&deferredEnd, &receivableEnd); err != nil {
 			return err
 		}
 		if period < from.Format("2006-01") {
 			continue // 앞 달은 끝 잔액을 쌓으려고만 읽었다
 		}
+		est := iapSummaryAmounts{all.vat - conf.vat, all.inputVat - conf.inputVat, all.fee - conf.fee, all.revenue - conf.revenue,
+			all.refunds - conf.refunds, all.deferred - conf.deferred}
+		revenue, refunds, fee := all.revenue, all.refunds, all.fee
 		items = append(items, map[string]any{
 			"period": period, "currency": cur, "purchases": purchases, "refunds": refundCount,
-			"billingsMilli": billings, "vatMilli": vat, "feeMilli": fee, "revenueMilli": revenue, "refundsMilli": refunds,
-			"deferredChangeMilli": deferred, "deferredEndMilli": deferredEnd, "receivableEndMilli": receivableEnd,
+			"billingsMilli": billings, "vatMilli": all.vat, "inputVatMilli": all.inputVat, "feeMilli": fee, "revenueMilli": revenue, "refundsMilli": refunds,
+			"deferredChangeMilli": all.deferred, "deferredEndMilli": deferredEnd, "receivableEndMilli": receivableEnd,
 			"gross": map[string]int64{"revenueMilli": revenue - refunds, "feeMilli": fee, "resultMilli": revenue - refunds - fee},
 			"net":   map[string]int64{"revenueMilli": revenue - refunds - fee},
+			"basis": map[string]map[string]int64{"estimated": est.json(), "confirmed": conf.json()},
 		})
 	}
 	if err = rows.Err(); err != nil {
@@ -303,6 +311,28 @@ func (s *Kit) iapAdminLedgerSummary(w http.ResponseWriter, r *http.Request) erro
 	}
 	writeJSON(w, 200, map[string]any{"timezone": cfg.tz, "from": from.Format("2006-01"), "to": to.Format("2006-01"), "items": items})
 	return nil
+}
+
+// iapSummaryAmounts는 월 요약의 금액 칸이다(basis별로 나눌 때 쓴다).
+type iapSummaryAmounts struct{ vat, inputVat, fee, revenue, refunds, deferred int64 }
+
+func (a iapSummaryAmounts) json() map[string]int64 {
+	return map[string]int64{"vatMilli": a.vat, "inputVatMilli": a.inputVat, "feeMilli": a.fee, "revenueMilli": a.revenue,
+		"refundsMilli": a.refunds, "deferredChangeMilli": a.deferred}
+}
+
+// iapSummaryCols는 월 요약의 금액 칸 SQL이다. basis가 있으면 그 basis의 분개만 세고 칸 이름 앞에 c_를 붙인다.
+func iapSummaryCols(basis string) string {
+	cond, prefix := "", ""
+	if basis != "" {
+		cond, prefix = " AND j.basis = '"+basis+"'", "c_"
+	}
+	col := func(sign, account, name string) string {
+		return "coalesce(sum(" + sign + ") FILTER (WHERE l.account = '" + account + "'" + cond + "), 0)::bigint AS " + prefix + name
+	}
+	dc, cd := "l.debit_milli - l.credit_milli", "l.credit_milli - l.debit_milli"
+	return strings.Join([]string{col(cd, "vat_payable", "vat"), col(dc, "input_vat", "input_vat"), col(dc, "store_fee", "fee"),
+		col(cd, "revenue", "revenue"), col(dc, "refunds", "refunds"), col(cd, "deferred_revenue", "deferred")}, ",\n\t\t\t\t")
 }
 
 // iapAdminDeferred는 이연수익(선수수익) 표다. GET /admin/iap/ledger/deferred
@@ -503,7 +533,7 @@ func (s *Kit) iapAdminLedgerExport(w http.ResponseWriter, r *http.Request) error
 
 // iapAdjustmentBody는 조정 분개 요청이다.
 type iapAdjustmentBody struct {
-	Period    string `json:"period"`    // YYYY-MM. 없으면 지금 달(회계 시간대). 열린 달만, 앞으로의 달은 안 된다
+	Period    string `json:"period"`    // YYYY-MM. 필수(v0.9.0부터. 없거나 틀리면 400 bad_request). 열린 달만, 앞으로의 달은 안 된다
 	Currency  string `json:"currency"`  // ISO 4217 세 글자
 	Reason    string `json:"reason"`    // 필수. 분개의 memo로 남는다
 	Basis     string `json:"basis"`     // estimated(기본) | confirmed(정산 보고서로 확인한 값)
@@ -517,10 +547,15 @@ type iapAdjustmentBody struct {
 
 var iapCurrencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
 
+// errLedgerAmountUnit은 금액이 그 통화의 최소 단위(원, 센트)의 배수가 아니라는 뜻이다(예: KRW 0.5원 = 500).
+var errLedgerAmountUnit = apiError{400, "ledger_amount_unit", "금액은 그 통화의 최소 단위(원, 센트 등)로 적어 주세요"}
+
 // iapAdminAdjustment는 사람이 적는 조정 분개다. POST /admin/iap/ledger/adjustments
 //
 //	본문: {"period", "currency", "reason", "basis", "requestId", "lines": [{"account", "debitMilli", "creditMilli"}]}
 //	  - 사유 필수(500자까지), 줄 2~50개, 줄마다 차변이나 대변 한쪽만 양수, 차변 합 = 대변 합, 계정은 정해진 목록(iapLedgerAccounts)
+//	  - 금액은 그 통화의 최소 단위의 배수(1/1000 단위로 KRW는 1000, USD는 10의 배수). 아니면 400 ledger_amount_unit
+//	  - period(YYYY-MM)는 필수다. 없거나 형식이 틀리거나 앞으로의 달이면 400 bad_request
 //	  - 열린 달에만 적는다(닫힌 달이면 409 ledger_period_closed. 다른 달로 옮기지 않는다). 지금 달이면 발생 시각은 지금, 지난 달이면 그 달의 마지막 순간
 //	  - 거래에 묶지 않는다(거래의 잔액으로 환불·인식을 계산하므로, 조정이 그 계산을 흔들지 않게)
 //	응답: 201 {"id", "period", "posted": true} 또는 같은 requestId로 이미 적혔으면 200 {"id", "period", "posted": false}
@@ -553,25 +588,28 @@ func (s *Kit) iapAdminAdjustment(w http.ResponseWriter, r *http.Request) error {
 	}
 	now := s.ledgerNow()
 	current := cfg.period(now)
-	p := current
-	if body.Period != "" {
-		var ok bool
-		if p, ok = iapParsePeriod(body.Period); !ok || p.After(current) {
-			return bad
-		}
+	p, ok := iapParsePeriod(body.Period) // 빈 값도 여기서 거절한다(화면이 늘 달을 보내므로 서버도 같은 규칙으로 막는다)
+	if !ok || p.After(current) {
+		return bad
 	}
 	occurred := now
 	if p.Before(current) {
 		occurred = cfg.monthEnd(p).Add(-time.Second)
 	}
+	unit := iapCurrencyUnit(body.Currency)
 	lines := make([]iapJournalLine, 0, len(body.Lines))
 	var d, c int64
+	odd := false
 	for _, l := range body.Lines {
 		if !iapLedgerAccounts[l.Account] || l.Debit < 0 || l.Credit < 0 || (l.Debit > 0) == (l.Credit > 0) || l.Debit > iapMaxPrice || l.Credit > iapMaxPrice {
 			return bad
 		}
+		odd = odd || l.Debit%unit != 0 || l.Credit%unit != 0
 		d, c = d+l.Debit, c+l.Credit
 		lines = append(lines, iapJournalLine{Account: l.Account, Debit: l.Debit, Credit: l.Credit})
+	}
+	if odd {
+		return errLedgerAmountUnit
 	}
 	if d != c {
 		return apiError{400, "ledger_unbalanced", "차변 합과 대변 합이 같아야 해요"}
