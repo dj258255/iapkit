@@ -14,21 +14,21 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dj258255/iapkit/iap"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/dj258255/iapkit/iap"
 )
 
 // Kit은 결제 서버 하나다. New로 만들고 Routes로 경로를 붙이고 StartWorker로 정기 처리를 돌린다.
 type Kit struct {
-	DB         *pgxpool.Pool
-	IAP        map[iap.Route]iap.Store // 결제 경로. 비어 있으면 결제 API가 없다
+	DB  *pgxpool.Pool
+	IAP map[iap.Route]iap.Store // 결제 경로. 비어 있으면 결제 API가 없다
 	// SalesPaused는 새 판매만 막는 스위치다(IAP_SALES_PAUSED). 켜면 GET /iap/me가 sales:false를 주고 결제 의도를 409 iap_sales_paused로 거절한다.
 	// 이미 스토어에서 결제한 거래의 제출, 알림, 갱신, 환불, 정기 대조는 그대로 한다(제출을 거절하면 돈만 내고 못 받는 사람이 생긴다)
 	SalesPaused bool
-	IAPSandbox bool                    // 샌드박스 거래에도 지급할지 (IAP_ALLOW_SANDBOX)
-	IAPRules   Rules                   // 앱마다 다른 결제 규칙(대상·상한·문구)
+	IAPSandbox  bool  // 샌드박스 거래에도 지급할지 (IAP_ALLOW_SANDBOX)
+	IAPRules    Rules // 앱마다 다른 결제 규칙(대상·상한·문구)
 	// Auth는 요청의 로그인한 유저 번호를 준다. 앱의 인증을 그대로 쓴다. ok가 false면 Auth가 이미 오류 응답을 썼다
 	// 사용자 번호가 BIGINT(기본)인 앱이 쓴다. UUID 사용자 테이블이면 AuthID를 쓴다.
 	Auth func(w http.ResponseWriter, r *http.Request) (user int64, ok bool)
@@ -56,6 +56,9 @@ type Kit struct {
 	ledgerPurgedAt  time.Time        // 보관 기간이 지난 분개를 마지막으로 지운 때
 	ledgerRecogAt   time.Time        // 수익 인식을 마지막으로 끝까지 돌린 때(recognize.go)
 	ledgerRecogCur  iapRecogCursor   // 수익 인식을 한 바퀴에 다 못 했을 때 다음 바퀴에 이어서 할 자리(빈 값이면 처음부터)
+	ledgerFeeCur    int64            // 수수료 단계가 다음 바퀴에 이어서 볼 원장 번호(이 번호 다음부터. journal.go iapLedgerStage)
+	ledgerFeeFull   bool             // 지금 수수료 단계가 처음부터 다시 훑는 중이다
+	ledgerFeeAt     time.Time        // 수수료 단계가 처음부터 끝까지 마지막으로 훑은 때
 	ledgerClock     func() time.Time // 장부가 보는 지금 시각. nil이면 time.Now(시험이 끝난 달을 정하려고 바꾼다)
 
 	iapMu             sync.Mutex

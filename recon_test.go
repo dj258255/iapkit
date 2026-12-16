@@ -251,7 +251,7 @@ func TestReconParse(t *testing.T) {
 // 구글 Earnings 대사: 상태 다섯 가지, 같은 파일 다시 올리기, 처리(사유), 다시 맞추기, 수수료 차액과 확정 조정 분개, 앞 보고서 대체
 func TestReconGoogleEarnings(t *testing.T) {
 	e := newLedgerEnv(t, "2031-06-15 12:00")
-	e.k.ledger.fee = func(FeeInput) int { return 1500 }
+	e.k.ledger.setFeeRate(func(FeeInput) int { return 1500 })
 	g := func(txn, kind, product string, price int64, at, revoked string) {
 		e.buy(lb{route: "google", txn: txn, kind: kind, product: product, price: price, at: at, revoked: revoked})
 	}

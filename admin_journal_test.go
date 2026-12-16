@@ -12,7 +12,7 @@ import (
 // 응답에 거래 ID와 구매 토큰이 나가지 않는다
 func TestLedgerAdminPaths(t *testing.T) {
 	e := newLedgerEnv(t, "2031-06-15 12:00")
-	e.k.ledger.fee = func(FeeInput) int { return 3000 }
+	e.k.ledger.setFeeRate(func(FeeInput) int { return 3000 })
 	e.plan("ledger.monthly", "month")
 	secret := "GPA.0000-SECRET-TOKEN-LIKE-0001"
 	e.buy(lb{txn: secret, route: "google", kind: "product", product: "ledger.item", at: "2031-04-02 10:00", revoked: "2031-05-03 10:00"})
@@ -219,15 +219,15 @@ func TestLedgerAdminPaths(t *testing.T) {
 	if out["kind"] != "adjustment" || out["actor"] != "ops-a" || out["basis"] != "confirmed" || out["memo"] != "4월 수수료 정산 차이(보고서 기준)" || out["purchaseId"] != nil {
 		t.Fatalf("조정 분개: %v", out)
 	}
-	// 지금 달(requestId 없이): 발생 시각은 지금, 6월
-	if code, out = adj(map[string]any{"currency": "KRW", "reason": "현금 입금 확인", "lines": []map[string]any{{"account": "cash", "debitMilli": 7_700_000}, {"account": "store_receivable", "creditMilli": 7_700_000}}}); code != 201 || out["period"] != "2031-06" {
+	// 지금 달(requestId 없이): 발생 시각은 지금, 6월. 달은 v0.9.0부터 필수다
+	if code, out = adj(map[string]any{"currency": "KRW", "reason": "현금 입금 확인", "period": "2031-06", "lines": []map[string]any{{"account": "cash", "debitMilli": 7_700_000}, {"account": "store_receivable", "creditMilli": 7_700_000}}}); code != 201 || out["period"] != "2031-06" {
 		t.Fatalf("지금 달 조정: %d %v", code, out)
 	}
 	if !e.trialBalance("2031-04").Balanced || !e.trialBalance("2031-06").Balanced {
 		t.Fatal("조정 뒤 시산표가 맞지 않음")
 	}
 	// CSV 수식 주입: 메모가 =로 시작하면 '를 붙여 내보낸다
-	if code, _ = adj(map[string]any{"currency": "KRW", "reason": "=HYPERLINK(\"x\")", "lines": lines2}); code != 201 {
+	if code, _ = adj(map[string]any{"currency": "KRW", "reason": "=HYPERLINK(\"x\")", "period": "2031-06", "lines": lines2}); code != 201 {
 		t.Fatalf("수식 메모: %d", code)
 	}
 	_, _, body = get("/admin/iap/ledger/export?period=2031-06&kind=lines")

@@ -22,7 +22,8 @@ import (
 // 적는 분개(plan.json design.ledger.postings)
 //   - purchase: 차변 store_receivable P / 대변 deferred_revenue (P−V), vat_payable V.
 //     한 번 사는 상품은 ProductRecognition이 immediate(기본)면 deferred_revenue 대신 revenue
-//   - fee: FeeRate가 있을 때만. 차변 store_fee F / 대변 store_receivable F
+//   - fee: 그 스토어의 수수료 설정(Accounting.Fees, 옛 FeeRate)이 있을 때만. 차변 store_fee F / 대변 store_receivable F.
+//     수수료 부가세율(StoreFee.VATOnFeeBP)이 있으면 차변 store_fee F, input_vat FV / 대변 store_receivable F+FV
 //   - refund: 그 거래의 분개 잔액을 모두 되돌린다. 인식한 매출(revenue 잔액)은 refunds로, 남은 선수수익과 부가세는 그대로 차변,
 //     수수료는 대변, 받을 돈(store_receivable)은 대변. 환불된 때의 달에 적는다
 //   - reversal: 환불이 되돌려지면(애플) 그 환불 분개를 뒤집는다
@@ -45,17 +46,39 @@ type Accounting struct {
 	VATRates map[string]int
 	// VATRounding은 부가세를 통화의 최소 단위(원, 센트)로 맞추는 방법이다. 기본은 내림(RoundDown)
 	VATRounding Rounding
-	// FeeRate는 거래 하나의 스토어 수수료율(만분율, 30% = 3000)을 준다. nil이면 수수료 분개가 없다. 0을 주면 그 거래는 수수료 분개를 만들지 않는다
-	// (그런 거래는 매 바퀴 다시 살핀다). 같은 거래에는 늘 같은 값을 줘야 한다(한 번 적은 수수료는 고치지 않는다)
+	// Fees는 스토어(route: "apple", "google")마다 수수료 설정이다. 없는 스토어는 수수료 분개가 없다.
+	// 하나라도 있으면 옛 설정(FeeRate, FeeOnNet)은 보지 않는다(New가 로그를 남기고 건강 점검의 config.feeLegacyIgnored가 true).
+	// 값은 기본값이 없다. 스토어 계약과 세무사 확인 뒤 넣는다. 수수료는 추정값이고 정산 대사가 차액을 맞춘다
+	Fees map[string]StoreFee
+	// Deprecated: Fees를 쓴다. FeeRate는 두 스토어에 같이 쓰는 수수료율(만분율, 30% = 3000) 함수다. Fees가 비어 있을 때만 본다.
+	// nil이면 수수료 분개가 없다. 0을 주면 그 거래는 수수료 분개를 만들지 않는다. 같은 거래에는 늘 같은 값을 줘야 한다
 	FeeRate func(FeeInput) int
-	// FeeOnNet이면 수수료를 부가세를 뺀 금액(P − V)에 매긴다. 기본은 소비자 가격(P)에 매긴다.
-	// 어느 쪽이 맞는지는 스토어 계약과 정산 보고서로 확인한다(확인 못 함). 수수료는 추정값이고 정산 대사가 차액을 맞춘다
+	// Deprecated: Fees의 OnNet을 쓴다. FeeRate와 함께일 때만 본다. 수수료를 부가세를 뺀 금액(P − V)에 매긴다. 수수료 부가세는 없다
 	FeeOnNet bool
 	// ProductRecognition은 한 번 사는 상품의 매출을 언제 인식하는지다. RecognizeImmediate(기본)면 산 때 revenue로,
 	// RecognizeDeferred면 deferred_revenue로 적고 사람이 조정 분개로 옮긴다
 	ProductRecognition string
 	// JournalKeepYears는 분개를 남기는 해 수다. 0이면 기본(iapJournalKeepYears = 10). 5보다 작으면 5로 본다. 음수면 지우지 않는다
 	JournalKeepYears int
+}
+
+// StoreFee는 스토어 하나의 수수료 설정이다(Accounting.Fees). 수수료 F와 수수료 부가세 FV는 통화의 최소 단위로 반올림한다.
+//
+// 예(지어낸 금액, 소비자가 11,000원, 나라 KR의 부가세율 10%를 VATRates에 준 경우. 요율은 예시일 뿐 권고값이 아니다):
+// RateBP 3000, OnNet, VATOnFeeBP 1000이면 기준 금액 = 11,000 − 1,000 = 10,000, F = 3,000, FV = 300.
+// 분개는 차변 store_fee 3,000, input_vat 300 / 대변 store_receivable 3,300이고, 받을 돈의 잔액은 7,700이다.
+type StoreFee struct {
+	// RateBP는 수수료율(만분율, 30% = 3000)이다. 0이고 Rate도 없으면 그 스토어는 수수료 분개가 없다
+	RateBP int
+	// Rate는 거래마다 수수료율(만분율)을 정할 때 준다(선택, 예: 상품이나 산 날에 따라 요율이 다를 때). 있으면 RateBP 대신 쓴다.
+	// 0을 주면 그 거래는 수수료 분개를 만들지 않는다(다음 전체 훑기에 다시 본다). 같은 거래에는 늘 같은 값을 줘야 한다(한 번 적은 수수료는 고치지 않는다)
+	Rate func(FeeInput) int
+	// OnNet이면 수수료를 소비자가에서 그 거래의 부가세(구매 분개의 vat_payable, VATRates로 뗀 값)를 뺀 금액에 매긴다.
+	// 아니면 소비자가 전체에 매긴다. 나라를 몰라 부가세 줄이 없는 거래는 두 쪽이 같다
+	OnNet bool
+	// VATOnFeeBP는 수수료에 얹는 부가세율(만분율, 10% = 1000)이다. 0이면 없다. 스토어가 수수료 부가세를 정산액에서 떼고
+	// 그 부가세를 매입세액으로 공제받을 수 있을 때 준다(input_vat, 부가세대급금). 공제받지 못하는 부가세는 여기에 넣지 않는다(비용이다)
+	VATOnFeeBP int
 }
 
 // Rounding은 금액을 통화의 최소 단위로 맞추는 방법이다.
@@ -107,22 +130,94 @@ const (
 // iapLedgerStageMax는 정기 처리 한 바퀴에서 장부 단계가 쓰는 최대 시간이다(앞 단계가 남긴 시간 안에서). 시험이 줄여 쓴다
 var iapLedgerStageMax = 30 * time.Second
 
+// iapLedgerFeeRoundMax는 정기 처리 한 바퀴에서 수수료 단계가 보는 후보 수의 상한이다(0이면 시간 안에서 끝까지). 시험이 줄여 쓴다
+var iapLedgerFeeRoundMax = 0
+
+// iapLedgerFeeRescanEvery는 수수료 단계가 처음부터 다시 훑는 간격이다(그 사이에는 이어 간 자리 뒤의 새 거래만 본다)
+const iapLedgerFeeRescanEvery = 10 * time.Minute
+
 // iapLedgerConfig는 Accounting을 풀어 둔 것이다. 만든 뒤 바뀌지 않는다.
 type iapLedgerConfig struct {
 	tz               string
 	loc              *time.Location
 	vat              map[string]int
 	vatRound         Rounding
-	fee              func(FeeInput) int
-	feeOnNet         bool
+	fees             map[string]iapFeeRule // 스토어마다 수수료 규칙. 비어 있으면 수수료 분개가 없다
+	feeSource        string                // "stores"(Fees), "legacy"(FeeRate), ""(없음)
+	feeOnNetLegacy   bool                  // 옛 FeeOnNet 값(건강 점검에 보여 주기만)
+	feeLegacyIgnored bool                  // Fees와 FeeRate를 함께 줘서 FeeRate를 보지 않았다
 	productImmediate bool
 	keepYears        int // 0 이하면 지우지 않는다
 }
 
-var defaultLedgerConfig = &iapLedgerConfig{tz: "UTC", loc: time.UTC, vat: map[string]int{}, productImmediate: true, keepYears: iapJournalKeepYears}
+var defaultLedgerConfig = &iapLedgerConfig{tz: "UTC", loc: time.UTC, vat: map[string]int{}, fees: map[string]iapFeeRule{}, productImmediate: true, keepYears: iapJournalKeepYears}
+
+// iapFeeRule은 스토어 하나의 수수료 규칙이다(StoreFee를 풀어 둔 것).
+type iapFeeRule struct {
+	rateBP int
+	rate   func(FeeInput) int
+	onNet  bool
+	vatBP  int
+}
+
+// rateOf는 그 거래의 수수료율이다.
+func (r iapFeeRule) rateOf(in FeeInput) int {
+	if r.rate != nil {
+		return r.rate(in)
+	}
+	return r.rateBP
+}
+
+// iapFeeRoutes는 수수료 설정을 받는 스토어다.
+var iapFeeRoutes = map[string]bool{"apple": true, "google": true}
+
+// buildFees는 수수료 설정을 푼다. Fees가 하나라도 있으면 그것만 쓰고, 없으면 옛 FeeRate·FeeOnNet을 두 스토어에 같이 쓴다.
+func (c *iapLedgerConfig) buildFees(a Accounting) error {
+	c.fees = map[string]iapFeeRule{}
+	if len(a.Fees) > 0 {
+		for route, f := range a.Fees {
+			if !iapFeeRoutes[route] {
+				return fmt.Errorf("iapkit accounting fees %q: use apple or google (ledger is off)", route)
+			}
+			if f.RateBP < 0 || f.RateBP > 10000 || f.VATOnFeeBP < 0 || f.VATOnFeeBP > 10000 {
+				return fmt.Errorf("iapkit accounting fees %q: rate %d, vat on fee %d: use 0..10000 basis points (ledger is off)", route, f.RateBP, f.VATOnFeeBP)
+			}
+			if f.Rate == nil && f.RateBP == 0 {
+				continue // 수수료 없음
+			}
+			c.fees[route] = iapFeeRule{rateBP: f.RateBP, rate: f.Rate, onNet: f.OnNet, vatBP: f.VATOnFeeBP}
+		}
+		c.feeSource = "stores"
+		if a.FeeRate != nil || a.FeeOnNet {
+			c.feeLegacyIgnored = true
+			log.Printf("iapkit accounting: Fees is set, so the deprecated FeeRate and FeeOnNet are ignored")
+		}
+		return nil
+	}
+	if a.FeeRate != nil {
+		for route := range iapFeeRoutes {
+			c.fees[route] = iapFeeRule{rate: a.FeeRate, onNet: a.FeeOnNet}
+		}
+		c.feeSource, c.feeOnNetLegacy = "legacy", a.FeeOnNet
+	}
+	return nil
+}
+
+// feeRoutesSQL은 수수료 규칙이 있는 스토어를 SQL 목록으로 준다(이름은 iapFeeRoutes로 걸렀다). 없으면 빈 값이다.
+func (c *iapLedgerConfig) feeRoutesSQL() string {
+	routes := make([]string, 0, len(c.fees))
+	for r := range c.fees {
+		routes = append(routes, "'"+r+"'")
+	}
+	sort.Strings(routes)
+	return strings.Join(routes, ", ")
+}
 
 func buildLedgerConfig(a Accounting) (*iapLedgerConfig, error) {
-	c := &iapLedgerConfig{tz: a.Timezone, vat: map[string]int{}, vatRound: a.VATRounding, fee: a.FeeRate, feeOnNet: a.FeeOnNet}
+	c := &iapLedgerConfig{tz: a.Timezone, vat: map[string]int{}, vatRound: a.VATRounding}
+	if err := c.buildFees(a); err != nil {
+		return nil, err
+	}
 	if c.tz == "" {
 		c.tz = "UTC"
 	}
@@ -234,6 +329,7 @@ func iapFeeAmount(base int64, rateBP int, currency string) int64 {
 // 스토어 값(만료 시각)이 없을 때만 쓰는 대체 계산이다. 실제 갱신일은 스토어가 정하고 이 계산과 다를 수 있다
 // (애플 공식 문서는 30일 시작 예만 있다: 1/30 → 2/28 → 3/30. 구글 Play는 공식 문서(Subscription lifecycle)에 따르면 29·30·31일 갱신이
 // 평년 2월에 28일로 옮겨진 뒤 계속 28일에 갱신된다: 1/31 → 2/28 → 3/28. 3/31 시작이면 4/30 뒤 계속 30일. K4에서 확인).
+// 직전 갱신일에 더하면 구글 규칙이고, 애플은 recognize.go의 iapCalendarEnd가 첫 거래의 날로 되돌린다.
 func iapAddMonthsClamped(base time.Time, n int) time.Time {
 	y, m, d := base.Date()
 	first := time.Date(y, m, 1, 0, 0, 0, 0, time.UTC).AddDate(0, n, 0) // 1일에 더하면 정규화로 넘어가지 않는다
@@ -266,10 +362,10 @@ type iapJournalEntry struct {
 // errIAPPeriodClosed는 닫힌 달에 적으려 했다는 뜻이다(Strict 분개).
 var errIAPPeriodClosed = apiError{409, "ledger_period_closed", "닫힌 달이에요. 그 달을 다시 열거나 열린 달에 적어 주세요"}
 
-// iapLedgerAccounts는 줄에 쓸 수 있는 계정이다(마이그레이션의 CHECK와 같다).
+// iapLedgerAccounts는 줄에 쓸 수 있는 계정이다(마이그레이션의 CHECK와 같다. input_vat는 011에서 더했다).
 var iapLedgerAccounts = map[string]bool{
 	"store_receivable": true, "deferred_revenue": true, "vat_payable": true, "revenue": true, "refunds": true,
-	"store_fee": true, "cash": true, "fx_difference": true, "adjustment": true,
+	"store_fee": true, "cash": true, "fx_difference": true, "adjustment": true, "input_vat": true,
 }
 
 // iapLedgerNormal은 계정의 성격(잔액이 보통 서는 쪽)이다. 자산·비용은 debit, 부채·수익은 credit.
@@ -277,8 +373,10 @@ var iapLedgerAccounts = map[string]bool{
 //   - refunds는 수익 차감 계정이라 debit
 //   - fx_difference(환차)는 손실 쪽 비용으로 보고 debit. 이익이 크면 잔액이 음수가 된다
 //   - adjustment는 조정 분개의 상대 계정(임시 계정)이라 성격이 없지만 debit으로 둔다
+//   - input_vat(부가세대급금, 수수료에 붙은 매입세액)는 자산이라 debit
 var iapLedgerNormal = map[string]string{
 	"store_receivable": "debit", "cash": "debit", "store_fee": "debit", "refunds": "debit", "fx_difference": "debit", "adjustment": "debit",
+	"input_vat":        "debit",
 	"deferred_revenue": "credit", "vat_payable": "credit", "revenue": "credit",
 }
 
@@ -510,25 +608,41 @@ func (c *iapLedgerConfig) purchaseEntry(r iapLedgerRow) (iapJournalEntry, int64)
 	}, v
 }
 
-// feeEntry는 수수료 분개를 만든다. 수수료가 0이면 ok=false다.
+// feeEntry는 수수료 분개를 만든다. 그 스토어의 규칙이 없거나 수수료가 0이면 ok=false다.
+//   - F = 기준 금액 × 수수료율 ÷ 10000(기준 금액은 OnNet이면 P − V, 아니면 P), 통화의 최소 단위로 반올림
+//   - FV = F × VATOnFeeBP ÷ 10000, 통화의 최소 단위로 반올림(RoundHalfUp). 0이면 줄이 없다
+//   - 차변 store_fee F, input_vat FV / 대변 store_receivable F + FV
 func (c *iapLedgerConfig) feeEntry(r iapLedgerRow, vat int64) (iapJournalEntry, bool) {
-	if c.fee == nil {
+	rule, ok := c.fees[r.Route]
+	if !ok {
 		return iapJournalEntry{}, false
 	}
-	rate := c.fee(FeeInput{Route: r.Route, ProductID: r.ProductID, Kind: r.Kind, Country: r.Country, Currency: r.Currency, PriceMilli: r.Price, PurchasedAt: r.PurchasedAt})
+	rate := rule.rateOf(FeeInput{Route: r.Route, ProductID: r.ProductID, Kind: r.Kind, Country: r.Country, Currency: r.Currency, PriceMilli: r.Price, PurchasedAt: r.PurchasedAt})
+	if rate > 10000 {
+		rate = 0 // 100%를 넘는 요율은 설정 실수다. 적지 않는다(다음 전체 훑기에 다시 본다)
+	}
 	base := r.Price
-	if c.feeOnNet {
+	if rule.onNet {
 		base -= vat
 	}
 	f := iapFeeAmount(base, rate, r.Currency)
 	if f <= 0 {
 		return iapJournalEntry{}, false
 	}
+	fv := iapFeeAmount(f, rule.vatBP, r.Currency)
+	memo := fmt.Sprintf("fee %dbp", rate)
+	if rule.onNet {
+		memo += " on net"
+	}
+	lines := []iapJournalLine{{Account: "store_fee", Debit: f}, {Account: "store_receivable", Credit: f}}
+	if fv > 0 {
+		memo += fmt.Sprintf(", vat on fee %dbp", rule.vatBP)
+		lines = []iapJournalLine{{Account: "store_fee", Debit: f}, {Account: "input_vat", Debit: fv}, {Account: "store_receivable", Credit: f + fv}}
+	}
 	return iapJournalEntry{
 		Key: iapFeeKey(r.Route, r.TxnID), Kind: "fee",
 		Route: r.Route, TransactionID: r.TxnID, ProductID: r.ProductID, PurchaseKind: r.Kind,
-		Country: r.Country, Currency: r.Currency, OccurredAt: r.PurchasedAt, Memo: fmt.Sprintf("fee %dbp", rate),
-		Lines: []iapJournalLine{{Account: "store_fee", Debit: f}, {Account: "store_receivable", Credit: f}},
+		Country: r.Country, Currency: r.Currency, OccurredAt: r.PurchasedAt, Memo: memo, Lines: lines,
 	}, true
 }
 
@@ -601,12 +715,21 @@ func (r iapLedgerFillResult) posted() int {
 // 순서: 구매 → 수수료 → 환불 → 환불 되돌림(앞 분개가 있어야 뒤 분개의 잔액을 안다). 끝난 달의 수익 인식은 iapLedgerRecognize가 따로 하고,
 // 환불 단계는 환불 분개 직전에 그 거래의 인식(환불 시각 전에 끝난 달까지)을 같은 트랜잭션에서 먼저 적는다. 한 쪽은 iapLedgerBatch줄이고
 // ctx가 끝날 때까지 다음 쪽으로 넘어간다(번호 순 keyset이라 실패하는 줄이 앞을 막지 않는다). 남은 것은 다음 바퀴에 한다.
-// 줄 하나의 실패는 세고 넘어간다. 돌려주는 오류는 첫 실패다.
+// 줄 하나의 실패는 세고 넘어간다. 돌려주는 오류는 첫 실패다. 수수료 단계도 처음부터 끝까지 본다(마감 전 따라잡기와 시험이 쓴다).
 func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
-	var res iapLedgerFillResult
+	res, _, _, err := s.iapLedgerFillFrom(ctx, 0, 0)
+	return res, err
+}
+
+// iapLedgerFillFrom은 iapLedgerFill과 같되, 수수료 단계만 원장 번호 feeFrom 다음부터 본다(feeMax > 0이면 그만큼의 후보만).
+// 수수료 단계가 마지막으로 끝까지 본 원장 번호(feeNext, 다음에 이어서 할 자리)와 후보를 끝까지 봤는지(feeDone)를 준다.
+// 정기 처리(iapLedgerStage)가 이 자리를 들고 있다가 다음 바퀴에 이어서 한다. 수수료 단계의 후보에는 수수료를 적지 않는 거래
+// (그 거래의 요율이 0, 환불 분개가 있는 거래)가 남아 있어, 매 바퀴 처음부터 보면 그 거래들에 시간을 다 쓰고 뒤쪽 거래에 닿지 못할 수 있었다.
+func (s *Kit) iapLedgerFillFrom(ctx context.Context, feeFrom int64, feeMax int) (res iapLedgerFillResult, feeNext int64, feeDone bool, err error) {
+	feeNext = feeFrom
 	cfg, err := s.ledgerConfig()
 	if err != nil {
-		return res, err
+		return res, feeNext, false, err
 	}
 	now := s.ledgerNow()
 	var firstErr error
@@ -623,6 +746,15 @@ func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
 		post  func(r iapLedgerRow) (bool, error)
 		n     *int
 		off   bool
+		// 수수료 단계만: 이 번호 다음부터, 후보 max개까지(0이면 끝까지). 끝까지 본 자리와 다 봤는지를 돌려준다
+		from int64
+		max  int
+		next *int64
+		done *bool
+	}
+	feeWhere := `false`
+	if routes := cfg.feeRoutesSQL(); routes != "" {
+		feeWhere = `src.route IN (` + routes + `)`
 	}
 	steps := []step{
 		{ // 구매 분개가 없는 거래
@@ -640,9 +772,11 @@ func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
 			},
 			n: &res.Purchases,
 		},
-		{ // 구매 분개는 있고 수수료 분개가 없는 거래(수수료율 설정이 있을 때만)
-			where: `EXISTS (SELECT 1 FROM iap_journal j WHERE j.event_key = 'purchase:' || src.route || ':' || src.transaction_id)
-				AND NOT EXISTS (SELECT 1 FROM iap_journal j WHERE j.event_key = 'fee:' || src.route || ':' || src.transaction_id)`,
+		{ // 구매 분개는 있고 수수료 분개가 없는 거래(그 스토어의 수수료 설정이 있을 때만. 환불 분개가 걸린 거래는 고르지 않는다)
+			where: feeWhere + ` AND EXISTS (SELECT 1 FROM iap_journal j WHERE j.event_key = 'purchase:' || src.route || ':' || src.transaction_id)
+				AND NOT EXISTS (SELECT 1 FROM iap_journal j WHERE j.event_key = 'fee:' || src.route || ':' || src.transaction_id)
+				AND NOT EXISTS (SELECT 1 FROM iap_journal r WHERE r.route = src.route AND r.transaction_id = src.transaction_id AND r.kind = 'refund'
+					AND NOT EXISTS (SELECT 1 FROM iap_journal v WHERE v.reverses_id = r.id))`,
 			post: func(r iapLedgerRow) (bool, error) {
 				return s.iapLedgerTx(ctx, r.Route, r.TxnID, func(tx pgx.Tx) (bool, error) {
 					// 환불이 이미 적혔으면 적지 않는다. 그 환불은 수수료 잔액 0으로 적혔으니 지금 적으면 되돌리지 못한 수수료가 남는다.
@@ -668,8 +802,9 @@ func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
 					return posted, err
 				})
 			},
-			n:   &res.Fees,
-			off: cfg.fee == nil,
+			n:    &res.Fees,
+			off:  len(cfg.fees) == 0,
+			from: feeFrom, max: feeMax, next: &feeNext, done: &feeDone,
 		},
 		{ // 환불됐는데 되돌려지지 않은 환불 분개가 없는 거래
 			where: `src.state = 'revoked'
@@ -739,12 +874,21 @@ func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
 	}
 	for _, st := range steps {
 		if st.off {
+			if st.done != nil {
+				*st.done = true // 볼 것이 없다
+			}
 			continue
 		}
-		var cursor int64
+		cursor, last, seen := st.from, st.from, 0 // cursor: 다음 쪽을 읽을 자리, last: 끝까지 본 마지막 줄
+		done := false
+	pages:
 		for ctx.Err() == nil {
+			page := iapLedgerBatch
+			if st.max > 0 && st.max-seen < page {
+				page = st.max - seen
+			}
 			rows, err := s.DB.Query(ctx, `SELECT `+iapLedgerRowCols+` FROM `+iapLedgerSource+` src
-				WHERE `+iapLedgerPostable+` AND src.id > $1 AND `+st.where+` ORDER BY src.id LIMIT $2`, cursor, iapLedgerBatch)
+				WHERE `+iapLedgerPostable+` AND src.id > $1 AND `+st.where+` ORDER BY src.id LIMIT $2`, cursor, page)
 			if err != nil {
 				keep(err)
 				break
@@ -756,26 +900,34 @@ func (s *Kit) iapLedgerFill(ctx context.Context) (iapLedgerFillResult, error) {
 			}
 			for _, r := range list {
 				if ctx.Err() != nil {
-					break
+					break pages
 				}
 				cursor = r.ID
 				posted, err := st.post(r)
 				if err != nil {
-					if ctx.Err() == nil {
-						keep(fmt.Errorf("route=%s id=%d: %w", r.Route, r.ID, err))
+					if ctx.Err() != nil {
+						break pages // 시간이 다 돼 끊긴 줄은 끝까지 본 것으로 치지 않는다(다음에 다시 본다)
 					}
-					continue
-				}
-				if posted {
+					keep(fmt.Errorf("route=%s id=%d: %w", r.Route, r.ID, err))
+				} else if posted {
 					*st.n++
 				}
+				last = r.ID
+				seen++
 			}
-			if len(list) < iapLedgerBatch {
+			if len(list) < page {
+				done = true
+				break
+			}
+			if st.max > 0 && seen >= st.max {
 				break
 			}
 		}
+		if st.next != nil {
+			*st.next, *st.done = last, done
+		}
 	}
-	return res, firstErr
+	return res, feeNext, feeDone, firstErr
 }
 
 // iapReverseJournal은 분개 하나를 뒤집는 반대 분개를 넣는다(차변과 대변을 바꾼다). 한 분개는 한 번만 뒤집힌다(reverses_id UNIQUE, 멱등 키).
@@ -846,13 +998,24 @@ type iapLedgerTotal struct {
 }
 
 type iapLedgerHealthConfig struct {
-	Timezone           string         `json:"timezone"`
-	VATRates           map[string]int `json:"vatRates"` // 나라마다 만분율
-	Fee                bool           `json:"fee"`      // 수수료 분개를 적는지
-	FeeOnNet           bool           `json:"feeOnNet"`
-	ProductRecognition string         `json:"productRecognition"`
-	KeepYears          int            `json:"keepYears"` // 0이면 지우지 않는다
-	Problem            string         `json:"problem,omitempty"`
+	Timezone           string                       `json:"timezone"`
+	VATRates           map[string]int               `json:"vatRates"` // 나라마다 만분율
+	Fee                bool                         `json:"fee"`      // 수수료 분개를 적는지(한 스토어라도)
+	FeeOnNet           bool                         `json:"feeOnNet"` // 옛 설정 FeeOnNet의 값(스토어별 값은 fees)
+	Fees               map[string]iapFeeHealthEntry `json:"fees"`     // 스토어마다 수수료 설정
+	FeeSource          string                       `json:"feeSource"`
+	FeeLegacyIgnored   bool                         `json:"feeLegacyIgnored,omitempty"` // Fees와 옛 FeeRate를 함께 줘서 FeeRate를 보지 않았다
+	ProductRecognition string                       `json:"productRecognition"`
+	KeepYears          int                          `json:"keepYears"` // 0이면 지우지 않는다
+	Problem            string                       `json:"problem,omitempty"`
+}
+
+// iapFeeHealthEntry는 스토어 하나의 수수료 설정을 보여 준다.
+type iapFeeHealthEntry struct {
+	RateBP     int  `json:"rateBP"`   // 함수로 정하면 0
+	RateFunc   bool `json:"rateFunc"` // 거래마다 함수로 정한다(StoreFee.Rate, 옛 FeeRate)
+	OnNet      bool `json:"onNet"`
+	VATOnFeeBP int  `json:"vatOnFeeBP"`
 }
 
 // iapLedgerCheck는 완전성 점검을 한다. 원장 두 테이블을 장부와 맞춰 센다.
@@ -867,8 +1030,16 @@ func (s *Kit) iapLedgerCheck(ctx context.Context) (iapLedgerHealth, error) {
 	if cfg.productImmediate {
 		recognition = RecognizeImmediate
 	}
-	h.Config = iapLedgerHealthConfig{Timezone: cfg.tz, VATRates: cfg.vat, Fee: cfg.fee != nil, FeeOnNet: cfg.feeOnNet,
-		ProductRecognition: recognition, KeepYears: cfg.keepYears, Problem: problem}
+	fees := map[string]iapFeeHealthEntry{}
+	for route, f := range cfg.fees {
+		e := iapFeeHealthEntry{RateFunc: f.rate != nil, OnNet: f.onNet, VATOnFeeBP: f.vatBP}
+		if f.rate == nil {
+			e.RateBP = f.rateBP
+		}
+		fees[route] = e
+	}
+	h.Config = iapLedgerHealthConfig{Timezone: cfg.tz, VATRates: cfg.vat, Fee: len(cfg.fees) > 0, FeeOnNet: cfg.feeOnNetLegacy, Fees: fees,
+		FeeSource: cfg.feeSource, FeeLegacyIgnored: cfg.feeLegacyIgnored, ProductRecognition: recognition, KeepYears: cfg.keepYears, Problem: problem}
 	countries := make([]string, 0, len(cfg.vat))
 	for c, r := range cfg.vat {
 		if r > 0 {
@@ -1020,10 +1191,28 @@ func (s *Kit) iapLedgerStage(jobCtx context.Context, res *iapSweepResult) {
 	ctx, cancel := context.WithTimeout(jobCtx, iapLedgerStageMax)
 	defer cancel()
 	now := time.Now()
+	// 수수료 단계는 앞 바퀴가 멈춘 자리에서 이어 간다(ledgerFeeCur). 끝까지 본 뒤에는 그 자리 뒤의 새 거래만 보고,
+	// iapLedgerFeeRescanEvery마다 처음부터 다시 본다(요율이 0이던 거래, 환불이 되돌려져 이제 적을 수 있는 거래).
+	// 서버를 켠 뒤 첫 바퀴는 처음부터다. 그래서 수수료 설정을 나중에 켜면(다시 켜면) 지난 거래의 수수료도 모두 적힌다
+	s.iapMu.Lock()
+	if !s.ledgerFeeFull && now.Sub(s.ledgerFeeAt) >= iapLedgerFeeRescanEvery {
+		s.ledgerFeeCur, s.ledgerFeeFull = 0, true
+	}
+	feeFrom := s.ledgerFeeCur
+	s.iapMu.Unlock()
 	var fill iapLedgerFillResult
 	var fillErr error
-	if iapSafely("ledger", func() { fill, fillErr = s.iapLedgerFill(ctx) }) {
+	var feeNext int64
+	var feeDone bool
+	if iapSafely("ledger", func() { fill, feeNext, feeDone, fillErr = s.iapLedgerFillFrom(ctx, feeFrom, iapLedgerFeeRoundMax) }) {
 		fillErr = errors.New("panic in ledger fill")
+	} else {
+		s.iapMu.Lock()
+		s.ledgerFeeCur = feeNext
+		if feeDone && s.ledgerFeeFull {
+			s.ledgerFeeFull, s.ledgerFeeAt = false, now
+		}
+		s.iapMu.Unlock()
 	}
 	// 수익 인식(끝난 달만이라 10분마다). 채우기가 시간을 다 썼으면 다음 바퀴에 한다.
 	// 한 바퀴의 시간 안에 후보를 다 못 보면 본 자리(ledgerRecogCur)를 남기고 다음 바퀴에 거기서 이어 간다(10분을 기다리지 않는다)

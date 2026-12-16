@@ -1148,13 +1148,17 @@ func (s *Kit) iapAdminReconResolve(w http.ResponseWriter, r *http.Request) error
 
 // iapReconFee는 한 통화의 수수료 차액이다. GET /admin/iap/recon/confirm의 한 줄.
 type iapReconFee struct {
-	Currency  string           `json:"currency"`
-	Items     int              `json:"items"`          // 넣은 대사 결과 수(원장과 짝이 있고 정산 통화가 구매 통화와 같은 것)
-	ReportFee int64            `json:"reportFeeMilli"` // 보고서의 수수료
-	LedgerFee int64            `json:"ledgerFeeMilli"` // 장부의 수수료 추정(그 거래들의 그 기간 수수료 분개)
-	Confirmed int64            `json:"confirmedMilli"` // 이미 적은 확정 조정
-	Diff      int64            `json:"diffMilli"`      // ReportFee − LedgerFee − Confirmed. 양수면 수수료를 더 적어야 한다
-	Lines     []map[string]any `json:"lines"`          // 적게 될 줄
+	Currency  string `json:"currency"`
+	Items     int    `json:"items"`          // 넣은 대사 결과 수(원장과 짝이 있고 정산 통화가 구매 통화와 같은 것)
+	ReportFee int64  `json:"reportFeeMilli"` // 보고서의 수수료
+	LedgerFee int64  `json:"ledgerFeeMilli"` // 장부의 수수료 추정(그 거래들의 그 기간 store_fee)
+	// LedgerFeeVAT는 장부의 수수료 부가세 추정(그 거래들의 그 기간 input_vat. StoreFee.VATOnFeeBP가 있을 때만 0이 아니다).
+	// 보고서의 수수료(구글 Google fee, 애플 Customer Price − Partner Share)는 스토어가 떼어 간 전체라서 수수료 부가세가 들어 있을 수 있다.
+	// 그래서 차액에서 함께 뺀다. 빼지 않으면 이미 input_vat에 적은 부가세를 store_fee에 한 번 더 적는다
+	LedgerFeeVAT int64            `json:"ledgerFeeVatMilli"`
+	Confirmed    int64            `json:"confirmedMilli"` // 이미 적은 확정 조정
+	Diff         int64            `json:"diffMilli"`      // ReportFee − LedgerFee − LedgerFeeVAT − Confirmed. 양수면 수수료를 더 적어야 한다
+	Lines        []map[string]any `json:"lines"`          // 적게 될 줄
 }
 
 // iapReconFeeView는 (종류, 달)의 수수료 차액이다.
@@ -1274,19 +1278,22 @@ func (s *Kit) iapReconFeeDiff(ctx context.Context, q dbtx, kind string, p time.T
 	for _, cur := range curs {
 		a := byCur[cur]
 		f := iapReconFee{Currency: cur, Items: a.items, ReportFee: a.report, Lines: []map[string]any{}}
+		// 수수료(store_fee)와 수수료 부가세(input_vat). 환불 분개와 반대 분개가 되돌린 것도 같은 계정이라 함께 더해진다
+		const feeCols = `coalesce(sum(l.debit_milli - l.credit_milli) FILTER (WHERE l.account = 'store_fee'), 0)::bigint,
+			coalesce(sum(l.debit_milli - l.credit_milli) FILTER (WHERE l.account = 'input_vat'), 0)::bigint`
 		if kind == reconGoogleEarnings {
-			err = q.QueryRow(ctx, `SELECT coalesce(sum(l.debit_milli - l.credit_milli), 0)::bigint FROM iap_journal j JOIN iap_journal_lines l ON l.journal_id = j.id
-				WHERE j.route = 'google' AND j.transaction_id = ANY($1) AND j.currency = $2 AND l.account = 'store_fee'
-					AND j.occurred_at >= $3 AND j.occurred_at < $4`, a.txns, cur, from, to).Scan(&f.LedgerFee)
+			err = q.QueryRow(ctx, `SELECT `+feeCols+` FROM iap_journal j JOIN iap_journal_lines l ON l.journal_id = j.id
+				WHERE j.route = 'google' AND j.transaction_id = ANY($1) AND j.currency = $2 AND l.account IN ('store_fee', 'input_vat')
+					AND j.occurred_at >= $3 AND j.occurred_at < $4`, a.txns, cur, from, to).Scan(&f.LedgerFee, &f.LedgerFeeVAT)
 		} else {
 			prods, ctrys := make([]string, len(a.groups)), make([]string, len(a.groups))
 			for i, g := range a.groups {
 				prods[i], ctrys[i] = g[0], g[1]
 			}
-			err = q.QueryRow(ctx, `SELECT coalesce(sum(l.debit_milli - l.credit_milli), 0)::bigint FROM iap_journal j JOIN iap_journal_lines l ON l.journal_id = j.id
+			err = q.QueryRow(ctx, `SELECT `+feeCols+` FROM iap_journal j JOIN iap_journal_lines l ON l.journal_id = j.id
 				JOIN unnest($1::text[], $2::text[]) AS g(prod, country) ON g.prod = j.product_id AND g.country = coalesce(j.country, '')
-				WHERE j.route = 'apple' AND j.currency = $3 AND l.account = 'store_fee' AND j.occurred_at >= $4 AND j.occurred_at < $5`,
-				prods, ctrys, cur, from, to).Scan(&f.LedgerFee)
+				WHERE j.route = 'apple' AND j.currency = $3 AND l.account IN ('store_fee', 'input_vat') AND j.occurred_at >= $4 AND j.occurred_at < $5`,
+				prods, ctrys, cur, from, to).Scan(&f.LedgerFee, &f.LedgerFeeVAT)
 		}
 		if err != nil {
 			return v, err
@@ -1297,7 +1304,7 @@ func (s *Kit) iapReconFeeDiff(ctx context.Context, q dbtx, kind string, p time.T
 		if err != nil {
 			return v, err
 		}
-		f.Diff = f.ReportFee - f.LedgerFee - f.Confirmed
+		f.Diff = f.ReportFee - f.LedgerFee - f.LedgerFeeVAT - f.Confirmed
 		for _, l := range reconFeeLines(f.Diff) {
 			f.Lines = append(f.Lines, map[string]any{"account": l.Account, "debitMilli": l.Debit, "creditMilli": l.Credit})
 		}
@@ -1315,6 +1322,9 @@ func (s *Kit) iapReconFeeDiff(ctx context.Context, q dbtx, kind string, p time.T
 }
 
 // reconFeeLines는 수수료 차액의 줄이다. 더 적어야 하면 차변 store_fee / 대변 store_receivable, 줄여야 하면 반대.
+// 차액은 모두 store_fee에 적는다(input_vat는 건드리지 않는다). 보고서에는 수수료와 수수료 부가세가 나뉘어 있지 않아(애플은 Customer Price −
+// Partner Share 하나, 구글은 Google fee 줄) 차액을 둘로 가를 근거가 없기 때문이다. 한계: 추정 수수료 부가세(input_vat)가 실제
+// 세금계산서의 세액과 다르면 그 차이도 store_fee로 간다. 세금계산서로 세액을 확인한 뒤 input_vat와 store_fee 사이의 조정 분개로 옮긴다
 func reconFeeLines(diff int64) []iapJournalLine {
 	switch {
 	case diff > 0:
@@ -1327,7 +1337,7 @@ func reconFeeLines(diff int64) []iapJournalLine {
 
 // iapAdminReconConfirmView는 수수료 차액을 보여 준다. GET /admin/iap/recon/confirm?kind=&period=YYYY-MM
 //
-//	응답: {"kind", "period", "counts", "currencies": [{currency, items, reportFeeMilli, ledgerFeeMilli, confirmedMilli, diffMilli, lines}],
+//	응답: {"kind", "period", "counts", "currencies": [{currency, items, reportFeeMilli, ledgerFeeMilli, ledgerFeeVatMilli, confirmedMilli, diffMilli, lines}],
 //	  "skipped": {"noLedger", "crossCurrency": [{currency, netCurrency, feeMilli, items}]}}
 //	구글 Earnings, 애플 재무 보고서만(400 recon_no_fee). 애플의 보고서 수수료는 Customer Price 합 − Extended Partner Share 합이라
 //	애플이 걷어 낸 세금이 섞여 있을 수 있다(사람이 확인한 뒤 적는다)
@@ -1415,6 +1425,9 @@ func (s *Kit) iapAdminReconConfirm(w http.ResponseWriter, r *http.Request) error
 	}
 	memo := fmt.Sprintf("정산 대사 수수료 차액 %s %s %s: 보고서 %s, 장부 추정 %s, 앞서 확정 %s", kind, p.Format("2006-01"), body.Currency,
 		iapFormatMilli(f.ReportFee), iapFormatMilli(f.LedgerFee), iapFormatMilli(f.Confirmed))
+	if f.LedgerFeeVAT != 0 {
+		memo += ", 장부 수수료 부가세 " + iapFormatMilli(f.LedgerFeeVAT)
+	}
 	id, posted, err := s.iapInsertJournal(ctx, tx, iapJournalEntry{Key: prefix + strconv.Itoa(n+1), Kind: "adjustment", Currency: body.Currency,
 		OccurredAt: occurred, Basis: "confirmed", Memo: memo, Actor: actor, Lines: reconFeeLines(f.Diff)})
 	if err != nil {
@@ -1439,6 +1452,7 @@ func (s *Kit) iapAdminReconConfirm(w http.ResponseWriter, r *http.Request) error
 // iapReconPurge는 보관 기간이 지난 정산 보고서(원문과 줄)와 대사 결과를 지운다. 장부와 같은 기간이다(iapLedgerConfig.purgeBefore:
 // 보고서 달이 든 해가 끝난 뒤 JournalKeepYears년, 기본 10년). 확정 조정 분개의 근거라서 분개보다 먼저 지우지 않는다.
 // 보고서에는 사용자 번호가 없고, 구글 보고서의 구매자 위치·기기 칸은 올릴 때 지웠다. 한 번에 iapPurgeBatch개까지.
+// 보관 삭제 보류가 걸린 달(장부와 같은 달 기준)의 보고서와 결과는 지우지 않는다.
 func (s *Kit) iapReconPurge(ctx context.Context, now time.Time) (int64, error) {
 	cfg, err := s.ledgerConfig()
 	if err != nil {
@@ -1448,11 +1462,13 @@ func (s *Kit) iapReconPurge(ctx context.Context, now time.Time) (int64, error) {
 	if before.IsZero() {
 		return 0, nil
 	}
-	if _, err = s.DB.Exec(ctx, `DELETE FROM iap_recon_items WHERE id IN (SELECT id FROM iap_recon_items WHERE period < $1 ORDER BY id LIMIT $2)`,
+	// 장부의 보관 삭제 보류(iap_periods.purge_hold_until)가 걸린 달의 보고서와 대사 결과도 남긴다(그 달 분개의 근거라서)
+	const held = `NOT EXISTS (SELECT 1 FROM iap_periods hp WHERE hp.period = x.period AND hp.purge_hold_until >= (now() AT TIME ZONE 'UTC')::date)`
+	if _, err = s.DB.Exec(ctx, `DELETE FROM iap_recon_items WHERE id IN (SELECT id FROM iap_recon_items x WHERE period < $1 AND `+held+` ORDER BY id LIMIT $2)`,
 		before, iapPurgeBatch); err != nil {
 		return 0, err
 	}
-	tag, err := s.DB.Exec(ctx, `DELETE FROM iap_recon_reports WHERE id IN (SELECT id FROM iap_recon_reports WHERE period < $1 ORDER BY id LIMIT $2)`,
+	tag, err := s.DB.Exec(ctx, `DELETE FROM iap_recon_reports WHERE id IN (SELECT id FROM iap_recon_reports x WHERE period < $1 AND `+held+` ORDER BY id LIMIT $2)`,
 		before, iapPurgeBatch)
 	if err != nil {
 		return 0, err

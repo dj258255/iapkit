@@ -17,7 +17,7 @@ import (
 //   - 인증 없이 404, 틀린 account·period·currency·limit·after·year는 400, CSV 내보내기(계정별 원장)
 func TestLedgerAccountLedger(t *testing.T) {
 	e := newLedgerEnv(t, "2031-06-15 12:00")
-	e.k.ledger.fee = func(FeeInput) int { return 3000 }
+	e.k.ledger.setFeeRate(func(FeeInput) int { return 3000 })
 	e.plan("ledger.monthly", "month")
 	e.buy(lb{txn: "acc-s-1", at: "2031-03-10 10:00"})
 	e.sub("acc-s-1", "ledger.monthly", "2031-04-10 10:00", "", "acc-s-1")
