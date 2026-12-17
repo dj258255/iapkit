@@ -144,13 +144,14 @@ class IapSync {
         ledger().named.update("""
                 UPDATE iap_subscriptions SET product_id=:product, plan_id=:plan, env=:env, state=:state, expires_at=:exp, grace_until=:grace,
                   auto_renew=:auto, latest_transaction_id=nullif(:latest,''), billing_retry=:retry, offer_kind=nullif(CAST(:offer AS text),''),
-                  price_change=nullif(CAST(:pchange AS text),''), price_change_deadline=:pdeadline, updated_at=now()
+                  price_change=nullif(CAST(:pchange AS text),''), price_change_deadline=:pdeadline,
+                  next_product_id=nullif(CAST(:next AS text),''), updated_at=now()
                 WHERE route=:route AND original_id=:orig""",
                 IapLedger.p().addValue("product", s.productId).addValue("plan", s.planId).addValue("env", s.env.value()).addValue("state", s.state.value())
                         .addValue("exp", IapLedger.ts(s.expiresAt)).addValue("grace", IapLedger.ts(s.graceUntil)).addValue("auto", s.autoRenew)
                         .addValue("latest", s.latestTxnId).addValue("route", s.route).addValue("orig", s.originalId)
                         .addValue("retry", s.billingRetry).addValue("offer", s.offerKind).addValue("pchange", s.priceChange)
-                        .addValue("pdeadline", IapLedger.ts(s.priceDeadline)));
+                        .addValue("pdeadline", IapLedger.ts(s.priceDeadline)).addValue("next", s.nextProductId));
     }
 
     /** 스토어가 준 구독 예외 상황 값(결제 재시도, 혜택, 가격 인상)을 구독 줄 값에 옮긴다 */
@@ -159,6 +160,7 @@ class IapSync {
         sub.offerKind = cur.offerKind;
         sub.priceChange = cur.priceChange;
         sub.priceDeadline = cur.priceChangeDeadline;
+        sub.nextProductId = cur.nextProductId == null ? "" : cur.nextProductId;
     }
 
     /** 스토어가 그 구독을 더 알려 주지 않을 때(구글은 만료 60일 뒤) 권한 없음으로 확정한다. paid였던 줄이면 만료 고지(T8)도 쓴다 */

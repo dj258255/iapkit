@@ -79,6 +79,9 @@ type Purchase struct {
 	OfferKind           string    // 이 회차에 적용된 혜택(OfferFreeTrial 등). 없으면 빈 값
 	PriceChange         string    // 가격 변경 동의 상태(PriceChangePending 등). 없으면 빈 값. Subscription으로 물었을 때만 믿는다
 	PriceChangeDeadline time.Time // 동의 기한 또는 새 가격이 적용될 예정 시각. 모르면 zero
+	// 애플: 다음 갱신 때 바뀔 상품(같은 구독 그룹의 다른 요금제로 바꾸기를 예약했을 때, 갱신 정보의 autoRenewProductId).
+	// 바뀌지 않거나 자동 갱신이 꺼져 있으면 빈 값. 구글은 미뤄진 새 요금제를 별도 항목으로 주고 그 항목을 지금 구독으로 읽어 쓰지 않는다
+	NextProductID string
 }
 
 // 구독 회차에 적용된 혜택(Purchase.OfferKind). DB의 offer_kind 칸에 이 문자열이 그대로 들어간다.

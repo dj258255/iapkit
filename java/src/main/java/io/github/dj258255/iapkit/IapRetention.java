@@ -36,7 +36,7 @@ class IapRetention {
      */
     static final int SETTLE_DAYS = 5;
     static final String PURCHASE_COLS = "id, route, transaction_id, original_id, account_token, target, over_cap, refund_requested_at, refund_attempts, product_id, kind, env, state, purchased_at, revoked_at, confirmed_at, currency, price_milli, country, created_at, updated_at, order_id, offer_kind";
-    static final String SUBSCRIPTION_COLS = "id, route, original_id, product_id, plan_id, env, state, expires_at, grace_until, auto_renew, latest_transaction_id, created_at, updated_at, billing_retry, offer_kind, price_change, price_change_deadline";
+    static final String SUBSCRIPTION_COLS = "id, route, original_id, product_id, plan_id, env, state, expires_at, grace_until, auto_renew, latest_transaction_id, created_at, updated_at, billing_retry, offer_kind, price_change, price_change_deadline, next_product_id";
     static final String NOTICE_COLS = "id, kind, template, template_version, params, env, dedupe_key, created_at, read_at";
 
     /** 한 번에 옮긴 줄 수 */

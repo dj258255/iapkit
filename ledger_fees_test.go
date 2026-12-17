@@ -681,7 +681,7 @@ func TestMigration011OnLedgerDB(t *testing.T) {
 		t.Fatalf("011 적용: %v", err)
 	}
 	var version int
-	if err = db.QueryRow(ctx, `SELECT max(version) FROM iapkit_schema_history`).Scan(&version); err != nil || version != 11 {
+	if err = db.QueryRow(ctx, `SELECT max(version) FROM iapkit_schema_history`).Scan(&version); err != nil || version < 11 {
 		t.Fatalf("적용 기록: %d %v", version, err)
 	}
 	var after int

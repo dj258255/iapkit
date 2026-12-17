@@ -22,6 +22,7 @@ class IapSubscription {
     this.graceUntil,
     this.period = '',
     this.billingRetry = false,
+    this.nextProductId = '',
   });
 
   /// 결제한 곳: apple, google
@@ -50,6 +51,10 @@ class IapSubscription {
   /// 결제 수단을 고치면 되살아나고 그대로 두면 나중에 결제될 수 있어, 끝난 구독이 아니라 해지할 수 있는 구독으로 보인다
   final bool billingRetry;
 
+  /// 다음 결제일부터 바뀔 상품(애플: 같은 그룹의 다른 요금제를 사면 지금 구독은 그대로 두고 다음 갱신부터 바뀐다).
+  /// 바뀔 것이 없거나 자동 갱신이 꺼져 있으면 빈 값. 그동안 productId는 옛 상품이라, 앱이 "다음 결제일부터 바뀐다"고 알려 준다
+  final String nextProductId;
+
   static IapSubscription? from(Object? j) {
     if (j is! Map) return null;
     final expires = DateTime.tryParse('${j['expiresAt']}');
@@ -65,6 +70,7 @@ class IapSubscription {
       graceUntil: DateTime.tryParse('${j['graceUntil']}'),
       period: '${j['period'] ?? ''}',
       billingRetry: j['billingRetry'] == true,
+      nextProductId: '${j['nextProductId'] ?? ''}',
     );
   }
 

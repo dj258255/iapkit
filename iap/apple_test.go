@@ -306,3 +306,21 @@ func TestAppleRenewalMalformed(t *testing.T) {
 		}
 	}
 }
+
+// 요금제 변경 예약: 갱신 정보의 다음 상품이 지금 상품과 다르고 자동 갱신이 켜져 있을 때만
+func TestAppleNextProduct(t *testing.T) {
+	for _, c := range []struct {
+		cur, next string
+		auto      bool
+		want      string
+	}{
+		{"month", "year", true, "year"},
+		{"month", "month", true, ""},
+		{"month", "", true, ""},
+		{"month", "year", false, ""},
+	} {
+		if got := appleNextProduct(c.cur, c.auto, c.next); got != c.want {
+			t.Errorf("%s→%s auto=%v: %q, 기대 %q", c.cur, c.next, c.auto, got, c.want)
+		}
+	}
+}

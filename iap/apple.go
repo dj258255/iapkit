@@ -266,10 +266,20 @@ func (a *Apple) Subscription(ctx context.Context, originalID string) (Purchase, 
 			// 결제 재시도(상태 3)는 권한이 없다. 유예(상태 4)에도 애플은 결제를 재시도하지만 그때는 권한이 있어 여기에 넣지 않는다
 			p.BillingRetry = item.Status == api.SubscriptionRetryPeriod
 			p.PriceChange = applePriceChange(r.PriceIncreaseStatus)
+			p.NextProductID = appleNextProduct(p.ProductID, p.AutoRenew, r.AutoRenewProductId)
 			return p, nil
 		}
 	}
 	return Purchase{}, fmt.Errorf("apple 구독 %s: 답에 그 줄기가 없음: %w", originalID, ErrNotFound)
+}
+
+// appleNextProduct는 다음 갱신 때 바뀔 상품이다. 같은 그룹 안에서 요금제를 바꾸면(예: 월간을 쓰다 연간을 사면) 애플은
+// 지금 구독을 그대로 두고 다음 갱신부터 새 상품으로 바꾸는 예약을 한다. 그동안 거래와 상품 ID는 옛 것이라 앱이 이 값으로 예약을 알린다
+func appleNextProduct(current string, autoRenew bool, next string) string {
+	if !autoRenew || next == "" || next == current {
+		return ""
+	}
+	return next
 }
 
 // applePriceChange는 갱신 정보의 가격 인상 동의 상태(priceIncreaseStatus)를 우리 값으로 줄인다.

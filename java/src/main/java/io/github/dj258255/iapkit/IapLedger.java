@@ -345,6 +345,8 @@ public class IapLedger {
         public String priceChange = "";
         /** 동의 기한 또는 새 가격 적용 예정 시각. 모르면 null */
         public Instant priceDeadline;
+        /** 다음 갱신 때 바뀔 상품(애플 요금제 변경 예약). 없으면 빈 값 */
+        public String nextProductId = "";
         /** 0이 아니면 이만큼 전에 스토어에서 읽은 상태다. 그 뒤에 알림 처리가 고친 줄은 상태를 덮어쓰지 않고 주인만 바꾼다 */
         public Duration readAgo = Duration.ZERO;
     }
@@ -357,21 +359,22 @@ public class IapLedger {
         String fresh = "(CAST(:readAgo AS float8) IS NULL OR iap_subscriptions.updated_at <= clock_timestamp() - make_interval(secs => CAST(:readAgo AS float8)))";
         List<String> set = new ArrayList<>(List.of("user_id=EXCLUDED.user_id"));
         for (String col : List.of("product_id", "plan_id", "env", "state", "expires_at", "grace_until", "auto_renew", "latest_transaction_id",
-                "billing_retry", "offer_kind", "price_change", "price_change_deadline")) {
+                "billing_retry", "offer_kind", "price_change", "price_change_deadline", "next_product_id")) {
             set.add(col + "=CASE WHEN " + fresh + " THEN EXCLUDED." + col + " ELSE iap_subscriptions." + col + " END");
         }
         named.update("""
                 INSERT INTO iap_subscriptions
                 (route,original_id,user_id,product_id,plan_id,env,state,expires_at,grace_until,auto_renew,latest_transaction_id,
-                 billing_retry,offer_kind,price_change,price_change_deadline)
+                 billing_retry,offer_kind,price_change,price_change_deadline,next_product_id)
                 VALUES(:route,:orig,:user,:product,:plan,:env,:state,:exp,:grace,:auto,nullif(:latest,''),
-                  :retry,nullif(CAST(:offer AS text),''),nullif(CAST(:pchange AS text),''),:pdeadline)
+                  :retry,nullif(CAST(:offer AS text),''),nullif(CAST(:pchange AS text),''),:pdeadline,nullif(CAST(:next AS text),''))
                 ON CONFLICT (route,original_id) DO UPDATE SET\s""" + String.join(", ", set) + ", updated_at=now()",
                 p().addValue("route", s.route).addValue("orig", s.originalId).addValue("user", user).addValue("product", s.productId)
                         .addValue("plan", s.planId).addValue("env", s.env.value()).addValue("state", s.state.value())
                         .addValue("exp", ts(s.expiresAt)).addValue("grace", ts(s.graceUntil)).addValue("auto", s.autoRenew)
                         .addValue("latest", s.latestTxnId).addValue("readAgo", readAgo)
-                        .addValue("retry", s.billingRetry).addValue("offer", s.offerKind).addValue("pchange", s.priceChange).addValue("pdeadline", ts(s.priceDeadline)));
+                        .addValue("retry", s.billingRetry).addValue("offer", s.offerKind).addValue("pchange", s.priceChange).addValue("pdeadline", ts(s.priceDeadline))
+                        .addValue("next", s.nextProductId));
         if (!prev.isEmpty() && prev.get(0) != null && !prev.get(0).equals(user)) return prev.get(0);
         return null;
     }
@@ -387,7 +390,8 @@ public class IapLedger {
         List<Map<String, Object>> l = jdbc.query("""
                 SELECT s.route, s.product_id, s.plan_id, s.state, s.expires_at, s.grace_until, s.auto_renew,
                   coalesce(s.state='paid' AND (s.expires_at > now() OR s.grace_until > now()), false) AS active,
-                  coalesce(pl.period, '') AS period, coalesce(s.billing_retry, false) AS billing_retry
+                  coalesce(pl.period, '') AS period, coalesce(s.billing_retry, false) AS billing_retry,
+                  coalesce(s.next_product_id, '') AS next_product_id
                 FROM iap_subscriptions s
                 LEFT JOIN iap_plans pl ON pl.route=s.route AND pl.product_id=s.product_id AND pl.plan_id=s.plan_id
                 WHERE s.user_id=? AND (? OR s.env='production') ORDER BY active DESC, s.expires_at DESC LIMIT 1""", (rs, i) -> {
@@ -405,6 +409,9 @@ public class IapLedger {
             if (!period.isEmpty()) m.put("period", period);
             // 결제 재시도 중(권한 없음). 구독은 살아 있어 앱이 해지 길을 보여야 한다
             if (rs.getBoolean("billing_retry") && !rs.getBoolean("active")) m.put("billingRetry", true);
+            // 요금제 변경 예약(애플): 다음 결제일부터 이 상품으로 바뀐다. 자동 갱신이 켜진 동안만 의미가 있다
+            String next = rs.getString("next_product_id");
+            if (!next.isEmpty() && rs.getBoolean("auto_renew")) m.put("nextProductId", next);
             return m;
         }, user, allowSandbox);
         return l.isEmpty() ? null : l.get(0);

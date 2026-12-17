@@ -136,6 +136,20 @@ func TestIAPRenewalNotice(t *testing.T) {
 			t.Fatalf("%s: period %v, 기대 %q", cases[i].name, got["period"], want)
 		}
 	}
+	// 요금제 변경 예약(애플 월간 → 연간): 스토어에서 다시 읽어 고치면 nextProductId가 실린다. 해지 예약 중이면 싣지 않는다
+	if ok, err := iapRefreshSubscription(ctx, db, iapSubscription{Route: iap.RouteApple, OriginalID: origs[2], ProductID: appleMonth, Env: iap.EnvProduction,
+		State: iap.StatePaid, ExpiresAt: now.Add(10 * day), AutoRenew: true, NextProductID: appleYear}); err != nil || !ok {
+		t.Fatalf("다시 읽기: %v %v", ok, err)
+	}
+	if got, err := iapCurrentSubscription(ctx, db, intUser(users[2]), false); err != nil || got["nextProductId"] != appleYear || got["productId"] != appleMonth {
+		t.Fatalf("변경 예약: %v %v", got, err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE iap_subscriptions SET next_product_id=$2 WHERE original_id=$1", origs[6], appleMonth); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := iapCurrentSubscription(ctx, db, intUser(users[6]), false); err != nil || got["nextProductId"] != nil {
+		t.Fatalf("해지 예약 중에는 변경 예약을 싣지 않는다: %v %v", got, err)
+	}
 	// 결제 재시도 중(권한 없음)이면 billingRetry가 실린다. 권한이 있거나 재시도가 아니면 싣지 않는다
 	if got, err := iapCurrentSubscription(ctx, db, intUser(users[0]), false); err != nil || got["billingRetry"] != nil {
 		t.Fatalf("재시도 아님: %v %v", got, err)

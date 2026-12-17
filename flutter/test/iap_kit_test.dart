@@ -20,7 +20,11 @@ void main() {
     // 결제 재시도 중: 권한은 없지만 끝난 구독이 아니다
     final retry = IapSubscription.from({'route': 'apple', 'productId': 'pro', 'state': 'inactive', 'active': false, 'autoRenew': true,
         'expiresAt': base.toIso8601String(), 'billingRetry': true})!;
-    expect((retry.billingRetry, retry.statusLabel), (true, '결제 확인 필요'));
+    expect((retry.billingRetry, retry.statusLabel, retry.nextProductId), (true, '결제 확인 필요', ''));
+    // 요금제 변경 예약: 지금 상품은 그대로이고 다음 상품만 실린다. 상태는 이용 중
+    final next = IapSubscription.from({'route': 'apple', 'productId': 'month', 'state': 'paid', 'active': true, 'autoRenew': true,
+        'expiresAt': base.toIso8601String(), 'nextProductId': 'year'})!;
+    expect((next.productId, next.nextProductId, next.statusLabel), ('month', 'year', '이용 중'));
     addTearDown(() => IapKit.messages = const {});
     IapKit.messages = const {'status_active': 'Active'};
     expect((sub().statusLabel, sub(autoRenew: false).statusLabel), ('Active', '해지 예약'));

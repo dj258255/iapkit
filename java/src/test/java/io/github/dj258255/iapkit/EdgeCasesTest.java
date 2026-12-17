@@ -93,6 +93,27 @@ class EdgeCasesTest extends IapTestBase {
 
     int pending() { return ((Number) IapBacklog.now(jdbc).get("priceIncreasePending")).intValue(); }
 
+    // ---- 요금제 변경 예약(v0.10.0) ----
+
+    @SuppressWarnings("unchecked")
+    @Test
+    void nextProductIsShownOnlyWhileRenewing() throws Exception {
+        String token = tokenOf("8");
+        Instant expires = Instant.now().plus(10, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        Purchase p = sub("orig-n", "txn-n", token, expires);
+        p.autoRenew = true;
+        p.nextProductId = "com.example.pro.year";
+        put(p);
+        assertEquals(200, submit("8", "apple", "com.example.pro", "txn-n", null).status());
+        Map<String, Object> me = (Map<String, Object>) call("GET", "/iap/me", "8", null).body().get("subscription");
+        assertEquals("com.example.pro", me.get("productId"));
+        assertEquals("com.example.pro.year", me.get("nextProductId"));
+        // 해지 예약이면 다음 상품은 의미가 없어 싣지 않는다
+        jdbc.update("UPDATE iap_subscriptions SET auto_renew=false WHERE original_id='orig-n'");
+        me = (Map<String, Object>) call("GET", "/iap/me", "8", null).body().get("subscription");
+        assertFalse(me.containsKey("nextProductId"), "해지 예약인데 다음 상품: " + me);
+    }
+
     // ---- 결제 재시도(#14) ----
 
     @Test

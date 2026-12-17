@@ -37,6 +37,26 @@ class EdgeAdaptersTest {
     }
 
     @Test
+    void appleNextProductOnlyWhenChangedAndRenewing() {
+        // 요금제 변경 예약: 갱신 정보의 다음 상품이 지금 상품과 다르고 자동 갱신이 켜져 있을 때만
+        JWSRenewalInfoDecodedPayload r = new JWSRenewalInfoDecodedPayload();
+        r.setAutoRenewStatus(com.apple.itunes.storekit.model.AutoRenewStatus.ON);
+        r.setAutoRenewProductId("year");
+        Purchase p = new Purchase();
+        p.state = State.PAID;
+        p.productId = "month";
+        AppleIapStore.applyRenewal(p, 1, r);
+        assertEquals("year", p.nextProductId);
+        r.setAutoRenewProductId("month");
+        AppleIapStore.applyRenewal(p, 1, r);
+        assertEquals("", p.nextProductId);
+        r.setAutoRenewProductId("year");
+        r.setAutoRenewStatus(com.apple.itunes.storekit.model.AutoRenewStatus.OFF);
+        AppleIapStore.applyRenewal(p, 1, r);
+        assertEquals("", p.nextProductId);
+    }
+
+    @Test
     void appleBillingRetryOnlyForStatus3() {
         JWSRenewalInfoDecodedPayload r = new JWSRenewalInfoDecodedPayload();
         // 재시도 중(3)만 true. 유예(4)에도 애플은 결제를 다시 시도하지만 권한이 있어 재시도로 보지 않는다

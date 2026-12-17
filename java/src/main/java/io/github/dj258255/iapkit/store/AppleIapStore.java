@@ -254,6 +254,13 @@ public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistor
         p.graceUntil = ms(r.getGracePeriodExpiresDate());
         p.billingRetry = rawStatus != null && rawStatus == 3;
         p.priceChange = priceChange(r.getRawPriceIncreaseStatus());
+        p.nextProductId = nextProduct(p.productId, p.autoRenew, r.getAutoRenewProductId());
+    }
+
+    /** 다음 갱신 때 바뀔 상품. 같은 그룹에서 요금제를 바꾸면 애플은 지금 구독을 두고 다음 갱신부터 새 상품으로 바꾼다 */
+    static String nextProduct(String current, boolean autoRenew, String next) {
+        if (!autoRenew || next == null || next.isEmpty() || next.equals(current)) return "";
+        return next;
     }
 
     private JWSRenewalInfoDecodedPayload decodeRenewal(String jws) throws VerificationException {
