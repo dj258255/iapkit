@@ -24,6 +24,8 @@ export interface IapSubscription {
   period: string;
   /** 결제가 실패해 스토어가 다시 시도하는 중(권한 없음, 구독은 살아 있음). 해지할 수 있는 구독으로 보인다 */
   billingRetry?: boolean;
+  /** 다음 결제일부터 바뀔 상품(애플 요금제 변경 예약). 바뀔 것이 없거나 자동 갱신이 꺼져 있으면 빈 값 */
+  nextProductId?: string;
 }
 
 export function parseSubscription(j: unknown): IapSubscription | null {
@@ -41,6 +43,7 @@ export function parseSubscription(j: unknown): IapSubscription | null {
     graceUntil: parseDate(j.graceUntil),
     period: str(j.period),
     billingRetry: j.billingRetry === true,
+    nextProductId: str(j.nextProductId),
   };
 }
 

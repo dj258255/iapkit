@@ -1,6 +1,6 @@
 // Flutter판 test/iap_kit_test.dart의 첫 묶음(권한·문구·거래 끝내기)과 같은 항목.
 import { describe, expect, test } from 'vitest';
-import { createIap, defaultMessages, defaultMessagesEn, iapCachedEntitlementsValid, iapShouldFinish, iapStatusLabel, type IapSubscription } from '../src';
+import { createIap, defaultMessages, defaultMessagesEn, iapCachedEntitlementsValid, iapShouldFinish, iapStatusLabel, parseSubscription, type IapSubscription } from '../src';
 import { harness, memoryStorage } from './helpers';
 
 const noStore = () => {
@@ -48,6 +48,10 @@ describe('구독 상태 문구', () => {
   test('결제 재시도 중이면 권한이 없어도 끝난 구독이 아니라 결제 확인 필요', () => {
     const { kit } = make();
     expect(iapStatusLabel(kit, sub({ active: false, billingRetry: true }))).toBe('결제 확인 필요');
+    // 요금제 변경 예약: 다음 상품만 실리고 상태는 이용 중
+    const next = parseSubscription({ route: 'apple', productId: 'month', state: 'paid', active: true, autoRenew: true, expiresAt: base.toISOString(), nextProductId: 'year' })!;
+    expect([next.productId, next.nextProductId, iapStatusLabel(kit, next)]).toEqual(['month', 'year', '이용 중']);
+    expect(parseSubscription({ route: 'apple', productId: 'm', state: 'paid', active: true, autoRenew: true, expiresAt: base.toISOString() })!.nextProductId).toBe('');
   });
 });
 

@@ -378,6 +378,7 @@ type iapSubscription struct {
 	OfferKind     string    // 이 회차의 혜택(iap.OfferFreeTrial 등). 없으면 빈 값
 	PriceChange   string    // 가격 변경 동의 상태(iap.PriceChangePending 등). 없으면 빈 값
 	PriceDeadline time.Time // 동의 기한 또는 새 가격 적용 예정 시각. 모르면 zero
+	NextProductID string    // 다음 갱신 때 바뀔 상품(애플 요금제 변경 예약). 없으면 빈 값
 	// 0이 아니면 이만큼 전에 스토어에서 읽은 상태다. 그 뒤에 다른 곳(알림 처리)이 고친 줄은 상태를 덮어쓰지 않고
 	// 주인만 바꾼다. 읽고 잠그기 전에 환불 알림이 revoked로 바꿨는데 옛 paid로 되돌리는 일을 막는다
 	ReadAgo time.Duration
@@ -410,16 +411,16 @@ func iapUpsertSubscription(ctx context.Context, tx pgx.Tx, user userID, s iapSub
 	}
 	set := []string{"user_id=EXCLUDED.user_id"}
 	for _, col := range []string{"product_id", "plan_id", "env", "state", "expires_at", "grace_until", "auto_renew", "latest_transaction_id",
-		"billing_retry", "offer_kind", "price_change", "price_change_deadline"} {
+		"billing_retry", "offer_kind", "price_change", "price_change_deadline", "next_product_id"} {
 		set = append(set, pick(col))
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO iap_subscriptions
 		(route,original_id,user_id,product_id,plan_id,env,state,expires_at,grace_until,auto_renew,latest_transaction_id,
-		 billing_retry,offer_kind,price_change,price_change_deadline)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,nullif($11,''),$13,nullif($14::text,''),nullif($15::text,''),$16)
+		 billing_retry,offer_kind,price_change,price_change_deadline,next_product_id)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,nullif($11,''),$13,nullif($14::text,''),nullif($15::text,''),$16,nullif($17::text,''))
 		ON CONFLICT (route,original_id) DO UPDATE SET `+strings.Join(set, ", ")+`, updated_at=now()`,
 		string(s.Route), s.OriginalID, user, s.ProductID, s.PlanID, string(s.Env), string(s.State), s.ExpiresAt, grace, s.AutoRenew, s.LatestTxnID, readAgo,
-		s.BillingRetry, s.OfferKind, s.PriceChange, iapNullTime(s.PriceDeadline))
+		s.BillingRetry, s.OfferKind, s.PriceChange, iapNullTime(s.PriceDeadline), s.NextProductID)
 	if err != nil {
 		return userID{}, err
 	}
@@ -580,17 +581,17 @@ func iapMarkConfirmed(ctx context.Context, q dbtx, route iap.Route, key string) 
 //
 // 주의: 유예 끝(grace_until)이 NULL이면 `만료 지남 OR NULL`은 NULL이다. coalesce로 false로 만들지 않으면 참·거짓으로 읽다가 실패한다.
 func iapCurrentSubscription(ctx context.Context, q dbtx, user userID, allowSandbox bool) (map[string]any, error) {
-	var route, product, plan, state, period string
+	var route, product, plan, state, period, next string
 	var expires time.Time
 	var grace *time.Time
 	var autoRenew, active, retry bool
 	err := q.QueryRow(ctx, `SELECT s.route, s.product_id, s.plan_id, s.state, s.expires_at, s.grace_until, s.auto_renew,
 			coalesce(s.state='paid' AND (s.expires_at > now() OR s.grace_until > now()), false) AS active,
-			coalesce(pl.period, ''), coalesce(s.billing_retry, false)
+			coalesce(pl.period, ''), coalesce(s.billing_retry, false), coalesce(s.next_product_id, '')
 		FROM iap_subscriptions s
 		LEFT JOIN iap_plans pl ON pl.route=s.route AND pl.product_id=s.product_id AND pl.plan_id=s.plan_id
 		WHERE s.user_id=$1 AND ($2 OR s.env='production') ORDER BY active DESC, s.expires_at DESC LIMIT 1`, user, allowSandbox).
-		Scan(&route, &product, &plan, &state, &expires, &grace, &autoRenew, &active, &period, &retry)
+		Scan(&route, &product, &plan, &state, &expires, &grace, &autoRenew, &active, &period, &retry, &next)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -609,6 +610,10 @@ func iapCurrentSubscription(ctx context.Context, q dbtx, user userID, allowSandb
 	// 결제 수단을 고치면 되살아나고, 그대로 두면 나중에 결제될 수 있어 앱이 해지 길을 보여야 한다
 	if retry && !active {
 		out["billingRetry"] = true
+	}
+	// 요금제 변경 예약(애플): 다음 결제일부터 이 상품으로 바뀐다. 자동 갱신이 켜진 동안만 의미가 있다
+	if next != "" && autoRenew {
+		out["nextProductId"] = next
 	}
 	return out, nil
 }
@@ -635,9 +640,9 @@ func iapRefreshSubscription(ctx context.Context, q dbtx, s iapSubscription) (boo
 	}
 	tag, err := q.Exec(ctx, `UPDATE iap_subscriptions SET product_id=$3, plan_id=$4, env=$5, state=$6, expires_at=$7, grace_until=$8,
 			auto_renew=$9, latest_transaction_id=nullif($10,''), billing_retry=$11, offer_kind=nullif($12::text,''),
-			price_change=nullif($13::text,''), price_change_deadline=$14, updated_at=now()
+			price_change=nullif($13::text,''), price_change_deadline=$14, next_product_id=nullif($15::text,''), updated_at=now()
 		WHERE route=$1 AND original_id=$2`, string(s.Route), s.OriginalID, s.ProductID, s.PlanID, string(s.Env), string(s.State), s.ExpiresAt, grace, s.AutoRenew, s.LatestTxnID,
-		s.BillingRetry, s.OfferKind, s.PriceChange, iapNullTime(s.PriceDeadline))
+		s.BillingRetry, s.OfferKind, s.PriceChange, iapNullTime(s.PriceDeadline), s.NextProductID)
 	return tag.RowsAffected() == 1, err
 }
 

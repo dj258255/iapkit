@@ -126,7 +126,7 @@
 | `entitlements` | 지금 유효한 구독이 주는 권한 이름. 이름순, 중복 없음, 없으면 `[]`. 유효: 구독 `state='paid'`이고 (`expires_at > now()` 또는 `grace_until > now()`). 시계는 DB 서버 시계. 샌드박스 거래는 서버가 샌드박스를 허용할 때만 센다 |
 | `unitsByTarget` | 대상마다 `kind='product'`, `state='paid'`, `over_cap=false`, `target IS NOT NULL`인 거래의 `units` 합. 상한이 0보다 크면 합을 상한으로 자른다. 산 것이 없는 대상은 키가 없다. 대상 없는 상품은 키가 `""` |
 | `capPerTarget` | 상한. 0이면 상한 없음 |
-| `subscription` | 구독이 없으면 `null`. 있으면 하나만: 유효한 것(`active`)이 먼저, 그다음 `expires_at`이 늦은 것. 칸: `route`, `productId`, `planId`, `state`, `active`, `expiresAt`, `autoRenew`, 유예 중이면 `graceUntil`, 요금제 주기를 알면 `period`(`month`/`year`), 권한 없이 결제 재시도 중(애플 billing retry, 구글 계정 보류)이면 `billingRetry: true`. `active` = `state='paid'`이고 (`expires_at > now()` 또는 `grace_until > now()`) |
+| `subscription` | 구독이 없으면 `null`. 있으면 하나만: 유효한 것(`active`)이 먼저, 그다음 `expires_at`이 늦은 것. 칸: `route`, `productId`, `planId`, `state`, `active`, `expiresAt`, `autoRenew`, 유예 중이면 `graceUntil`, 요금제 주기를 알면 `period`(`month`/`year`), 권한 없이 결제 재시도 중(애플 billing retry, 구글 계정 보류)이면 `billingRetry: true`, 자동 갱신이 켜져 있고 다음 결제일부터 다른 상품으로 바뀌면(애플 요금제 변경 예약) `nextProductId`. `active` = `state='paid'`이고 (`expires_at > now()` 또는 `grace_until > now()`) |
 | `accountToken` | 유저의 계정 연결 값. 여러 개면 가장 먼저 만든 것(`created_at`, `token` 순) |
 | `unreadNotices` | 안 읽은 고지 수. 샌드박스 거래의 고지는 서버가 샌드박스를 허용할 때만 센다 |
 | `products` | 켜진 route의 상품 중 `active=true`인 것. 구독은 `entitlement`, 한 번 사는 상품은 `units`. 정렬: `route`, `kind`, `product_id` |
@@ -740,6 +740,7 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 - 구독 상태: 구독 상태 조회 답의 줄기 중 물어본 원 거래 ID의 것을 고른다. 상태 `Active`, `GracePeriod`만 `paid`, `Revoked`는 `revoked`, 그 밖은 `inactive`. 거래 쪽이 `revoked`이면 `revoked`가 이긴다. 상태가 `paid`여도 소유 유형 검사에 걸리면 `inactive`로 다시 낮춘다
 - `autoRenew`: 갱신 정보의 `autoRenewStatus`가 켜짐일 때. `graceUntil`: 갱신 정보의 유예 만료 시각
 - `billingRetry`: 구독 상태가 `BillingRetry`(3)일 때만 true. 유예(4)에도 애플은 결제를 재시도하지만 권한이 있어 true로 두지 않는다
+- `nextProductId`: 갱신 정보의 `autoRenewProductId`가 지금 상품과 다르고 자동 갱신이 켜져 있을 때 그 값(DB `next_product_id`, 012). 같은 그룹에서 요금제를 바꾸면 애플은 지금 구독을 두고 다음 갱신부터 바꾼다. 그동안 거래와 상품 ID는 옛 것이다. 구글은 미뤄진 새 요금제를 별도 항목으로 주고 그 항목을 지금 구독으로 읽어 이 값을 쓰지 않는다
 - `offerKind`: 거래의 `offerDiscountType`이 `FREE_TRIAL`이면 `free_trial`, 아니면 `offerType` 1은 `intro_price`, 그 밖의 0이 아닌 값(프로모션 오퍼 2, 오퍼 코드 3, 윈백 4)은 `promotion`. 혜택이 없으면 빈 값
 - `priceChange`: 갱신 정보의 `priceIncreaseStatus`가 없으면 빈 값, 0은 `pending`, 1은 `agreed`. 알림 `PRICE_INCREASE`(부가 종류 `PENDING`, `ACCEPTED`)는 다른 알림처럼 "다시 물어보라"는 신호일 뿐이고 값은 다시 물은 답에서 읽는다
 - 확인(confirm)은 서버가 할 일이 없다(앱이 거래를 끝낸다). `acknowledged`는 항상 true

@@ -48,6 +48,8 @@ public class Purchase {
     public String priceChange = "";
     /** 동의 기한 또는 새 가격이 적용될 예정 시각. 모르면 null */
     public Instant priceChangeDeadline;
+    /** 애플: 다음 갱신 때 바뀔 상품(같은 그룹의 다른 요금제로 바꾸기를 예약, autoRenewProductId). 바뀌지 않거나 자동 갱신이 꺼져 있으면 빈 값 */
+    public String nextProductId = "";
 
     /** 구독 회차에 적용된 혜택(offerKind). DB의 offer_kind 칸에 이 문자열이 그대로 들어간다 */
     public static final String OFFER_FREE_TRIAL = "free_trial";
@@ -67,6 +69,7 @@ public class Purchase {
         p.acknowledged = acknowledged; p.consumed = consumed; p.linkedId = linkedId; p.currency = currency;
         p.priceMilli = priceMilli; p.country = country;
         p.billingRetry = billingRetry; p.offerKind = offerKind; p.priceChange = priceChange; p.priceChangeDeadline = priceChangeDeadline;
+        p.nextProductId = nextProductId;
         return p;
     }
 }

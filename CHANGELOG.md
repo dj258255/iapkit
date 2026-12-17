@@ -9,6 +9,16 @@
 - DB 마이그레이션이 든 판은 "DB" 줄에 번호를 적는다. 받는 쪽은 배포 때 `Migrate`가 그 번호를 적용한다는 뜻이다
 - 이미 나간 마이그레이션 파일은 내용을 바꾸지 않는다(적용 기록은 번호만 본다)
 
+## v0.10.0 (2026-12-18)
+
+실기기 QA(2026-12-17)에서 월간을 쓰다 연간을 사면 앱이 계속 월간으로 보이던 일. 애플은 같은 그룹의 요금제 변경을 다음 갱신 때 적용한다. 그 예약을 앱에 알린다.
+
+- DB: 012(`iap_subscriptions.next_product_id`, 보관 테이블 `iap_withdrawn_subscriptions`에도 같은 칸). 칸을 더하기만 한다
+- 스토어 어댑터(Go·Java): `Purchase.NextProductID`(`nextProductId`). 애플 갱신 정보의 `autoRenewProductId`가 지금 상품과 다르고 자동 갱신이 켜져 있을 때만
+- 서버(Go·Java): `/iap/me`의 `subscription`에 `nextProductId`. 자동 갱신이 켜져 있을 때만 싣는다
+- 클라이언트(Flutter·RN): `IapSubscription.nextProductId`. 상태 문구는 그대로이고 안내는 앱이 쓴다
+- 깨지는 변경: 없음. 다만 Java판 시험처럼 적용된 마이그레이션 수를 고정해 둔 곳이 있으면 12로 고친다
+
 ## v0.9.1 (2026-12-18)
 
 실기기 QA(2026-12-17)에서 찾은 결제 뒤 안내 세 가지. API와 DB는 그대로이고, 응답 칸과 문구 키를 더하기만 했다.
