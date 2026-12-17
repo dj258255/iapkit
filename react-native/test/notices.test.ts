@@ -120,7 +120,7 @@ describe('구매 내역', () => {
 
 describe('갱신 전 알림 시각', () => {
   const sub = (o: Partial<IapSubscription> = {}): IapSubscription => ({
-    route: 'google', productId: 'pro', planId: '', state: 'paid', active: true, autoRenew: true, expiresAt: new Date(2027, 2, 1, 9), graceUntil: null, period: 'year', ...o,
+    route: 'google', productId: 'pro', planId: '', state: 'paid', active: true, autoRenew: true, expiresAt: new Date(2027, 2, 1, 9), graceUntil: null, period: 'year', billingRetry: false, ...o,
   });
   const now = new Date(2027, 0, 1);
 

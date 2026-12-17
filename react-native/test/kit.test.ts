@@ -30,7 +30,7 @@ describe('기본 문구의 언어', () => {
 
 describe('구독 상태 문구', () => {
   const base = new Date(Date.now() + 30 * 86_400_000);
-  const sub = (o: Partial<IapSubscription> = {}): IapSubscription => ({ route: 'google', productId: 'pro', planId: '', state: 'paid', active: true, autoRenew: true, expiresAt: base, graceUntil: null, period: '', ...o });
+  const sub = (o: Partial<IapSubscription> = {}): IapSubscription => ({ route: 'google', productId: 'pro', planId: '', state: 'paid', active: true, autoRenew: true, expiresAt: base, graceUntil: null, period: '', billingRetry: false, ...o });
 
   test('기본은 한국어, 앱의 messages로 바꾼다', () => {
     const { kit } = make();
@@ -43,6 +43,11 @@ describe('구독 상태 문구', () => {
     const { kit } = make();
     expect(iapStatusLabel(kit, sub({ graceUntil: new Date(base.getTime() + 86_400_000) }))).toBe('결제 확인 필요');
     expect(iapStatusLabel(kit, sub({ graceUntil: new Date(base.getTime() - 1000) }))).toBe('이용 중');
+  });
+
+  test('결제 재시도 중이면 권한이 없어도 끝난 구독이 아니라 결제 확인 필요', () => {
+    const { kit } = make();
+    expect(iapStatusLabel(kit, sub({ active: false, billingRetry: true }))).toBe('결제 확인 필요');
   });
 });
 
@@ -160,7 +165,7 @@ describe('오프라인', () => {
   test('유예 중이면 유예 끝까지 믿고, 구독 정보가 없는 사본은 그대로 둔다', () => {
     const now = new Date('2027-01-10T00:00:00Z');
     const s = { ...sub, expiresAt: '2027-01-05T00:00:00Z', graceUntil: '2027-01-12T00:00:00Z' };
-    const mk = (g: string | null): IapSubscription => ({ route: 'google', productId: 'pro', planId: '', state: 'paid', active: true, autoRenew: true, expiresAt: new Date(s.expiresAt), graceUntil: g ? new Date(g) : null, period: '' });
+    const mk = (g: string | null): IapSubscription => ({ route: 'google', productId: 'pro', planId: '', state: 'paid', active: true, autoRenew: true, expiresAt: new Date(s.expiresAt), graceUntil: g ? new Date(g) : null, period: '', billingRetry: false });
     expect(iapCachedEntitlementsValid(mk(s.graceUntil), now)).toBe(true);
     expect(iapCachedEntitlementsValid(mk(null), now)).toBe(false);
     expect(iapCachedEntitlementsValid(null, now)).toBe(true);

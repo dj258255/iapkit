@@ -255,6 +255,7 @@ status == 409 또는 422                                    -> 끝낸다
 
 | 조건 | 문구 키 |
 |---|---|
+| `active`가 아니고 `billingRetry` | `status_check_payment` |
 | `active`가 아님 | `status_inactive` |
 | `graceUntil`이 있고 `expiresAt`보다 늦음 | `status_check_payment` |
 | 자동 갱신 켜짐 | `status_active` |

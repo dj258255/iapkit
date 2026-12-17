@@ -136,6 +136,16 @@ func TestIAPRenewalNotice(t *testing.T) {
 			t.Fatalf("%s: period %v, 기대 %q", cases[i].name, got["period"], want)
 		}
 	}
+	// 결제 재시도 중(권한 없음)이면 billingRetry가 실린다. 권한이 있거나 재시도가 아니면 싣지 않는다
+	if got, err := iapCurrentSubscription(ctx, db, intUser(users[0]), false); err != nil || got["billingRetry"] != nil {
+		t.Fatalf("재시도 아님: %v %v", got, err)
+	}
+	if _, err := db.Exec(ctx, "UPDATE iap_subscriptions SET state='inactive', billing_retry=true, expires_at=now() - interval '1 day' WHERE original_id=$1", origs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := iapCurrentSubscription(ctx, db, intUser(users[0]), false); err != nil || got["billingRetry"] != true || got["active"] != false {
+		t.Fatalf("재시도 중: %v %v", got, err)
+	}
 	// 주기를 모르는 요금제는 고지가 조용히 빠지므로 운영 통계에 보인다
 	if b, err := iapBacklogNow(ctx, db); err != nil || b.NoPlan < 1 {
 		t.Fatalf("noPlan=%d err=%v", b.NoPlan, err)

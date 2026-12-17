@@ -228,6 +228,7 @@ export class IapService extends Observable<IapServiceSnapshot> {
     this.lastResult = null;
     this.lastMessage = null;
     this.buying = null;
+    this.active = null;
     this.target = null;
     this.reservation = null;
     this.lastResubmit = null;
@@ -475,7 +476,14 @@ export class IapService extends Observable<IapServiceSnapshot> {
    * 그 결과로 진행 중인 결제의 버튼을 풀면 연타로 두 번째 결제가 들어간다.
    * 안드로이드의 취소·오류 이벤트는 상품 ID가 빈 값으로 온다. 어느 상품인지 모르는 이벤트는 지금 결제의 것으로 본다 */
   private othersBusy(productId: string): boolean {
-    return this.busy && !this.restoring && this.active !== null && productId !== '' && this.active !== productId;
+    if (!this.busy || this.restoring || this.active === null || productId === '' || this.active === productId) return false;
+    // 구독끼리는 다른 상품으로 보지 않는다. 같은 스토어 계정이 이미 구독 중이면(다른 앱 계정에 연결된 구독 포함) 애플은 새로 고른 주기 대신
+    // 지금 쓰는 구독의 거래를 돌려준다. 그 결과를 버리면 버튼이 잠긴 채 남는다. 구독은 한 그룹 안에서 바뀔 뿐 두 번 결제되지 않는다
+    return !(this.isSubscription(this.active) && this.isSubscription(productId));
+  }
+
+  private isSubscription(productId: string): boolean {
+    return this.entitlements.products.some((p) => p.productId === productId && p.kind === 'subscription');
   }
 
   /** 취소·오류 이벤트가 가리키는 상품. 상품 ID가 비었고 결제 중이면 지금 결제의 상품이다 */
@@ -612,7 +620,14 @@ export class IapService extends Observable<IapServiceSnapshot> {
           const r = await this.resubmitGoogle(true);
           if (epoch !== this.epoch) return; // 그사이 로그아웃했다. 새 계정의 버튼과 문구를 건드리지 않는다
           // 서버가 받아 끝낸 것만 "확인했어요"라고 한다. 남은 것이 있으면 아직 새로 살 수 없다고 알린다
-          if (r.sent > 0) message = this.kit.text(r.left === 0 ? 'unfinished_cleared' : 'unfinished_left');
+          if (r.sent > 0) {
+            message = this.kit.text(r.left === 0 ? 'unfinished_cleared' : 'unfinished_left');
+          } else if (e.alreadyOwned) {
+            // 다시 낼 구매가 없는데 구글이 "이미 가진 상품"이라 한다: 이미 확인된 구매가 이 구글 계정에 있다.
+            // 대개 다른 앱 계정에 연결된 구독이다. 이 계정의 것이면 상태를 다시 읽어 보인다
+            message = this.kit.text('owned_elsewhere');
+            void this.refresh();
+          }
         }
         if (this.forgetBuying(product)) void this.release();
         this.done('retryLater', message);

@@ -17,6 +17,10 @@ void main() {
     IapSubscription sub({bool active = true, bool autoRenew = true}) =>
         IapSubscription(route: 'google', productId: 'pro', state: 'paid', active: active, autoRenew: autoRenew, expiresAt: base);
     expect((sub().statusLabel, sub(autoRenew: false).statusLabel, sub(active: false).statusLabel), ('이용 중', '해지 예약', '이용하고 있지 않아요'));
+    // 결제 재시도 중: 권한은 없지만 끝난 구독이 아니다
+    final retry = IapSubscription.from({'route': 'apple', 'productId': 'pro', 'state': 'inactive', 'active': false, 'autoRenew': true,
+        'expiresAt': base.toIso8601String(), 'billingRetry': true})!;
+    expect((retry.billingRetry, retry.statusLabel), (true, '결제 확인 필요'));
     addTearDown(() => IapKit.messages = const {});
     IapKit.messages = const {'status_active': 'Active'};
     expect((sub().statusLabel, sub(autoRenew: false).statusLabel), ('Active', '해지 예약'));
@@ -262,6 +266,30 @@ void main() {
       expect(iap.lastResult, IapResult.already);
     });
 
+    test('연간을 사는데 스토어가 이미 쓰는 월간 구독 거래를 돌려주면(다른 계정에 연결) 그 결과로 버튼을 푼다. 다른 종류 상품의 거래는 그대로 기다린다', () async {
+      EntitlementStore.instance.apply({
+        'products': [
+          {'route': iapRoute, 'productId': 'pro.month', 'kind': 'subscription'},
+          {'route': iapRoute, 'productId': 'pro.year', 'kind': 'subscription'},
+          {'route': iapRoute, 'productId': 'coins', 'kind': 'product', 'units': 1},
+        ],
+      }, save: false);
+      serve((_) => throw const IapApiError(409, 'iap_other_account', '다른 계정에 연결된 구매예요. 구독은 구매 복원으로 이 계정에 옮길 수 있어요'));
+      iap.busy = true;
+      iap.activeForTest = 'pro.year';
+      await iap.handleForTest(bought(PurchaseStatus.purchased, id: 'pro.month'));
+      expect((iap.busy, iap.lastMessage), (false, '다른 계정에 연결된 구매예요. 구독은 구매 복원으로 이 계정에 옮길 수 있어요'));
+      // 구독을 사는 중에 온 한 번 사는 상품의 옛 거래는 지금 결제의 결과가 아니다
+      iap.reset();
+      serve((_) => {'status': 'granted', 'entitlements': <String>[]});
+      iap.busy = true;
+      iap.activeForTest = 'pro.year';
+      await iap.handleForTest(bought(PurchaseStatus.purchased, id: 'coins'));
+      expect(iap.busy, isTrue);
+      iap.reset();
+      EntitlementStore.instance.apply({'products': []}, save: false);
+    });
+
     test('끝난 구독의 구매: 권한을 켜지 않고 끝났다고 알린다', () async {
       serve((_) => {'status': 'inactive', 'entitlements': <String>[]});
       await iap.handleForTest(bought(PurchaseStatus.restored));
@@ -456,6 +484,24 @@ void main() {
         await iap.handleForTest(bought(PurchaseStatus.purchased, id: 'coins'));
         await Future<void>.delayed(const Duration(milliseconds: 300));
         expect((sent.length, iap.unsentForTest), (3, true));
+      });
+
+      test('구글이 "이미 가진 상품"으로 거절했는데 다시 낼 구매가 없으면(다른 계정에 연결된 구독) 까닭을 알린다. 다른 오류는 그대로', () async {
+        online = true;
+        iap.pastPurchasesForTest = () async => [acked()];
+        PurchaseDetails failed(String message) => PurchaseDetails(
+              productID: '',
+              verificationData: PurchaseVerificationData(localVerificationData: '', serverVerificationData: '', source: 'google_play'),
+              transactionDate: null,
+              status: PurchaseStatus.error,
+            )..error = IAPError(source: 'google_play', code: 'purchase_error', message: message);
+        iap.busy = true;
+        await iap.handleForTest(failed('BillingResponse.itemAlreadyOwned'));
+        expect((iap.busy, iap.lastMessage), (false, IapKit.text('owned_elsewhere')));
+        expect(sent, isEmpty, reason: '확인된 구매는 다시 내지 않는다');
+        iap.busy = true;
+        await iap.handleForTest(failed('BillingResponse.error'));
+        expect(iap.lastMessage, IapKit.text('not_paid'));
       });
 
       test('제출 실패 뒤 스토어에는 이미 확인된 구매만 남음: 다시 내지 않고 /iap/me를 다시 읽어 권한이 반영된다', () async {

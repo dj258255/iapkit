@@ -95,7 +95,7 @@ export interface RnIapModule {
   /** 안드로이드 전용. 타입 주석: packageNameAndroid, skuAndroid 모두 "required on Android" */
   deepLinkToSubscriptions?: (args?: { skuAndroid?: string | null; packageNameAndroid?: string | null } | null) => Promise<unknown>;
   /** 열거형. UserCancelled의 값은 'user-cancelled' */
-  ErrorCode?: { UserCancelled?: string };
+  ErrorCode?: { UserCancelled?: string; AlreadyOwned?: string };
 }
 
 export interface ReactNativeIapOptions {
@@ -108,6 +108,8 @@ export interface ReactNativeIapOptions {
 // 사용자가 결제창을 닫았을 때의 코드. 타입 정의의 ErrorCode.UserCancelled = 'user-cancelled'. 예전 표기도 함께 본다.
 // 실제로 결제창을 닫을 때 이 코드가 오는지는 실기기에서 확인 필요
 const cancelCodes = new Set(['user-cancelled', 'E_USER_CANCELLED', 'E_USER_CANCELED', 'UserCancelled', 'USER_CANCELLED']);
+// 스토어가 "이미 가진 상품"으로 거절했을 때의 코드. 타입 정의의 ErrorCode.AlreadyOwned = 'already-owned'. 예전 표기도 함께 본다
+const ownedCodes = new Set(['already-owned', 'E_ALREADY_OWNED', 'AlreadyOwned', 'ALREADY_OWNED']);
 
 function normalizeUnit(u: string | undefined): 'day' | 'week' | 'month' | 'year' | null {
   const v = (u ?? '').toLowerCase();
@@ -149,7 +151,8 @@ export function createReactNativeIapAdapter(iap: RnIapModule, options: ReactNati
       }),
       iap.purchaseErrorListener((err) => {
         const cancelled = (err.code !== undefined && err.code === iap.ErrorCode?.UserCancelled) || (err.code !== undefined && cancelCodes.has(err.code));
-        emit({ status: cancelled ? 'canceled' : 'error', productId: err.productId ?? '', proof: '', needsFinish: false });
+        const owned = err.code !== undefined && (err.code === iap.ErrorCode?.AlreadyOwned || ownedCodes.has(err.code));
+        emit({ status: cancelled ? 'canceled' : 'error', productId: err.productId ?? '', proof: '', needsFinish: false, alreadyOwned: owned });
       }),
     ];
   }

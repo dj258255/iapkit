@@ -387,7 +387,7 @@ public class IapLedger {
         List<Map<String, Object>> l = jdbc.query("""
                 SELECT s.route, s.product_id, s.plan_id, s.state, s.expires_at, s.grace_until, s.auto_renew,
                   coalesce(s.state='paid' AND (s.expires_at > now() OR s.grace_until > now()), false) AS active,
-                  coalesce(pl.period, '') AS period
+                  coalesce(pl.period, '') AS period, coalesce(s.billing_retry, false) AS billing_retry
                 FROM iap_subscriptions s
                 LEFT JOIN iap_plans pl ON pl.route=s.route AND pl.product_id=s.product_id AND pl.plan_id=s.plan_id
                 WHERE s.user_id=? AND (? OR s.env='production') ORDER BY active DESC, s.expires_at DESC LIMIT 1""", (rs, i) -> {
@@ -403,6 +403,8 @@ public class IapLedger {
             if (g != null) m.put("graceUntil", stamp(g));
             String period = rs.getString("period");
             if (!period.isEmpty()) m.put("period", period);
+            // 결제 재시도 중(권한 없음). 구독은 살아 있어 앱이 해지 길을 보여야 한다
+            if (rs.getBoolean("billing_retry") && !rs.getBoolean("active")) m.put("billingRetry", true);
             return m;
         }, user, allowSandbox);
         return l.isEmpty() ? null : l.get(0);

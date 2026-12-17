@@ -22,6 +22,8 @@ export interface IapSubscription {
   graceUntil: Date | null;
   /** 결제 주기: month, year. 서버가 모르면 빈 값 */
   period: string;
+  /** 결제가 실패해 스토어가 다시 시도하는 중(권한 없음, 구독은 살아 있음). 해지할 수 있는 구독으로 보인다 */
+  billingRetry?: boolean;
 }
 
 export function parseSubscription(j: unknown): IapSubscription | null {
@@ -38,12 +40,13 @@ export function parseSubscription(j: unknown): IapSubscription | null {
     expiresAt,
     graceUntil: parseDate(j.graceUntil),
     period: str(j.period),
+    billingRetry: j.billingRetry === true,
   };
 }
 
 /** 화면에 보일 상태(고지 문구 T11: 이용 중 / 해지 예약 / 결제 확인 필요) */
 export function iapStatusLabel(kit: IapKit, sub: IapSubscription): string {
-  if (!sub.active) return kit.text('status_inactive');
+  if (!sub.active) return kit.text(sub.billingRetry ? 'status_check_payment' : 'status_inactive');
   const grace = sub.graceUntil;
   if (grace && grace.getTime() > sub.expiresAt.getTime()) return kit.text('status_check_payment');
   return kit.text(sub.autoRenew ? 'status_active' : 'status_canceling');

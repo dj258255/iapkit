@@ -126,7 +126,7 @@
 | `entitlements` | 지금 유효한 구독이 주는 권한 이름. 이름순, 중복 없음, 없으면 `[]`. 유효: 구독 `state='paid'`이고 (`expires_at > now()` 또는 `grace_until > now()`). 시계는 DB 서버 시계. 샌드박스 거래는 서버가 샌드박스를 허용할 때만 센다 |
 | `unitsByTarget` | 대상마다 `kind='product'`, `state='paid'`, `over_cap=false`, `target IS NOT NULL`인 거래의 `units` 합. 상한이 0보다 크면 합을 상한으로 자른다. 산 것이 없는 대상은 키가 없다. 대상 없는 상품은 키가 `""` |
 | `capPerTarget` | 상한. 0이면 상한 없음 |
-| `subscription` | 구독이 없으면 `null`. 있으면 하나만: 유효한 것(`active`)이 먼저, 그다음 `expires_at`이 늦은 것. 칸: `route`, `productId`, `planId`, `state`, `active`, `expiresAt`, `autoRenew`, 유예 중이면 `graceUntil`, 요금제 주기를 알면 `period`(`month`/`year`). `active` = `state='paid'`이고 (`expires_at > now()` 또는 `grace_until > now()`) |
+| `subscription` | 구독이 없으면 `null`. 있으면 하나만: 유효한 것(`active`)이 먼저, 그다음 `expires_at`이 늦은 것. 칸: `route`, `productId`, `planId`, `state`, `active`, `expiresAt`, `autoRenew`, 유예 중이면 `graceUntil`, 요금제 주기를 알면 `period`(`month`/`year`), 권한 없이 결제 재시도 중(애플 billing retry, 구글 계정 보류)이면 `billingRetry: true`. `active` = `state='paid'`이고 (`expires_at > now()` 또는 `grace_until > now()`) |
 | `accountToken` | 유저의 계정 연결 값. 여러 개면 가장 먼저 만든 것(`created_at`, `token` 순) |
 | `unreadNotices` | 안 읽은 고지 수. 샌드박스 거래의 고지는 서버가 샌드박스를 허용할 때만 센다 |
 | `products` | 켜진 route의 상품 중 `active=true`인 것. 구독은 `entitlement`, 한 번 사는 상품은 `units`. 정렬: `route`, `kind`, `product_id` |

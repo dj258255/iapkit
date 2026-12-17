@@ -43,6 +43,8 @@ export type StoreEventStatus = 'purchased' | 'restored' | 'pending' | 'canceled'
 
 export interface StoreEvent extends StoreTransaction {
   status: StoreEventStatus;
+  /** 오류일 때: 스토어가 "이미 가진 상품"으로 거절했는지(구글 ITEM_ALREADY_OWNED) */
+  alreadyOwned?: boolean;
 }
 
 export interface StorePurchaseRequest {

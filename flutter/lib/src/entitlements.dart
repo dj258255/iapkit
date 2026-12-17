@@ -21,6 +21,7 @@ class IapSubscription {
     this.planId = '',
     this.graceUntil,
     this.period = '',
+    this.billingRetry = false,
   });
 
   /// 결제한 곳: apple, google
@@ -45,6 +46,10 @@ class IapSubscription {
   /// 결제 주기: month, year. 서버가 모르면 빈 값(요금제 주기 테이블 iap_plans에 줄이 없을 때)
   final String period;
 
+  /// 결제가 실패해 스토어가 다시 시도하는 중(애플 billing retry, 구글 계정 보류). 권한은 없지만(active가 아님) 구독은 살아 있다:
+  /// 결제 수단을 고치면 되살아나고 그대로 두면 나중에 결제될 수 있어, 끝난 구독이 아니라 해지할 수 있는 구독으로 보인다
+  final bool billingRetry;
+
   static IapSubscription? from(Object? j) {
     if (j is! Map) return null;
     final expires = DateTime.tryParse('${j['expiresAt']}');
@@ -59,12 +64,13 @@ class IapSubscription {
       expiresAt: expires,
       graceUntil: DateTime.tryParse('${j['graceUntil']}'),
       period: '${j['period'] ?? ''}',
+      billingRetry: j['billingRetry'] == true,
     );
   }
 
   /// 화면에 보일 상태(고지 문구 T11: 이용 중 / 해지 예약 / 결제 확인 필요)
   String get statusLabel {
-    if (!active) return IapKit.text('status_inactive');
+    if (!active) return IapKit.text(billingRetry ? 'status_check_payment' : 'status_inactive');
     final grace = graceUntil;
     if (grace != null && grace.isAfter(expiresAt)) return IapKit.text('status_check_payment');
     return IapKit.text(autoRenew ? 'status_active' : 'status_canceling');
