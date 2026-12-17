@@ -93,6 +93,8 @@ class IapService extends ChangeNotifier {
   /// 시험에서 "지금 이 상품을 사는 중"으로 둔다(buy()는 스토어 플러그인을 부른다)
   @visibleForTesting
   set buyingForTest(String? productId) => _buying = productId;
+  @visibleForTesting
+  set activeForTest(String? productId) => _active = productId;
   bool get _android => androidForTest ?? Platform.isAndroid;
 
   /// 결제·복원이 진행 중인지(버튼을 잠근다. 연타와 결제 중 계정 전환을 막는다)
@@ -212,6 +214,7 @@ class IapService extends ChangeNotifier {
     lastResult = null;
     lastMessage = null;
     _buying = null;
+    _active = null;
     _target = null;
     _reservation = null;
     _lastResubmit = null;
@@ -428,7 +431,17 @@ class IapService extends ChangeNotifier {
   /// 다른 상품의 결제가 버튼을 잠그고 진행 중인지(복원 중은 아님). iOS는 앱을 켤 때 끝내지 않은 옛 거래를 한꺼번에 주는데,
   /// 그 결과로 진행 중인 결제의 버튼을 풀면 연타로 두 번째 결제가 들어간다
   /// 안드로이드의 취소·오류 이벤트는 상품 ID가 빈 값으로 온다(구글이 구매 목록을 주지 않는다). 어느 상품인지 모르는 이벤트는 지금 결제의 것으로 본다
-  bool _othersBusy(String productId) => busy && !_restoring && _active != null && productId.isNotEmpty && _active != productId;
+  /// 구독끼리는 다른 상품으로 보지 않는다. 같은 스토어 계정이 이미 구독 중이면(다른 앱 계정에 연결된 구독 포함) 애플은 새로 고른 주기 대신
+  /// 지금 쓰는 구독의 거래를 돌려준다. 그 결과(예: 409 iap_other_account, "구매 복원으로 옮길 수 있어요")를 버리면 버튼이 잠긴 채 남는다(실기기 QA 2026-12-17).
+  /// 구독은 한 그룹 안에서 서로 바뀔 뿐 두 번 결제되지 않아 버튼을 풀어도 연타 위험이 없다
+  bool _othersBusy(String productId) =>
+      busy && !_restoring && _active != null && productId.isNotEmpty && _active != productId && !(_isSubscription(_active!) && _isSubscription(productId));
+
+  /// 구글이 새 결제를 "이미 가진 상품"으로 거절했는지. 플러그인은 응답 코드를 오류 문구로 넘긴다(BillingResponse.itemAlreadyOwned)
+  bool _alreadyOwned(PurchaseDetails d) => d.error?.message.contains('itemAlreadyOwned') ?? false;
+
+  bool _isSubscription(String productId) =>
+      EntitlementStore.instance.products.any((p) => p.productId == productId && p.kind == 'subscription');
 
   /// 취소·오류 이벤트가 가리키는 상품. 상품 ID가 비었고 결제 중이면 지금 결제의 상품이다
   String _eventProduct(PurchaseDetails d) => d.productID.isEmpty && busy && !_restoring ? (_active ?? '') : d.productID;
@@ -602,12 +615,19 @@ class IapService extends ChangeNotifier {
         var message = IapKit.text('not_paid');
         final product = _eventProduct(d);
         if (!busy) _pendingProducts.remove(product);
-        if (Platform.isAndroid && !_restoring) {
+        if (_android && !_restoring) {
           final epoch = _epoch;
           final r = await _resubmitAndroid(force: true);
           if (epoch != _epoch) return; // 그사이 로그아웃했다. 새 계정의 버튼과 문구를 건드리지 않는다
           // 서버가 받아 끝낸 것만 "확인했어요"라고 한다. 남은 것이 있으면 아직 새로 살 수 없다고 알린다
-          if (r.sent > 0) message = IapKit.text(r.left == 0 ? 'unfinished_cleared' : 'unfinished_left');
+          if (r.sent > 0) {
+            message = IapKit.text(r.left == 0 ? 'unfinished_cleared' : 'unfinished_left');
+          } else if (_alreadyOwned(d)) {
+            // 다시 낼 구매가 없는데 구글이 "이미 가진 상품"이라 한다: 이미 확인된 구매가 이 구글 계정에 있다.
+            // 대개 다른 앱 계정에 연결된 구독이다(그 계정의 서버가 확인했다). 이 계정의 것이면 상태를 다시 읽어 보인다
+            message = IapKit.text('owned_elsewhere');
+            unawaited(refresh());
+          }
         }
         if (_forgetBuying(product)) unawaited(_release());
         _done(IapResult.retryLater, message);

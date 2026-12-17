@@ -536,6 +536,32 @@ describe('한 번 사는 상품과 결제 의도', () => {
   });
 });
 
+describe('구독끼리는 같은 결제로 본다', () => {
+  test('연간을 사는데 스토어가 이미 쓰는 월간 구독 거래를 돌려주면 그 결과로 버튼을 푼다. 한 번 사는 상품의 거래는 그대로 기다린다', async () => {
+    const h = harness('apple');
+    h.iap.entitlements.apply({ products: [
+      { route: 'apple', productId: 'pro.month', kind: 'subscription' },
+      { route: 'apple', productId: 'pro.year', kind: 'subscription' },
+      { route: 'apple', productId: 'coins', kind: 'product', units: 1 },
+    ] }, false);
+    const msg = '다른 계정에 연결된 구매예요. 구독은 구매 복원으로 이 계정에 옮길 수 있어요';
+    h.routes['POST /iap/purchases'] = () => { throw new IapApiError(409, 'iap_other_account', msg); };
+    const svc = h.iap.service;
+    const active = (id: string) => ((svc as unknown as { active: string | null }).active = id);
+    svc.busy = true;
+    active('pro.year');
+    await svc.handleEvent(bought('purchased', { productId: 'pro.month' }));
+    expect([svc.busy, svc.lastMessage]).toEqual([false, msg]);
+    svc.reset();
+    expect((svc as unknown as { active: string | null }).active).toBeNull();
+    h.routes['POST /iap/purchases'] = () => ok();
+    svc.busy = true;
+    active('pro.year');
+    await svc.handleEvent(bought('purchased', { productId: 'coins' }));
+    expect(svc.busy).toBe(true);
+  });
+});
+
 describe('안드로이드: 결제 오류 때 지난 구매 다시 내기', () => {
   test('서버가 받아 끝낸 것이 있으면 확인했다고, 남은 것이 있으면 아직 못 산다고 알린다', async () => {
     for (const [reply, key] of [[() => ok(), 'unfinished_cleared'], [() => { throw new IapApiError(503, 'x', 'x'); }, 'unfinished_left']] as const) {
@@ -557,6 +583,14 @@ describe('안드로이드: 결제 오류 때 지난 구매 다시 내기', () =>
     h.iap.service.busy = true;
     await h.iap.service.handleEvent(bought('error', { productId: '' }));
     expect(h.iap.service.lastMessage).toBe(text('not_paid'));
+  });
+
+  test('"이미 가진 상품"으로 거절됐는데 다시 낼 것이 없으면(다른 계정에 연결된 구독) 까닭과 구매 복원 길을 알린다', async () => {
+    const h = harness();
+    h.store.unfinished = [];
+    h.iap.service.busy = true;
+    await h.iap.service.handleEvent({ ...bought('error', { productId: '' }), alreadyOwned: true });
+    expect([h.iap.service.busy, h.iap.service.lastMessage]).toEqual([false, text('owned_elsewhere')]);
   });
 
   test('다시 내는 사이 로그아웃하면 새 계정의 문구를 건드리지 않는다', async () => {

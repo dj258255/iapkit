@@ -583,14 +583,14 @@ func iapCurrentSubscription(ctx context.Context, q dbtx, user userID, allowSandb
 	var route, product, plan, state, period string
 	var expires time.Time
 	var grace *time.Time
-	var autoRenew, active bool
+	var autoRenew, active, retry bool
 	err := q.QueryRow(ctx, `SELECT s.route, s.product_id, s.plan_id, s.state, s.expires_at, s.grace_until, s.auto_renew,
 			coalesce(s.state='paid' AND (s.expires_at > now() OR s.grace_until > now()), false) AS active,
-			coalesce(pl.period, '')
+			coalesce(pl.period, ''), coalesce(s.billing_retry, false)
 		FROM iap_subscriptions s
 		LEFT JOIN iap_plans pl ON pl.route=s.route AND pl.product_id=s.product_id AND pl.plan_id=s.plan_id
 		WHERE s.user_id=$1 AND ($2 OR s.env='production') ORDER BY active DESC, s.expires_at DESC LIMIT 1`, user, allowSandbox).
-		Scan(&route, &product, &plan, &state, &expires, &grace, &autoRenew, &active, &period)
+		Scan(&route, &product, &plan, &state, &expires, &grace, &autoRenew, &active, &period, &retry)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -604,6 +604,11 @@ func iapCurrentSubscription(ctx context.Context, q dbtx, user userID, allowSandb
 	}
 	if period != "" {
 		out["period"] = period // 앱이 갱신 전 기기 예약 알림을 걸 때 쓴다. 모르면 넣지 않는다
+	}
+	// 결제가 실패해 스토어가 다시 시도하는 중(애플 billing retry, 구글 계정 보류). 권한은 없지만 구독은 살아 있다:
+	// 결제 수단을 고치면 되살아나고, 그대로 두면 나중에 결제될 수 있어 앱이 해지 길을 보여야 한다
+	if retry && !active {
+		out["billingRetry"] = true
 	}
 	return out, nil
 }
