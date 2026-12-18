@@ -214,7 +214,7 @@ func (s *Kit) iapWakeUp() {
 // StartIAPWorker는 알림 처리와 대조를 뒤에서 돌린다. 1분마다, 그리고 새 알림이 오면 바로 돈다.
 // 서버가 여러 대여도 한 번에 한 곳만 돌게 DB 자문 락을 잡는다.
 func (s *Kit) StartIAPWorker(ctx context.Context) {
-	if len(s.IAP) == 0 {
+	if !s.Enabled() {
 		return
 	}
 	go s.iapProbeLoop(ctx, iapProbeFirst, iapProbeEvery, iapProbeRetry, iapProbeWait)
@@ -283,17 +283,19 @@ type iapSweepResult struct {
 	Cut                                          int // 단계 마감 시각이 지나 이번 바퀴에 못 한 단계 수
 	Journaled                                    int // 장부에 새로 적은 분개 수(journal.go)
 	Expired                                      int // 시각이 지나 만료 이벤트를 쓴 사용자 수(events.go)
+	Payments                                     int // 다시 물어본 스토어 밖 결제 수(webpay.go)
 }
 
 // 대조 한 바퀴(2분) 안에서 단계마다 끝나야 하는 시각(시작부터). 앞 단계가 느린 스토어에 묶여도 뒤 단계가 돌 시간을 남긴다.
 // 마감은 누적이라 앞 단계가 빨리 끝나면 남은 시간을 뒤 단계가 쓴다. 기한이 있는 일(구글 확인 3일)에 가장 많이 준다.
 // 마감에 걸린 건은 다음 바퀴(1분 뒤)에 이어서 한다. 모두 다시 해도 되는 일이다
 var iapSweepStages = struct {
-	confirm, catchUp, notices, refunds, subscriptions time.Duration
+	confirm, catchUp, notices, payments, refunds, subscriptions time.Duration
 }{
 	confirm:       30 * time.Second,
 	catchUp:       60 * time.Second,
 	notices:       80 * time.Second,
+	payments:      88 * time.Second, // 스토어 밖 결제의 결과 모름·대기 다시 묻기(webpay.go)
 	refunds:       95 * time.Second,
 	subscriptions: 115 * time.Second, // 남은 5초는 DB만 쓰는 갱신 예정 고지
 }
@@ -418,6 +420,14 @@ func (s *Kit) iapSweep(jobCtx context.Context) (iapSweepResult, error) {
 		}
 		// 처리 결과는 마감과 상관없이 남긴다. 처리하고도 못 적으면 다음 바퀴에 같은 알림을 또 처리한다
 		keep(iapFinishNotification(jobCtx, s.DB, n.Route, n.ID, result, note))
+	}
+	cancel()
+
+	// 3-1. 스토어 밖 결제: 결과 모름·대기를 공급자에 다시 묻고, 실패한 자동 취소를 다시 한다
+	if ctx, cancel, ok = stage(iapSweepStages.payments); ok {
+		n, err := s.iapWebReconcile(ctx, over)
+		res.Payments += n
+		keep(err)
 	}
 	cancel()
 
@@ -599,6 +609,9 @@ func (s *Kit) iapProcessNoticeSafely(ctx context.Context, n iapNoticeRow) (resul
 
 // iapProcessNotice는 알림 한 건을 처리하고 결과(processed, ignored, failed)와 메모를 돌려준다.
 func (s *Kit) iapProcessNotice(ctx context.Context, n iapNoticeRow) (result, note string) {
+	if prov := s.Payments[n.Route]; prov != nil && s.IAP[n.Route] == nil {
+		return s.iapWebProcessNotice(ctx, prov, n)
+	}
 	store := s.IAP[n.Route]
 	if store == nil {
 		return "failed", "그 경로의 스토어가 꺼져 있음"
