@@ -45,7 +45,7 @@ func (e *iapEnv) uuidUser() (token, id string) {
 	return "u" + id, id
 }
 
-// 키트 테이블의 user_id 칸 타입이 설정을 따른다: 기본은 bigint, UUID 설정이면 uuid. 5개 테이블 모두
+// 키트 테이블의 user_id 칸 타입이 설정을 따른다: 기본은 bigint, UUID 설정이면 uuid. 6개 테이블 모두
 func TestMigrateUserIDColumnType(t *testing.T) {
 	check := func(name string, e *iapEnv, want string) {
 		t.Helper()
@@ -66,8 +66,8 @@ func TestMigrateUserIDColumnType(t *testing.T) {
 			}
 			n++
 		}
-		if n != 5 {
-			t.Errorf("%s: user_id 칸 %d개, 5개여야 한다", name, n)
+		if n != 6 {
+			t.Errorf("%s: user_id 칸 %d개, 6개여야 한다", name, n)
 		}
 	}
 	check("기본", newIAPEnv(t), "bigint")

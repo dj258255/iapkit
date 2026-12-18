@@ -117,13 +117,14 @@
                {"route":"apple","productId":"…","kind":"product","units":1}],
   "routes": ["apple","google"],
   "sales": true,
-  "seller": {"name":"…"}
+  "seller": {"name":"…"},
+  "grants": [{"entitlement":"pro","expiresAt":"…","grantedAt":"…"}]
 }
 ```
 
 | 칸 | 규칙 |
 |---|---|
-| `entitlements` | 지금 유효한 구독이 주는 권한 이름. 이름순, 중복 없음, 없으면 `[]`. 유효: 구독 `state='paid'`이고 (`expires_at > now()` 또는 `grace_until > now()`). 시계는 DB 서버 시계. 샌드박스 거래는 서버가 샌드박스를 허용할 때만 센다 |
+| `entitlements` | 지금 유효한 구독과 운영자 지급이 주는 권한 이름. 이름순, 중복 없음, 없으면 `[]`. 유효: 구독 `state='paid'`이고 (`expires_at > now()` 또는 `grace_until > now()`), 지급(`iap_grants`) `revoked_at IS NULL`이고 (`expires_at IS NULL` 또는 `expires_at > now()`). 시계는 DB 서버 시계. 샌드박스 거래는 서버가 샌드박스를 허용할 때만 센다 |
 | `unitsByTarget` | 대상마다 `kind='product'`, `state='paid'`, `over_cap=false`, `target IS NOT NULL`인 거래의 `units` 합. 상한이 0보다 크면 합을 상한으로 자른다. 산 것이 없는 대상은 키가 없다. 대상 없는 상품은 키가 `""` |
 | `capPerTarget` | 상한. 0이면 상한 없음 |
 | `subscription` | 구독이 없으면 `null`. 있으면 하나만: 유효한 것(`active`)이 먼저, 그다음 `expires_at`이 늦은 것. 칸: `route`, `productId`, `planId`, `state`, `active`, `expiresAt`, `autoRenew`, 유예 중이면 `graceUntil`, 요금제 주기를 알면 `period`(`month`/`year`), 권한 없이 결제 재시도 중(애플 billing retry, 구글 계정 보류)이면 `billingRetry: true`, 자동 갱신이 켜져 있고 다음 결제일부터 다른 상품으로 바뀌면(애플 요금제 변경 예약) `nextProductId`. `active` = `state='paid'`이고 (`expires_at > now()` 또는 `grace_until > now()`) |
@@ -133,6 +134,7 @@
 | `routes` | 켜진 route 이름, 이름순 |
 | `sales` | 새 구매를 받는지. 판매를 막아 두면(`IAP_SALES_PAUSED`) false. 앱은 false면 결제를 시작하지 않는다 |
 | `seller` | 사업자 정보가 설정돼 있을 때만. 칸: `name`, `owner`, `address`, `phone`, `email`, `bizNo`, `saleNo`, `host`(값이 있는 칸만) |
+| `grants` | (Go판만, v0.12.0) 지금 유효한 운영자 지급. 없으면 `[]`. 칸: `entitlement`, `expiresAt`(`null`이면 기한 없음), `grantedAt`. 정렬: `entitlement`, 최근 것. 사유와 준 사람은 싣지 않는다. 권한은 이미 `entitlements`에 들어 있다. 앱은 이것으로 "운영자가 준 것"을 보이고, 오프라인 사본의 유효 기간을 정한다 |
 
 근거: `purchase.go`(`iapMe`, `iapStatus`), `store.go`(`iapEntitlements`, `iapCurrentSubscription`, `iapProductList`, `iapAccountToken`), `history.go`(`iapSeller`)
 
@@ -272,6 +274,9 @@
 | `GET /admin/iap/subscriptions` | (Go판만) 구독 현황(`summary`, `byProduct`, `monthly`)과 구독 목록(`show=active\|cancelling\|grace\|retry\|ended\|revoked`, `before`로 다음 쪽) |
 | `GET /admin/iap/notifications` | (Go판만) 받은 스토어 알림 목록(`result`, `route`, `from`·`to`, `before`)과 결과별 건수. 원문과 오류 문구는 없다 |
 | `POST /admin/iap/extend?request=&days=[&user=][&dry=1]` | (Go판만) 지금 유효한 구독(`state='paid'`, 만료 전, 주인 있음)의 기간을 스토어에서 `days`일(1~90) 늘린다. 구독마다 `iap_extensions`에 `(request_id, route, original_id)` 한 줄을 먼저 쓰고 스토어를 부른다. 끝난 줄은 건너뛰고, 전에 시도한 줄은 만료일을 다시 물어 `expires_before + days`에 닿았으면 부르지 않고 끝낸다. 5번 실패하면 더 시도하지 않는다. 응답 `{"request","days","targets","extended","already","failed","remaining"}` |
+| `POST /admin/iap/users/{id}/grants` | (Go판만) 운영자 지급. 본문 `{"entitlement","expiresAt"(RFC 3339, 없거나 `null`이면 기한 없음),"reason"(1~200자)}`. `entitlement`는 `iap_products`에 있는 이름만(아니면 `422 iap_grant_unknown`). 기한은 지금보다 뒤이고 10년 안(아니면 `400`). 트랜잭션에서 유저 줄을 잠그고(없으면 `404`), 같은 사람·같은 권한의 유효한 지급을 닫은 뒤(`revoked_at`, `revoked_by`) 새 줄을 넣는다. `granted_by`는 `Kit.AdminName`(없으면 `admin`). 응답 `201 {"grant": {…, "active"}, "replaced": [닫은 번호]}` |
+| `POST /admin/iap/grants/{id}/revoke` | (Go판만) 지급 회수. `revoked_at IS NULL`인 줄만 닫는다. 응답 `200 {"grant": {…}}`, 이미 닫혔으면 `"already": true`. 없는 번호는 `404` |
+| `GET /admin/iap/grants` | (Go판만) 지금 유효한 지급 목록(최근 것부터 500건). 칸: `id`, `user_id`, `entitlement`, `expires_at`, `reason`, `granted_by`, `created_at`, `revoked_at`, `revoked_by`. `GET /admin/iap/users/{id}`의 `grants`에는 그 사람의 지급이 닫힌 것까지(최근 100건, `active` 칸 포함) |
 | `POST /admin/iap/purchases/{id}/resync` | 원장의 거래 한 줄을 스토어에 다시 묻고 알림 처리와 같은 함수로 맞춘다. 응답 `{"result": 메모, "purchase": {…}}`. 스토어 조회 실패는 `502 iap_store_unavailable`, 그 route가 꺼져 있으면 `409 iap_store_off`, 줄이 없으면 `404` |
 
 회계 장부와 정산 대사(v0.7.0, 계정별 원장·총계정원장은 v0.8.0, 수수료 부가세 계정·보관 삭제 보류는 v0.9.0, 모두 Go판만). 금액은 1/1000 단위, 통화마다 따로다. 거래 ID, 구매 토큰, 분개의 멱등 키는 내보내지 않고 원장 줄 번호(`purchaseId`)로 가리킨다. 쪽 넘김은 번호가 큰 순이고 `next`를 `before`로, `limit` 1~500(기본 100). 계정별 원장만 오름차순이다(아래). 이름을 남기는 경로는 `Kit.AdminName`(없으면 `admin`)을 쓴다. 사용법과 한계는 [`server.md`의 장부 절](server.md#회계-장부와-정산-대사go판만).
@@ -838,6 +843,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | 13 | 사용자 번호가 UUID인 앱(이슈 #6, #45) | `Users{IDType: "UUID"}`, `Kit.AuthID`. 내부 `userID`는 정수·UUID·없음 세 종류, 인자는 `any`. 정수 번호는 0도 정상 번호 | `iapkit.users.id-type=UUID`, `IapUserIdResolver`(`Optional<?>`). 내부 번호는 `Long`·`UUID`, 없음은 `null`. 앱이 부르는 `lockUser`·`units`·`entitlements`는 `long` 인자(기존)와 `Object` 인자(`Long`, `UUID`, UUID 글자) 둘 다 있다 | 같은 테이블 모양(`user_id`가 `uuid`), 같은 기록, 같은 HTTP 규격이라 서로의 DB에 붙는다. 번호 종류가 설정과 다르면 둘 다 거절한다(Go는 500, Java는 `IllegalArgumentException`과 HTTP 500). 다른 점: 기본(BIGINT)에서 Java는 거래를 넣을 때 번호 0을 "주인 없음"으로 다루는 예전 SQL을 그대로 둔다(Go는 0도 번호). UUID 설정은 NULL을 그대로 쓴다. Java는 `Integer`·`Short`도 정수 번호로 받는다 |
 | 14 | 구독 예외 상황 칸(006, 이슈 #49) | `billing_retry`, `offer_kind`, `price_change`, `price_change_deadline`을 애플·구글 어댑터가 읽어 구독 줄과 거래 줄에 남긴다. 결제 수단 확인 고지(`T16`), 재시도 뒤 만료 고지, 통계 두 값(`priceIncreasePending`, `billingRetrySubscriptions`)을 쓴다 | Go판과 같은 규칙으로 같은 칸을 채운다(`AppleIapStore`, `GoogleIapStore`, `IapNotices`, `IapBacklog`). 시험은 `EdgeCasesTest`, `EdgeAdaptersTest`가 Go `edge_test.go`, `iap/edge_test.go`의 사례를 옮겼다 | 같은 DB를 쓰는 두 구현의 결과가 같다. 다른 점은 두 가지다. 애플의 구독 상태 조회 전체(`subscription()`)는 라이브러리 클라이언트가 필요해 시험하지 못하고, 그 안의 갱신 정보 읽기(`applyRenewal`)만 시험한다. 구글 가격 변경 기한 시각을 읽지 못하면 Go는 zero, Java는 `null`(둘 다 NULL로 저장). 스토어 응답 모양은 Go판과 마찬가지로 실제로 확인하지 못했다(코드의 `확인 필요:` 주석) |
 | 15 | 구독 기간 연장(008) | `POST /admin/iap/extend`, `iap.Extender`(애플 갱신일 연장, 구글 `subscriptionsv2.defer`) | 없음. `iap_extensions` 테이블만 생긴다 | Java판으로는 장애 보상 연장을 스토어 콘솔이나 API로 직접 해야 한다 |
+| 17 | 운영자 지급(014) | `POST /admin/iap/users/{id}/grants`, `POST /admin/iap/grants/{id}/revoke`, `GET /admin/iap/grants`, `/iap/me`의 `grants` | 권한 계산(`entitlements`)만 지급을 함께 센다. 지급 경로와 `grants` 칸은 없다 | Java판으로 돌리는 앱에는 운영자가 SQL로 `iap_grants`에 줄을 넣어야 한다. 넣은 지급은 Java판 권한에도 반영된다 |
 | 16 | 회계 장부와 정산 대사(009, 010) | 정기 대조의 장부 단계, `/admin/iap/ledger/*`, `/admin/iap/recon/*`, `WithAccounting`, `Kit.AdminName` | 없음. 테이블만 생긴다(마이그레이션을 같이 쓴다) | Java판으로 돌리는 DB에는 분개가 적히지 않는다. 나중에 Go판으로 옮기면 첫 실행이 지금까지의 거래를 모두 채운다 |
 
 ### Java판이 README에서 직접 밝힌 것(위 표와 겹치지 않는 것)

@@ -69,11 +69,32 @@ export function parseProduct(j: unknown): IapProduct | null {
   return { route: str(j.route), productId: j.productId, kind: str(j.kind), units: int(j.units) ?? 0 };
 }
 
+/** 운영자 지급(서버 iap_grants): 스토어 결제 없이 운영자가 준 권한. 돈이 오가지 않아 해지할 것이 없다 */
+export interface IapGrant {
+  /** 주어진 권한 이름. 예: plus */
+  entitlement: string;
+  /** 끝나는 시각. null이면 기한이 없다 */
+  expiresAt: Date | null;
+  grantedAt: Date | null;
+}
+
+export function parseGrant(j: unknown): IapGrant | null {
+  if (!isRecord(j) || typeof j.entitlement !== 'string') return null;
+  return { entitlement: j.entitlement, expiresAt: parseDate(j.expiresAt), grantedAt: parseDate(j.grantedAt) };
+}
+
+/** 지급이 지금 유효한지(기한이 없거나 기한 전) */
+export function iapGrantActive(g: IapGrant, now: Date): boolean {
+  return g.expiresAt === null || now.getTime() < g.expiresAt.getTime();
+}
+
 /** 기기에 남긴 권한을 서버에 닿기 전까지 믿어도 되는지(오프라인 캐시).
- * 권한은 구독에서만 온다. 스토어가 준 만료 시각(유예 중이면 유예 끝)까지만 믿는다. 그 뒤 갱신됐는지는 서버만 안다.
- * 구독 정보가 없는 사본은 그대로 둔다(서버에 닿으면 바로 고쳐진다) */
-export function iapCachedEntitlementsValid(subscription: IapSubscription | null, now: Date): boolean {
-  if (!subscription) return true;
+ * 권한은 구독과 운영자 지급에서 온다. 지급이 하나라도 유효하면 믿는다.
+ * 구독은 스토어가 준 만료 시각(유예 중이면 유예 끝)까지만 믿는다. 그 뒤 갱신됐는지는 서버만 안다.
+ * 구독 정보도 지급도 없는 사본은 그대로 둔다(서버에 닿으면 바로 고쳐진다). 기한이 지난 지급만 있으면 믿지 않는다 */
+export function iapCachedEntitlementsValid(subscription: IapSubscription | null, now: Date, grants: readonly IapGrant[] = []): boolean {
+  if (grants.some((g) => iapGrantActive(g, now))) return true;
+  if (!subscription) return grants.length === 0;
   const grace = subscription.graceUntil;
   const until = grace && grace.getTime() > subscription.expiresAt.getTime() ? grace : subscription.expiresAt;
   return now.getTime() < until.getTime();
@@ -84,6 +105,7 @@ export interface EntitlementSnapshot {
   unitsByTarget: Readonly<Record<string, number>>;
   capPerTarget: number;
   subscription: IapSubscription | null;
+  grants: readonly IapGrant[];
   accountToken: string;
   products: readonly IapProduct[];
   routes: readonly string[];
@@ -97,13 +119,15 @@ export interface EntitlementSnapshot {
 }
 
 export class EntitlementStore extends Observable<EntitlementSnapshot> {
-  /** 구독이 주는 권한 이름(서버 /iap/me의 entitlements) */
+  /** 구독과 운영자 지급이 주는 권한 이름(서버 /iap/me의 entitlements) */
   entitlements: Set<string> = new Set();
   /** 대상마다 산 수량(서버 /iap/me의 unitsByTarget). 산 것이 있는 대상만 들어 있다. 대상이 없는 앱은 키가 '' */
   unitsByTarget: Record<string, number> = {};
   /** 대상 하나에서 살 수 있는 수량의 최대(서버 규칙). 0이면 상한이 없다 */
   capPerTarget = 0;
   subscription: IapSubscription | null = null;
+  /** 지금 유효한 운영자 지급(서버 /iap/me의 grants). 권한(entitlements)에는 이미 들어 있다 */
+  grants: IapGrant[] = [];
   /** 스토어에 넘기는 계정 연결 값(서버가 유저마다 발급한 UUID). 구독에 쓴다 */
   accountToken = '';
   products: IapProduct[] = [];
@@ -131,6 +155,11 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
     return this.unitsByTarget[target] ?? 0;
   }
 
+  /** 그 권한의 운영자 지급. 없으면 null */
+  grantFor(entitlement: string): IapGrant | null {
+    return this.grants.find((g) => g.entitlement === entitlement) ?? null;
+  }
+
   /** 모든 대상에서 산 수량의 합(환불이면 줄어든다) */
   get unitsTotal(): number {
     return Object.values(this.unitsByTarget).reduce((a, b) => a + b, 0);
@@ -144,6 +173,7 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
       unitsByTarget,
       capPerTarget: this.capPerTarget,
       subscription: this.subscription,
+      grants: [...this.grants],
       accountToken: this.accountToken,
       products: [...this.products],
       routes: [...this.routes],
@@ -174,7 +204,7 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
   /** 서버에 닿지 못할 때 부른다: 만료가 지난 사본의 권한은 서버 확인 전까지 끈다(오프라인으로 오래 켜 두어도 끝없이 쓰지 않게).
    * 서버에 닿으면 서버 값이 맞다(기기 시계가 틀린 사람이 돈 낸 기능을 잃지 않게 그때는 보지 않는다) */
   expireIfStale(): void {
-    if (this.entitlements.size > 0 && !iapCachedEntitlementsValid(this.subscription, this.now())) {
+    if (this.entitlements.size > 0 && !iapCachedEntitlementsValid(this.subscription, this.now(), this.grants)) {
       this.entitlements = new Set();
       this.notify();
     }
@@ -190,6 +220,7 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
     }
     if (typeof j.capPerTarget === 'number') this.capPerTarget = Math.trunc(j.capPerTarget);
     if ('subscription' in j) this.subscription = parseSubscription(j.subscription);
+    if (Array.isArray(j.grants)) this.grants = j.grants.map(parseGrant).filter((g): g is IapGrant => g !== null);
     if (typeof j.accountToken === 'string') this.accountToken = j.accountToken;
     if (Array.isArray(j.products)) this.products = j.products.map(parseProduct).filter((p): p is IapProduct => p !== null);
     if (isRecord(j.seller)) {
@@ -207,6 +238,7 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
         unitsByTarget: this.unitsByTarget,
         capPerTarget: this.capPerTarget,
         ...('subscription' in j ? { subscription: j.subscription } : {}),
+        ...(Array.isArray(j.grants) ? { grants: j.grants } : {}),
         ...(Object.keys(this.seller).length > 0 ? { seller: this.seller } : {}),
       };
       this.kit.storage.set(cacheKey, JSON.stringify(copy)).catch(() => {});
@@ -226,6 +258,7 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
     this.unitsByTarget = {};
     this.capPerTarget = 0;
     this.subscription = null;
+    this.grants = [];
     this.accountToken = '';
     this.unreadNotices = 0;
     this.products = [];

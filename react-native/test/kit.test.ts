@@ -173,6 +173,11 @@ describe('오프라인', () => {
     expect(iapCachedEntitlementsValid(mk(s.graceUntil), now)).toBe(true);
     expect(iapCachedEntitlementsValid(mk(null), now)).toBe(false);
     expect(iapCachedEntitlementsValid(null, now)).toBe(true);
+    // 운영자 지급: 유효한 지급이 있으면 끝난 구독이어도 믿고, 기한이 지난 지급만 있으면 믿지 않는다
+    const g = (expiresAt: Date | null) => ({ entitlement: 'pro', expiresAt, grantedAt: null });
+    expect(iapCachedEntitlementsValid(mk(null), now, [g(null)])).toBe(true);
+    expect(iapCachedEntitlementsValid(null, now, [g(new Date(now.getTime() + 1000))])).toBe(true);
+    expect(iapCachedEntitlementsValid(null, now, [g(new Date(now.getTime() - 1000))])).toBe(false);
   });
 
   test('시계를 넣을 수 있다', () => {

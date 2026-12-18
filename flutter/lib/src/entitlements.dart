@@ -99,11 +99,41 @@ class IapProduct {
   }
 }
 
+/// 운영자 지급(서버 iap_grants): 스토어 결제 없이 운영자가 준 권한. 운영진 · 시험 계정 · 보상에 쓴다.
+/// 돈이 오가지 않아 해지할 것이 없다. 운영자가 회수하거나 기한이 지나면 끝난다
+class IapGrant {
+  const IapGrant({required this.entitlement, this.expiresAt, this.grantedAt});
+
+  /// 주어진 권한 이름. 예: `plus`
+  final String entitlement;
+
+  /// 끝나는 시각. 비어 있으면 기한이 없다
+  final DateTime? expiresAt;
+  final DateTime? grantedAt;
+
+  /// 지금 유효한지(기한이 없거나 기한 전)
+  bool activeAt(DateTime now) {
+    final until = expiresAt;
+    return until == null || now.isBefore(until);
+  }
+
+  static IapGrant? from(Object? j) {
+    if (j is! Map || j['entitlement'] is! String) return null;
+    return IapGrant(
+      entitlement: j['entitlement'] as String,
+      expiresAt: DateTime.tryParse('${j['expiresAt']}'),
+      grantedAt: DateTime.tryParse('${j['grantedAt']}'),
+    );
+  }
+}
+
 /// 기기에 남긴 권한을 서버에 닿기 전까지 믿어도 되는지(ADR-0002 3장 끝 표, 오프라인 캐시).
-/// 권한은 구독에서만 온다. 스토어가 준 만료 시각(유예 중이면 유예 끝)까지만 믿는다. 그 뒤 갱신됐는지는 서버만 안다.
-/// 구독 정보가 없는 사본은 그대로 둔다(서버에 닿으면 바로 고쳐진다)
-bool iapCachedEntitlementsValid({required IapSubscription? subscription, required DateTime now}) {
-  if (subscription == null) return true;
+/// 권한은 구독과 운영자 지급에서 온다. 지급이 하나라도 유효하면(기한 없음이거나 기한 전) 믿는다.
+/// 구독은 스토어가 준 만료 시각(유예 중이면 유예 끝)까지만 믿는다. 그 뒤 갱신됐는지는 서버만 안다.
+/// 구독 정보도 지급도 없는 사본은 그대로 둔다(서버에 닿으면 바로 고쳐진다). 기한이 지난 지급만 있으면 믿지 않는다
+bool iapCachedEntitlementsValid({required IapSubscription? subscription, required DateTime now, List<IapGrant> grants = const []}) {
+  if (grants.any((g) => g.activeAt(now))) return true;
+  if (subscription == null) return grants.isEmpty;
   final grace = subscription.graceUntil;
   final until = grace != null && grace.isAfter(subscription.expiresAt) ? grace : subscription.expiresAt;
   return now.isBefore(until);
@@ -113,7 +143,7 @@ class EntitlementStore extends ChangeNotifier {
   EntitlementStore._();
   static final instance = EntitlementStore._();
 
-  /// 구독이 주는 권한 이름(서버 /iap/me의 entitlements). 예: `plus`
+  /// 구독과 운영자 지급이 주는 권한 이름(서버 /iap/me의 entitlements). 예: `plus`
   Set<String> entitlements = const {};
 
   bool has(String entitlement) => entitlements.contains(entitlement);
@@ -130,6 +160,17 @@ class EntitlementStore extends ChangeNotifier {
   int capPerTarget = 0;
 
   IapSubscription? subscription;
+
+  /// 지금 유효한 운영자 지급(서버 /iap/me의 grants). 권한(entitlements)에는 이미 들어 있다. 화면에 "운영자가 준 것"으로 보일 때 쓴다
+  List<IapGrant> grants = const [];
+
+  /// 그 권한의 운영자 지급. 없으면 null
+  IapGrant? grantFor(String entitlement) {
+    for (final g in grants) {
+      if (g.entitlement == entitlement) return g;
+    }
+    return null;
+  }
 
   /// 스토어에 넘기는 계정 연결 값(서버가 유저마다 발급한 UUID). 구독에 쓴다
   String accountToken = '';
@@ -168,7 +209,7 @@ class EntitlementStore extends ChangeNotifier {
   /// 서버에 닿지 못할 때 부른다: 만료가 지난 사본의 권한은 서버 확인 전까지 끈다(오프라인으로 오래 켜 두어도 끝없이 쓰지 않게).
   /// 서버에 닿으면 서버 값이 맞다(기기 시계가 틀린 사람이 돈 낸 기능을 잃지 않게 그때는 보지 않는다)
   void expireIfStale() {
-    if (entitlements.isNotEmpty && !iapCachedEntitlementsValid(subscription: subscription, now: DateTime.now())) {
+    if (entitlements.isNotEmpty && !iapCachedEntitlementsValid(subscription: subscription, now: DateTime.now(), grants: grants)) {
       entitlements = const {};
       notifyListeners();
     }
@@ -185,6 +226,7 @@ class EntitlementStore extends ChangeNotifier {
     }
     if (j['capPerTarget'] is num) capPerTarget = (j['capPerTarget'] as num).toInt();
     if (j.containsKey('subscription')) subscription = IapSubscription.from(j['subscription']);
+    if (j['grants'] is List) grants = [for (final g in j['grants'] as List) ?IapGrant.from(g)];
     if (j['accountToken'] is String) accountToken = j['accountToken'] as String;
     if (j['products'] is List) products = [for (final p in j['products'] as List) ?IapProduct.from(p)];
     if (j['seller'] is Map) seller = {for (final e in (j['seller'] as Map).entries) if ('${e.value}'.trim().isNotEmpty) '${e.key}': '${e.value}'.trim()};
@@ -201,6 +243,7 @@ class EntitlementStore extends ChangeNotifier {
               'unitsByTarget': unitsByTarget,
               'capPerTarget': capPerTarget,
               if (j.containsKey('subscription')) 'subscription': j['subscription'],
+              if (j['grants'] is List) 'grants': j['grants'],
               if (seller.isNotEmpty) 'seller': seller,
             }),
           )
@@ -221,6 +264,7 @@ class EntitlementStore extends ChangeNotifier {
     unitsByTarget = const {};
     capPerTarget = 0;
     subscription = null;
+    grants = const [];
     accountToken = '';
     unreadNotices = 0;
     products = const [];

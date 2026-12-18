@@ -451,9 +451,13 @@ func iapUpsertSubscription(ctx context.Context, tx pgx.Tx, user userID, s iapSub
 //
 // allowSandbox가 false면 샌드박스(시험) 거래는 세지 않는다. 스위치를 끄면 전에 준 샌드박스 권한도 함께 사라진다.
 func iapEntitlements(ctx context.Context, q dbtx, user userID, allowSandbox bool, cap int) (entitlements []string, units map[string]int, err error) {
-	rows, err := q.Query(ctx, `SELECT DISTINCT p.entitlement FROM iap_subscriptions s JOIN iap_products p ON p.route=s.route AND p.product_id=s.product_id
+	// 구독이 주는 것과 운영자 지급(grants.go)을 합친다. UNION이 겹친 이름을 하나로 만든다
+	rows, err := q.Query(ctx, `SELECT p.entitlement FROM iap_subscriptions s JOIN iap_products p ON p.route=s.route AND p.product_id=s.product_id
 		WHERE s.user_id=$1 AND s.state='paid' AND p.entitlement IS NOT NULL AND ($2 OR s.env='production')
-			AND (s.expires_at > now() OR s.grace_until > now()) ORDER BY 1`, user, allowSandbox)
+			AND (s.expires_at > now() OR s.grace_until > now())
+		UNION
+		SELECT g.entitlement FROM iap_grants g WHERE g.user_id=$1 AND `+iapGrantActive+`
+		ORDER BY 1`, user, allowSandbox)
 	if err != nil {
 		return
 	}
