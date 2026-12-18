@@ -77,6 +77,7 @@ class IapRetention {
             lastMs = now;
         }
         archive(); // 먼저 옮기고 지운다
+        jdbc.update("DELETE FROM iap_rate WHERE window_start < now() - interval '1 day'"); // 제출 횟수: 하루 넘게 안 쓴 줄
         int p = jdbc.update("""
                 DELETE FROM iap_purchases WHERE id IN (SELECT id FROM iap_purchases
                     WHERE user_id IS NULL AND purchased_at < now() - make_interval(years => ?)

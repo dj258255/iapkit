@@ -67,7 +67,13 @@
 ### 2.4 제출 횟수 제한
 
 - 유저당 1분에 30회. `POST /iap/purchases`와 `POST /iap/intent`가 같은 횟수를 쓴다
-- 서버 한 대의 메모리에서만 센다(여러 대면 대수만큼 늘어난다). 초과하면 `429 iap_too_many`
+- DB(`iap_rate`, 017)에서 센다. 서버가 여러 대여도, Go판과 Java판이 섞여 있어도 한 사용자의 횟수는 하나다(#100). 초과하면 `429 iap_too_many`
+  - 창은 고정 1분이다. 첫 요청 때 시작하고, 1분이 지난 뒤 오는 요청이 새 창을 연다. 시각은 DB의 `now()`
+  - 세기는 한 문장이다: `INSERT … ON CONFLICT (user_key) DO UPDATE SET …(창이 지났으면 1, 아니면 +1) RETURNING hits`. 키는 사용자 번호 글자(BIGINT는 10진수, UUID는 소문자)
+  - 막힌 요청도 센다. 그 창 안에서 계속 보내면 계속 막힌다
+  - 셀 때 DB 오류면 그 요청은 실패한다(제한을 풀고 받지 않는다)
+  - 테이블은 `UNLOGGED`다. DB가 비정상 종료하면 횟수가 비고 복제본에는 없다. 잃어도 한 창 동안 제한이 풀릴 뿐이다
+  - 하루 넘게 안 쓴 줄은 보존 정리가 지운다
 - 순서: 요청 형식 검사(`400`)를 먼저 하고 그 뒤에 횟수를 센다. 형식이 틀린 요청은 횟수를 쓰지 않는다
 
 ### 2.5 DB 오류의 응답
@@ -558,7 +564,7 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 - 적용 여부는 번호(`version`)만 본다. 이름은 기록용이다
 - 구현이 달라도 같은 DB를 쓸 수 있으려면 이 기록 모양과 락 키를 따른다
 
-현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11), `011_ledger_fees`(장부 계정 `input_vat`, 보관 삭제 보류 칸, 보관 삭제 함수 교체, 5.10), `012_next_product`, `013_service_period`, `014_grants`(운영자 지급), `015_events`(권한 변경 이벤트, 14장. 테이블 둘, 트리거 셋, 함수 다섯), `016_webhooks`(웹훅 상태와 포기 기록, 14.7). 009~011은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다.
+현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11), `011_ledger_fees`(장부 계정 `input_vat`, 보관 삭제 보류 칸, 보관 삭제 함수 교체, 5.10), `012_next_product`, `013_service_period`, `014_grants`(운영자 지급), `015_events`(권한 변경 이벤트, 14장. 테이블 둘, 트리거 셋, 함수 다섯), `016_webhooks`(웹훅 상태와 포기 기록, 14.7), `017_rate`(제출 횟수, 2.4). 009~011은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다.
 
 근거: `migrate.go`, `users.go`, `migrations/`
 

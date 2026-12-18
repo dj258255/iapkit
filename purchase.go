@@ -76,36 +76,24 @@ func SandboxFromEnv() bool {
 }
 
 // iapSubmitLimit은 한 유저가 1분에 낼 수 있는 구매 제출 횟수다. 증거를 추측해 넣어 보는 것을 늦춘다.
-// 정상 사용은 구매·복원 때 몇 번뿐이다. 서버 한 대의 메모리에서만 센다.
+// 정상 사용은 구매·복원 때 몇 번뿐이다. DB(iap_rate, 017)에서 세므로 서버 수와 상관없다.
 const iapSubmitLimit = 30
 
-type iapHit struct {
-	window time.Time
-	count  int
-}
+// iapRateSQL은 이 유저의 이번 1분 창 횟수를 하나 올리고 올린 값을 준다. 창이 지났으면 1부터 다시 센다.
+// SET 안의 r.*는 바꾸기 전 값이다(두 CASE가 같은 옛 창을 본다)
+const iapRateSQL = `INSERT INTO iap_rate AS r (user_key, window_start, hits) VALUES ($1, now(), 1)
+ON CONFLICT (user_key) DO UPDATE SET
+	window_start = CASE WHEN r.window_start <= now() - interval '1 minute' THEN now() ELSE r.window_start END,
+	hits         = CASE WHEN r.window_start <= now() - interval '1 minute' THEN 1 ELSE r.hits + 1 END
+RETURNING hits`
 
-// iapAllow는 이 유저의 이번 제출을 받아도 되는지 알려 준다.
-func (s *Kit) iapAllow(user userID, now time.Time) bool {
-	s.iapMu.Lock()
-	defer s.iapMu.Unlock()
-	if s.iapHits == nil {
-		s.iapHits = map[userID]iapHit{}
+// iapAllow는 이 유저의 이번 제출을 받아도 되는지 알려 준다. DB 오류는 오류로 돌려준다(제한을 풀지 않는다).
+func (s *Kit) iapAllow(ctx context.Context, user userID) (bool, error) {
+	var hits int
+	if err := s.DB.QueryRow(ctx, iapRateSQL, user.String()).Scan(&hits); err != nil {
+		return false, err
 	}
-	// 맵이 커지면 1분이 지난 것만 지운다(전부 비우면 모든 유저의 횟수가 함께 풀린다)
-	if len(s.iapHits) > 10000 {
-		for u, h := range s.iapHits {
-			if now.Sub(h.window) >= time.Minute {
-				delete(s.iapHits, u)
-			}
-		}
-	}
-	h := s.iapHits[user]
-	if now.Sub(h.window) >= time.Minute {
-		h = iapHit{window: now}
-	}
-	h.count++
-	s.iapHits[user] = h
-	return h.count <= iapSubmitLimit
+	return hits <= iapSubmitLimit, nil
 }
 
 func (s *Kit) routeIAP(m *http.ServeMux) {
@@ -287,10 +275,12 @@ func (s *Kit) iapIntent(w http.ResponseWriter, r *http.Request) error {
 	if s.SalesPaused {
 		return apiError{409, "iap_sales_paused", s.IAPRules.message("iap_sales_paused")}
 	}
-	if !s.iapAllow(user, time.Now()) {
+	ctx := r.Context()
+	if ok, err := s.iapAllow(ctx, user); err != nil {
+		return err
+	} else if !ok {
 		return iapTooMany
 	}
-	ctx := r.Context()
 	tx, err := iapBegin(ctx, s.DB)
 	if err != nil {
 		return err
@@ -416,10 +406,12 @@ func (s *Kit) iapSubmit(w http.ResponseWriter, r *http.Request) error {
 	}
 	body.Target = asked0
 	targeted := s.IAPRules.TargetRequired
-	if !s.iapAllow(user, time.Now()) {
+	ctx := r.Context()
+	if ok, err := s.iapAllow(ctx, user); err != nil {
+		return err
+	} else if !ok {
 		return iapTooMany
 	}
-	ctx := r.Context()
 	route := store.Route()
 	noteSubmitRoute(ctx, route)
 
