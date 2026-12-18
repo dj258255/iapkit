@@ -73,6 +73,21 @@ func TestAppleLookup(t *testing.T) {
 	}
 }
 
+func TestAppleTransactionServicePeriod(t *testing.T) {
+	start := time.Date(2031, time.January, 1, 3, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 1, 0)
+	tx := &api.JWSTransaction{Type: api.AutoRenewable, PurchaseDate: start.UnixMilli(), ExpiresDate: end.UnixMilli()}
+	p := fromApple(tx)
+	if !p.ServicePeriodStart.Equal(start) || !p.ServicePeriodEnd.Equal(end) || !p.ExpiresAt.Equal(end) {
+		t.Fatalf("거래의 회계 기간이 다름: %+v", p)
+	}
+	tx.PurchaseDate = 0
+	p = fromApple(tx)
+	if !p.ServicePeriodStart.IsZero() || !p.ServicePeriodEnd.IsZero() || !p.ExpiresAt.Equal(end) {
+		t.Fatalf("불완전한 회계 기간이 현재 만료를 바꿈: %+v", p)
+	}
+}
+
 func TestAppleRevoked(t *testing.T) {
 	a := &Apple{api: fakeAppleAPI{tx: &api.JWSTransaction{TransactionID: "1", RevocationDate: 1_800_000_000_000}}}
 	p, err := a.Lookup(context.Background(), Ref{ID: "1"})

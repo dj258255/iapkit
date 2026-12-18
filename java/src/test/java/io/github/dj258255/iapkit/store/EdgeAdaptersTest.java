@@ -177,4 +177,45 @@ class EdgeAdaptersTest {
             else assertNull(p.priceChangeDeadline, c.name());
         }
     }
+
+    @Test
+    void appleServicePeriod() {
+        Instant start = Instant.parse("2031-01-01T03:00:00Z"), end = Instant.parse("2031-02-01T03:00:00Z");
+        JWSTransactionDecodedPayload t = new JWSTransactionDecodedPayload();
+        t.setRawType("Auto-Renewable Subscription");
+        t.setTransactionId("300");
+        t.setOriginalTransactionId("100");
+        t.setPurchaseDate(start.toEpochMilli());
+        t.setExpiresDate(end.toEpochMilli());
+        Purchase p = AppleIapStore.fromApple(t);
+        assertEquals(start, p.servicePeriodStart);
+        assertEquals(end, p.servicePeriodEnd);
+        assertEquals(end, p.expiresAt);
+        // 구매 시각이 없으면 불완전한 기간을 채우지 않고 현재 만료는 그대로 둔다
+        t.setPurchaseDate(null);
+        p = AppleIapStore.fromApple(t);
+        assertNull(p.servicePeriodStart);
+        assertNull(p.servicePeriodEnd);
+        assertEquals(end, p.expiresAt);
+    }
+
+    @Test
+    void googleOrderServicePeriod() {
+        var line = (java.util.function.BiFunction<String, String[], com.google.api.services.androidpublisher.model.LineItem>) (plan, times) ->
+                new com.google.api.services.androidpublisher.model.LineItem().setProductId("com.example.plus").setSubscriptionDetails(
+                        new com.google.api.services.androidpublisher.model.SubscriptionDetails().setBasePlanId(plan)
+                                .setServicePeriodStartTime(times[0]).setServicePeriodEndTime(times[1]));
+        String[] month = {"2031-01-01T03:00:00Z", "2031-02-01T03:00:00Z"};
+        var order = new com.google.api.services.androidpublisher.model.Order().setLineItems(List.of(
+                line.apply("year", new String[]{"2031-01-01T00:00:00Z", "2032-01-01T00:00:00Z"}), line.apply("month", month)));
+        Instant[] got = GoogleIapStore.orderServicePeriod(order, "com.example.plus", "month");
+        assertEquals(Instant.parse(month[0]), got[0]);
+        assertEquals(Instant.parse(month[1]), got[1]);
+        // 상품과 요금제가 같은 줄이 여럿이면 고르지 않는다
+        order.setLineItems(List.of(line.apply("month", month), line.apply("month", month)));
+        assertNull(GoogleIapStore.orderServicePeriod(order, "com.example.plus", "month")[0]);
+        // 시작일이 잘못되면 비운다
+        order.setLineItems(List.of(line.apply("month", new String[]{"invalid", month[1]})));
+        assertNull(GoogleIapStore.orderServicePeriod(order, "com.example.plus", "month")[0]);
+    }
 }

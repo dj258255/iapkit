@@ -59,7 +59,7 @@ const iapArchiveSettleDays = 5
 
 // 보관 테이블로 옮기는 칸. 원래 테이블에서 user_id만 뺀 것이다. 칸을 더하면 여기와 마이그레이션에도 더한다(TestIAPArchiveColumns)
 const (
-	iapArchivePurchaseCols     = "id, route, transaction_id, original_id, account_token, target, over_cap, refund_requested_at, refund_attempts, product_id, kind, env, state, purchased_at, revoked_at, confirmed_at, currency, price_milli, country, created_at, updated_at, order_id, offer_kind"
+	iapArchivePurchaseCols     = "id, route, transaction_id, original_id, account_token, target, over_cap, refund_requested_at, refund_attempts, product_id, kind, env, state, purchased_at, revoked_at, confirmed_at, currency, price_milli, country, created_at, updated_at, order_id, offer_kind, service_period_start, service_period_end"
 	iapArchiveSubscriptionCols = "id, route, original_id, product_id, plan_id, env, state, expires_at, grace_until, auto_renew, latest_transaction_id, created_at, updated_at, billing_retry, offer_kind, price_change, price_change_deadline, next_product_id"
 	iapArchiveNoticeCols       = "id, kind, template, template_version, params, env, dedupe_key, created_at, read_at"
 )

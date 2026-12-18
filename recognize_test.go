@@ -442,6 +442,42 @@ func TestLedgerServicePeriod(t *testing.T) {
 	}
 }
 
+// 스토어가 준 서비스 기간이 저장돼 있으면 추정보다 먼저 쓴다. 없으면(NULL) 예전 추정으로 돌아간다
+func TestLedgerServicePeriodReported(t *testing.T) {
+	e := newLedgerEnv(t, "2033-06-01 00:00")
+	e.plan("ledger.monthly", "month")
+	// 결제 재시도로 다음 거래가 20일 늦게 들어온 구독: 추정은 달력 계산의 끝(2/10)이다
+	e.buy(lb{txn: "rep-1", original: "rep", at: "2031-01-10 10:00"})
+	e.buy(lb{txn: "rep-2", original: "rep", at: "2031-03-02 10:00"})
+	e.sub("rep", "ledger.monthly", "2031-04-02 10:00", "", "rep-2")
+	day := func(t time.Time) string { return iapCivilDate(t, ledgerSeoul).Format("2006-01-02") }
+	check := func(txn, start, end, source string) {
+		t.Helper()
+		sp, err := e.k.iapServicePeriod(e.ctx, e.db, "apple", txn)
+		if err != nil || day(sp.Start) != start || day(sp.End) != end || sp.Source != source {
+			t.Fatalf("%s: %s~%s(%s) %v, 기대 %s~%s(%s)", txn, day(sp.Start), day(sp.End), sp.Source, err, start, end, source)
+		}
+	}
+	check("rep-1", "2031-01-10", "2031-02-10", "plan")
+	// 스토어가 준 기간이 있으면 그것이 먼저다(시작과 끝 모두)
+	if _, err := e.db.Exec(e.ctx, `UPDATE iap_purchases SET service_period_start=$1, service_period_end=$2 WHERE transaction_id='rep-1'`,
+		kst("2031-01-11 10:00"), kst("2031-03-02 10:00")); err != nil {
+		t.Fatal(err)
+	}
+	check("rep-1", "2031-01-11", "2031-03-02", "reported")
+	// 마지막 거래도 스토어 만료(4/2) 대신 저장된 기간을 쓴다
+	if _, err := e.db.Exec(e.ctx, `UPDATE iap_purchases SET service_period_start=$1, service_period_end=$2 WHERE transaction_id='rep-2'`,
+		kst("2031-03-02 10:00"), kst("2031-04-01 10:00")); err != nil {
+		t.Fatal(err)
+	}
+	check("rep-2", "2031-03-02", "2031-04-01", "reported")
+	// 저장된 기간이 비면(NULL) 예전 추정으로 돌아간다
+	if _, err := e.db.Exec(e.ctx, `UPDATE iap_purchases SET service_period_start=NULL, service_period_end=NULL WHERE transaction_id='rep-2'`); err != nil {
+		t.Fatal(err)
+	}
+	check("rep-2", "2031-03-02", "2031-04-02", "store")
+}
+
 // 인식 분개: 끝난 달만, 날짜 수 배분, 다음 갱신으로 끝이 당겨지면 다음 달에 차액, 멱등, 정기 처리 단계에서도 돈다
 func TestLedgerRecognitionPosting(t *testing.T) {
 	e := newLedgerEnv(t, "2031-04-15 12:00")

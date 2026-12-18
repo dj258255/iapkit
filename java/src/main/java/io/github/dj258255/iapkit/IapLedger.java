@@ -209,19 +209,24 @@ public class IapLedger {
         String account = isUuid(p.accountToken) ? p.accountToken : "";
         String key = transactionKey(kind, p);
         String order = orderId(kind, p);
+        // 스토어가 준 서비스 기간은 구독 거래만, 두 시각이 모두 있고 끝이 시작보다 늦을 때만 쓴다
+        boolean hasPeriod = kind == Kind.SUBSCRIPTION && p.servicePeriodStart != null && p.servicePeriodEnd != null && p.servicePeriodEnd.isAfter(p.servicePeriodStart);
+        Instant periodStart = hasPeriod ? p.servicePeriodStart : null, periodEnd = hasPeriod ? p.servicePeriodEnd : null;
         int n = named.update("""
                 INSERT INTO iap_purchases
-                (route,transaction_id,original_id,user_id,account_token,product_id,kind,env,state,purchased_at,currency,price_milli,country,confirmed_at,target,order_id,offer_kind)
+                (route,transaction_id,original_id,user_id,account_token,product_id,kind,env,state,purchased_at,currency,price_milli,country,confirmed_at,target,order_id,offer_kind,
+                 service_period_start,service_period_end)
                 VALUES(:route,:key,:orig,%USER%,nullif(:account,'')::uuid,:product,:kind,:env,'paid',:at,nullif(:currency,''),nullif(CAST(:price AS bigint),0),nullif(:country,''),
                   CASE WHEN :acked THEN now() END,
                   CASE WHEN :kind='product' AND (%NOUSER% OR :targeted) THEN NULL
                        WHEN :kind='product' THEN '' END,
-                  nullif(:order,''), nullif(CAST(:offer AS text),''))
+                  nullif(:order,''), nullif(CAST(:offer AS text),''), :pstart, :pend)
                 ON CONFLICT (route,transaction_id) DO NOTHING""".replace("%USER%", users.insertUserSql()).replace("%NOUSER%", users.noUserSql()),
                 p().addValue("route", p.route).addValue("key", key).addValue("orig", p.originalTransactionId).addValue("user", users.bindUser(user))
                         .addValue("account", account).addValue("product", p.productId).addValue("kind", kind.value()).addValue("env", p.env.value())
                         .addValue("at", ts(p.purchasedAt)).addValue("currency", p.currency).addValue("price", p.priceMilli).addValue("country", p.country)
-                        .addValue("acked", p.acknowledged).addValue("targeted", targeted).addValue("order", order).addValue("offer", p.offerKind));
+                        .addValue("acked", p.acknowledged).addValue("targeted", targeted).addValue("order", order).addValue("offer", p.offerKind)
+                        .addValue("pstart", ts(periodStart)).addValue("pend", ts(periodEnd)));
         if (n == 0 && !order.isEmpty()) {
             jdbc.update("UPDATE iap_purchases SET order_id=? WHERE route=? AND transaction_id=? AND order_id IS NULL", order, p.route, key);
         }
@@ -236,6 +241,11 @@ public class IapLedger {
         if (p.priceMilli > 0 && !p.currency.isEmpty()) {
             jdbc.update("UPDATE iap_purchases SET currency=?, price_milli=?, updated_at=now() WHERE route=? AND transaction_id=? AND price_milli IS NULL",
                     p.currency, p.priceMilli, p.route, key);
+        }
+        // 기간이 없던 거래를 스토어에서 다시 확인하면 한 번 채운다. 이미 기록한 기간은 보존한다
+        if (hasPeriod) {
+            jdbc.update("UPDATE iap_purchases SET service_period_start=?, service_period_end=? WHERE route=? AND transaction_id=? AND kind='subscription' AND service_period_start IS NULL",
+                    ts(periodStart), ts(periodEnd), p.route, key);
         }
         return false;
     }
