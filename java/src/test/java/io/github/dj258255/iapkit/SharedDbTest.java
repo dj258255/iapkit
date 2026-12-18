@@ -65,4 +65,20 @@ class SharedDbTest extends IapTestBase {
         assertFalse(versions.isEmpty());
         for (int i = 0; i < versions.size(); i++) assertEquals(i + 1, versions.get(i));
     }
+
+    /** 제출 횟수는 DB(iap_rate) 한 곳에서 센다(#100). Go 서버가 이번 1분에 이미 30번 받았으면 Java 서버도 막는다 */
+    @Test
+    void submitLimitIsSharedWithGo() {
+        long user = 900_000_000L + (System.nanoTime() % 1_000_000);
+        long other = user + 1;
+        // Go판 purchase.go의 iapRateSQL이 30번 센 뒤 남기는 줄과 같다(키는 10진수 글자)
+        jdbc.update("INSERT INTO iap_rate(user_key, window_start, hits) VALUES (?, now(), ?) ON CONFLICT (user_key) DO UPDATE SET window_start = now(), hits = EXCLUDED.hits",
+                Long.toString(user), IapService.SUBMIT_LIMIT);
+        assertFalse(service.allow(user), "Go가 한도를 다 쓴 사용자를 Java가 받았다");
+        assertTrue(service.allow(other), "다른 사용자까지 막았다");
+        // 창이 지나면 다시 1부터
+        jdbc.update("UPDATE iap_rate SET window_start = now() - interval '2 minutes' WHERE user_key = ?", Long.toString(user));
+        assertTrue(service.allow(user), "1분이 지났는데 막았다");
+        assertEquals(1, jdbc.queryForObject("SELECT hits FROM iap_rate WHERE user_key = ?", Integer.class, Long.toString(user)));
+    }
 }

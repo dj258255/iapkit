@@ -194,6 +194,10 @@ func (s *Kit) iapPurgeOldRecords(ctx context.Context, force bool) (iapPurged, er
 	} else if n > 0 {
 		log.Printf("iap purge: webhook failures=%d (older than %d days)", n, webhookFailedKeepDays)
 	}
+	// 제출 횟수: 하루 넘게 안 쓴 줄(창이 한참 지나 다음 제출이 어차피 1부터 센다)
+	if _, err := s.DB.Exec(ctx, `DELETE FROM iap_rate WHERE window_start < now() - interval '1 day'`); err != nil {
+		return out, err
+	}
 	if out != (iapPurged{Events: out.Events}) {
 		// 번호는 남기지 않는다. 몇 줄을 지웠는지만 적는다
 		log.Printf("iap purge: purchases=%d subscriptions=%d notices=%d notifications=%d extensions=%d (older than %d years, detached from accounts)",

@@ -556,9 +556,47 @@ func TestIAPSubmitLimit(t *testing.T) {
 	if code, _ := e.submit(other, "google", e.oneTime, "없는 토큰", false); code != 404 {
 		t.Fatalf("다른 유저: %d", code)
 	}
-	// 1분이 지나면 다시 받는다
-	if !e.srv.iapAllow(intUser(id), time.Now().Add(2*time.Minute)) {
-		t.Fatal("1분 뒤에도 막힘")
+	// 1분이 지나면 다시 받는다(창 시작을 2분 앞으로 옮긴다)
+	if _, err := e.db.Exec(e.ctx, `UPDATE iap_rate SET window_start = window_start - interval '2 minutes' WHERE user_key = $1`, strconv.FormatInt(id, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := e.submit(token, "google", e.oneTime, "없는 토큰", false); code != 404 {
+		t.Fatalf("1분 뒤에도 막힘: %d", code)
+	}
+}
+
+// 서버가 여러 대여도 한 사용자의 횟수는 하나다(#100): 같은 DB를 쓰는 Kit 셋이 동시에 받아도 합쳐 30번까지
+func TestIAPSubmitLimitShared(t *testing.T) {
+	e := newIAPEnv(t)
+	token, id := e.user()
+	servers := []*Kit{e.srv, New(e.db, e.srv.IAP, e.srv.IAPRules, false), New(e.db, e.srv.IAP, e.srv.IAPRules, false)}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	codes := map[int]int{}
+	for i := range 3 * 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ok, err := servers[i%3].iapAllow(e.ctx, intUser(id))
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err != nil:
+				codes[500]++
+			case ok:
+				codes[200]++
+			default:
+				codes[429]++
+			}
+		}()
+	}
+	wg.Wait()
+	if codes[200] != iapSubmitLimit || codes[429] != 60-iapSubmitLimit || codes[500] != 0 {
+		t.Fatalf("받음 %d, 막음 %d, 오류 %d(기대 %d/%d/0)", codes[200], codes[429], codes[500], iapSubmitLimit, 60-iapSubmitLimit)
+	}
+	// 다른 Kit으로 들어온 HTTP 요청도 같은 횟수를 본다
+	if code, b := e.submit(token, "google", e.oneTime, "없는 토큰", false); code != 429 {
+		t.Fatalf("한도를 다 쓴 뒤 제출 %d %v", code, b)
 	}
 }
 

@@ -20,7 +20,6 @@ import io.github.dj258255.iapkit.store.StoreException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,7 +61,6 @@ public class IapService {
     /** 운영 지표(이슈 #52). 자동 설정이 채운다. 없으면 아무 일도 하지 않는다 */
     volatile IapMetrics metrics = IapMetrics.NOOP;
 
-    private final Map<Object, long[]> hits = new HashMap<>(); // user → {창 시작 ms, 횟수}
 
     public IapService(IapLedger ledger, TransactionTemplate tx, IapRules rules, IapProperties props, Map<String, IapStore> stores, ObjectMapper json) {
         this.ledger = ledger;
@@ -92,13 +90,18 @@ public class IapService {
 
     // ---- 제한 ----
 
-    synchronized boolean allow(Object user, long nowMs) {
-        if (hits.size() > 10000) hits.values().removeIf(h -> nowMs - h[0] >= 60_000);
-        long[] h = hits.get(user);
-        if (h == null || nowMs - h[0] >= 60_000) h = new long[] {nowMs, 0};
-        h[1]++;
-        hits.put(user, h);
-        return h[1] <= SUBMIT_LIMIT;
+    // 이 유저의 이번 1분 창 횟수를 하나 올리고 올린 값을 본다(iap_rate, 017). DB에서 세므로 서버 수와 상관없다(spec.md 3장, #100).
+    // SET 안의 r.*는 바꾸기 전 값이다. 번호는 글자로(BIGINT는 10진수, UUID는 소문자) Go판과 같은 키를 쓴다
+    static final String RATE_SQL = """
+            INSERT INTO iap_rate AS r (user_key, window_start, hits) VALUES (?, now(), 1)
+            ON CONFLICT (user_key) DO UPDATE SET
+                window_start = CASE WHEN r.window_start <= now() - interval '1 minute' THEN now() ELSE r.window_start END,
+                hits         = CASE WHEN r.window_start <= now() - interval '1 minute' THEN 1 ELSE r.hits + 1 END
+            RETURNING hits""";
+
+    boolean allow(Object user) {
+        Integer hits = ledger.jdbc.queryForObject(RATE_SQL, Integer.class, String.valueOf(user).toLowerCase(java.util.Locale.ROOT));
+        return hits != null && hits <= SUBMIT_LIMIT;
     }
 
     // ---- 트랜잭션 ----
@@ -219,7 +222,7 @@ public class IapService {
         String target = rules.target(body.target());
         if (target == null || (rules.targetRequired() && target.isEmpty()) || units < 1 || (rules.cap() > 0 && units > rules.cap())) throw bad();
         if (props.isSalesPaused()) throw keyed(409, "iap_sales_paused", "iap_sales_paused");
-        if (!allow(user, System.currentTimeMillis())) throw tooMany();
+        if (!allow(user)) throw tooMany();
         return inTx(() -> {
             ledger.lockUser(user);
             int paid = ledger.targetPaid(user, target);
@@ -272,7 +275,7 @@ public class IapService {
             throw bad();
         }
         final boolean targeted = rules.targetRequired();
-        if (!allow(user, System.currentTimeMillis())) throw tooMany();
+        if (!allow(user)) throw tooMany();
         final String route = store.route();
 
         // 1. 우리 테이블로 상품 종류를 정한다

@@ -62,7 +62,6 @@ type Kit struct {
 	ledgerClock     func() time.Time // 장부가 보는 지금 시각. nil이면 time.Now(시험이 끝난 달을 정하려고 바꾼다)
 
 	iapMu             sync.Mutex
-	iapHits           map[userID]iapHit
 	iapRenewalAt      time.Time                                             // 갱신 예정 고지를 마지막으로 찾은 때
 	iapCatchUpAt      map[iap.Route]time.Time                               // 경로마다 스토어 목록으로 메우기를 마지막으로 돌린 때
 	iapLoggedAt       time.Time                                             // 대조 요약 로그를 마지막으로 남긴 때
