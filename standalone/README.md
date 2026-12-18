@@ -39,7 +39,7 @@ curl -s localhost:8080/v1/users/7/spend -H "$S" -d '{"amount":60,"key":"order-1"
 docker compose -f standalone/docker-compose.yaml down -v
 ```
 
-비밀 없이 부르면 401이다. 운영자 경로(`/admin/iap/stats`)는 `X-Iapkit-Admin-Secret` 헤더로만 열린다.
+비밀 없이 부르면 401이다. 부르는 서비스마다 키를 따로 주려면 `docker compose -f standalone/docker-compose.yaml run --rm server keys add <이름>`(바꾸는 법은 [`docs/standalone.md`](../docs/standalone.md#서비스-키-바꾸기)). 운영자 경로(`/admin/iap/stats`)는 `X-Iapkit-Admin-Secret` 헤더로만 열린다.
 
 ## 진짜 스토어로 켜기
 

@@ -2,7 +2,8 @@
 // 이 서버는 Go·Java가 아닌 앱 서버(Node, Python 등)를 위한 선택 사항이다(docs/standalone.md).
 // 읽는 순서: build(조립) → gate(인증) → 앱 서버 경로(entitlements, units, spend) → main.go(켜기).
 //
-// 인증은 두 겹이 아니라 한 곳(gate)에 모았다. 스토어가 부르는 알림 주소와 /healthz를 뺀 모든 경로는 공유 비밀 헤더가 맞아야 한다.
+// 인증은 두 겹이 아니라 한 곳(gate)에 모았다. 스토어가 부르는 알림 주소와 /healthz를 뺀 모든 경로는 서비스 키 헤더가 맞아야 한다.
+// 서비스 키는 keys.go(여러 키를 함께 받아 끊김 없이 바꾼다. 환경 변수 공유 비밀은 이름이 "env"인 키다).
 // 알림 주소는 키트가 스토어의 서명(애플), OIDC 토큰(구글)으로 확인한다.
 package main
 
@@ -12,6 +13,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,7 +27,7 @@ import (
 )
 
 const (
-	// 앱 서버가 모든 요청에 붙이는 헤더. 값은 환경 변수 IAPKIT_SHARED_SECRET
+	// 앱 서버가 모든 요청에 붙이는 헤더. 값은 서비스 키(keys.go) 또는 환경 변수 IAPKIT_SHARED_SECRET
 	headerSecret = "X-Iapkit-Secret"
 	// 키트 경로(/iap/*)에서 사용자를 가리키는 헤더. 앱 서버가 자기 로그인을 확인한 뒤 정해서 넘긴다
 	headerUser = "X-Iapkit-User"
@@ -38,16 +40,20 @@ const (
 
 // config는 환경 변수에서 읽은 값이다. 시험에서는 직접 채운다.
 type config struct {
-	Secret      string // 필수. 앱 서버와 나눈 공유 비밀
+	Secret      string // 앱 서버와 나눈 공유 비밀(키 이름 "env"). 서비스 키 테이블에 쓸 수 있는 키가 있으면 비워도 된다
 	AdminSecret string // 없으면 운영자 경로는 404
 	Fake        bool   // 가짜 스토어. 명시적으로 켠 때만
 	Sandbox     bool
 	Catalog     iapkit.Catalog
 }
 
-func (c config) validate(realStores int) error {
-	if len(c.Secret) < minSecretLen {
-		return errors.New("IAPKIT_SHARED_SECRET이 필요하다(" + strconv.Itoa(minSecretLen) + "자 이상). 예: openssl rand -hex 32")
+// validate는 설정을 본다. dbKeys는 서비스 키 테이블에서 지금 쓸 수 있는 키 수다.
+func (c config) validate(realStores, dbKeys int) error {
+	if c.Secret == "" && dbKeys == 0 {
+		return errors.New("서비스 키가 없다. `iapkit-server keys add <이름>`으로 만들거나 IAPKIT_SHARED_SECRET(" + strconv.Itoa(minSecretLen) + "자 이상, 예: openssl rand -hex 32)을 준다")
+	}
+	if c.Secret != "" && len(c.Secret) < minSecretLen {
+		return errors.New("IAPKIT_SHARED_SECRET은 " + strconv.Itoa(minSecretLen) + "자 이상")
 	}
 	if c.AdminSecret != "" {
 		if len(c.AdminSecret) < minSecretLen {
@@ -70,7 +76,14 @@ func (c config) validate(realStores int) error {
 // build는 사용자 테이블과 앱 서버용 테이블을 만들고 키트를 붙인 서버를 돌려준다.
 // 순서: 사용자 테이블 → Migrate → Seed → New → Routes.
 func build(ctx context.Context, db *pgxpool.Pool, cfg config, stores map[iap.Route]iap.Store) (http.Handler, *iapkit.Kit, error) {
-	if err := cfg.validate(len(realOnly(cfg, stores))); err != nil {
+	if err := ensureKeysTable(ctx, db); err != nil {
+		return nil, nil, err
+	}
+	dbKeys, err := countUsableKeys(ctx, db)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := cfg.validate(len(realOnly(cfg, stores)), dbKeys); err != nil {
 		return nil, nil, err
 	}
 	// 사용자 테이블. 사용자 번호는 앱 서버가 정한다. 여기서는 번호만 저장한다
@@ -113,7 +126,7 @@ func build(ctx context.Context, db *pgxpool.Pool, cfg config, stores map[iap.Rou
 			mux.HandleFunc("POST /dev/fake-purchase", devFakePurchase(f))
 		}
 	}
-	return gate(mux, cfg), kit, nil
+	return gate(mux, cfg, newKeyring(db, cfg.Secret)), kit, nil
 }
 
 // realOnly는 가짜가 아닌 스토어만 골라 준다(가짜 모드에서 진짜 스토어가 섞였는지 보려고).
@@ -143,25 +156,53 @@ func isPublic(p string, cfg config) bool {
 // gate는 모든 요청의 맨 앞에서 인증한다. 새 경로를 붙여도 기본은 막힘이다(허용 목록 방식).
 //   - isPublic: 통과
 //   - /admin/*: 운영자 비밀. 설정이 없거나 틀리면 없는 경로처럼 404(키트의 규칙과 같다)
-//   - 그 밖: 공유 비밀. 틀리면 401
-func gate(next http.Handler, cfg config) http.Handler {
+//   - 그 밖: 서비스 키. 틀리거나 만료됐으면 401. 키를 찾다가 DB 오류가 나면 503(키가 맞는 요청을 401로 돌려보내지 않으려고)
+//
+// 인증한 요청은 한 줄씩 로그를 남긴다: 방법, 경로, 응답 코드, 걸린 시간, 키 이름. 키 이름으로 어느 서비스가 불렀는지,
+// 옛 키를 아직 쓰는 곳이 있는지 안다. 키 원문과 요청 본문은 남기지 않는다.
+func gate(next http.Handler, cfg config, keys *keyring) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
+		who := "-"
 		switch {
 		case isPublic(p, cfg):
+			next.ServeHTTP(w, r)
+			return
 		case strings.HasPrefix(p, "/admin/"):
 			if cfg.AdminSecret == "" || !secretEq(r.Header.Get(headerAdmin), cfg.AdminSecret) {
 				http.NotFound(w, r)
 				return
 			}
+			who = "admin"
 		default:
-			if !secretEq(r.Header.Get(headerSecret), cfg.Secret) {
+			name, ok, err := keys.lookup(r.Context(), r.Header.Get(headerSecret))
+			if err != nil {
+				log.Printf("서비스 키 조회 실패: %v", err)
+				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "iap_busy"})
+				return
+			}
+			if !ok {
 				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 				return
 			}
+			who = name
 		}
-		next.ServeHTTP(w, r)
+		start := time.Now()
+		rec := &statusWriter{ResponseWriter: w, code: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		log.Printf("%s %s %d %dms key=%s", r.Method, p, rec.code, time.Since(start).Milliseconds(), who)
 	})
+}
+
+// statusWriter는 응답 코드를 기억한다(요청 로그용).
+type statusWriter struct {
+	http.ResponseWriter
+	code int
+}
+
+func (s *statusWriter) WriteHeader(code int) {
+	s.code = code
+	s.ResponseWriter.WriteHeader(code)
 }
 
 // secretEq는 길이를 드러내지 않고 같은 시간에 비교한다.
