@@ -56,7 +56,7 @@ class UuidMigrationTest {
                 assertTrue(a[i].matches("\\s+user_id\\s+BIGINT\\b.*") && b[i].equals(a[i].replaceFirst("BIGINT", "UUID")), "바뀐 줄이 user_id 칸이 아니다: " + a[i]);
             }
         }
-        assertEquals(6, changed, "user_id 칸 6개(account_tokens, reservations, purchases, subscriptions, notices, grants)");
+        assertEquals(9, changed, "user_id 칸 9개(account_tokens, reservations, purchases, subscriptions, notices, grants, payments, billing_keys, consents)");
     }
 
     @Test

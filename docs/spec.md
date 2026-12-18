@@ -584,7 +584,7 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 - 적용 여부는 번호(`version`)만 본다. 이름은 기록용이다
 - 구현이 달라도 같은 DB를 쓸 수 있으려면 이 기록 모양과 락 키를 따른다
 
-현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11), `011_ledger_fees`(장부 계정 `input_vat`, 보관 삭제 보류 칸, 보관 삭제 함수 교체, 5.10), `012_next_product`, `013_service_period`, `014_grants`(운영자 지급), `015_events`(권한 변경 이벤트, 14장. 테이블 둘, 트리거 셋, 함수 다섯), `016_webhooks`(웹훅 상태와 포기 기록, 14.7), `017_rate`(제출 횟수, 2.4), `018_event_request_id`(이벤트의 요청 ID, 2.6). 009~011은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다.
+현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11), `011_ledger_fees`(장부 계정 `input_vat`, 보관 삭제 보류 칸, 보관 삭제 함수 교체, 5.10), `012_next_product`, `013_service_period`, `014_grants`(운영자 지급), `015_events`(권한 변경 이벤트, 14장. 테이블 둘, 트리거 셋, 함수 다섯), `016_webhooks`(웹훅 상태와 포기 기록, 14.7), `017_rate`(제출 횟수, 2.4), `018_event_request_id`(이벤트의 요청 ID, 2.6), `019_web_payments`(스토어 밖 결제 테이블 7개, 16장. 아직 쓰는 코드가 없다). 009~011은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다.
 
 근거: `migrate.go`, `users.go`, `migrations/`
 
@@ -873,6 +873,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | 15 | 구독 기간 연장(008) | `POST /admin/iap/extend`, `iap.Extender`(애플 갱신일 연장, 구글 `subscriptionsv2.defer`) | 없음. `iap_extensions` 테이블만 생긴다 | Java판으로는 장애 보상 연장을 스토어 콘솔이나 API로 직접 해야 한다 |
 | 17 | 운영자 지급(014) | `POST /admin/iap/users/{id}/grants`, `POST /admin/iap/grants/{id}/revoke`, `GET /admin/iap/grants`, `/iap/me`의 `grants` | 권한 계산(`entitlements`)만 지급을 함께 센다. 지급 경로와 `grants` 칸은 없다 | Java판으로 돌리는 앱에는 운영자가 SQL로 `iap_grants`에 줄을 넣어야 한다. 넣은 지급은 Java판 권한에도 반영된다 |
 | 18 | 권한 변경 이벤트(015, 016, 018) | 넣기(트리거), `Kit.Events`, `Kit.UserDeleted`, 만료(정기 대조), 정리(`Kit.EventKeep`), 웹훅(`Kit.Webhooks`) | 넣기는 같다(트리거). 만료와 정리는 정기 작업이 같은 DB 함수를 부른다(정리는 30일 고정). 꺼내 가기 API, `UserDeleted`, 웹훅, `EventPublisher`, 요청 ID(2.6, 이벤트의 `request_id`는 늘 `NULL`)는 없다(016 테이블만 생긴다). Kafka로 내려면 중계기 `iapkit-kafka-relay`를 띄운다 | Java판으로 돌리는 앱도 이벤트가 쌓인다. 꺼내 가려면 `iap_events`를 14.3의 SQL로 직접 읽는다 |
+| 19 | 스토어 밖 결제(019, 16장) | 구현 중(#106부터) | 없음. 테이블만 생긴다. Go판이 규격 시험을 통과한 뒤 따라간다 | Java판으로 돌리는 앱은 PG 결제를 받지 못한다 |
 | 16 | 회계 장부와 정산 대사(009, 010) | 정기 대조의 장부 단계, `/admin/iap/ledger/*`, `/admin/iap/recon/*`, `WithAccounting`, `Kit.AdminName` | 없음. 테이블만 생긴다(마이그레이션을 같이 쓴다) | Java판으로 돌리는 DB에는 분개가 적히지 않는다. 나중에 Go판으로 옮기면 첫 실행이 지금까지의 거래를 모두 채운다 |
 
 ### Java판이 README에서 직접 밝힌 것(위 표와 겹치지 않는 것)
@@ -1170,14 +1171,21 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | `deposit_due` | 입금 기한(가상 계좌) |
 | `check_after` | 이 시각이 지나면 대조 작업이 공급자에 다시 묻는다(16.9) |
 | `expires_at` | 대기·결과 모름이 끝나는 시각. 지나면 `expired` |
-| `purchase_id` | 결제가 끝나 원장에 넣은 줄(`iap_purchases.id`) |
-| 세금·위치·환율 칸 | 16.12. 5단계에 쓰지만 이 마이그레이션에서 만든다 |
+| `purchase_id` | 결제가 끝나 원장에 넣은 줄(`iap_purchases.id`). 외래 키가 없다(원장 줄은 분리 보관·보관 정리로 옮겨진다). `paid`·`partial_canceled`·`disputed`면 반드시 있다(CHECK) |
+| `method` | 결제 수단 종류(카드, 가상 계좌 등). 공급자 값을 그대로 |
+| `subscription_id`, `attempt` | 정기 결제 회차면 구독 번호(`iap_subscriptions.original_id`)와 몇 번째 시도인지 |
+| `fee_amount`, `settled_amount`, `settled_currency`, `fx_rate`, `fx_source`, `fx_at`, `settled_at` | 수수료와 정산. 정산 대사(#108)가 채운다 |
+| 세금·위치 칸 | 16.12. 5단계에 쓰지만 이 마이그레이션에서 만든다 |
 | `raw` | 마지막 조회 응답 원본(JSON). 결제 수단 식별자는 지우고 넣는다 |
 | `created_at`, `updated_at` | |
 
 - 인덱스: `(user_id, created_at)`, `(check_after) WHERE state IN ('pending','unknown','waiting_deposit')`, `(provider_key) WHERE provider_key IS NOT NULL`
 - 부분 유일: 한 사용자·한 상품·한 대상에 `pending`·`unknown`인 줄은 하나(결제창을 두 번 눌러 두 건이 진행되지 않게)
-- 취소 기록 `iap_payment_cancels`: 결제 하나에 여러 줄. `(payment_id, provider_cancel_key)` 유일, 금액, 사유, 시각. 부분 취소를 여러 번 해도 합이 `canceled_amount`다
+- 취소 기록 `iap_payment_cancels`: 결제 하나에 여러 줄. `(payment_id, provider_cancel_key)` 유일, 금액, 세액, 사유, 요청한 쪽(운영자 이름 또는 `provider`), 시각. 부분 취소를 여러 번 해도 합이 `canceled_amount`다. `canceled_amount`는 0 이상 `amount` 이하(CHECK)
+- 공급자 결제 키는 경로마다 유일(`(route, provider_key)`). 웹훅·돌아온 경로·대조가 같은 줄을 찾는다
+- 웹 가격표 `iap_web_prices`: `(route, product_id, currency)` 기본 키, 금액(최소 단위 정수), 판매 중 여부. 상품은 `iap_products`의 같은 `(route, product_id)`여야 한다(외래 키). PG 경로의 상품도 `iap_products`에 그 `route`로 넣는다
+- 키트가 갱신을 거는 구독의 일정 `iap_web_subscriptions`: `(route, original_id)`가 `iap_subscriptions`를 가리킨다. 빌링키, 주기(`period`), 회차, 다음 결제 시각, 재시도 수. 구독 줄이 지워지면 함께 지워진다
+- 계정을 지우면: 결제 시도·증적은 `user_id`가 `NULL`이 되어 남고, 빌링키는 지워지며, 갱신 일정은 빌링키를 잃어 멈춘다. 주인 없는 결제 시도·증적의 분리 보관과 보관 기간 정리는 쓰는 코드(#106)와 함께 더한다
 
 ### 16.4 결제 상태
 
@@ -1216,7 +1224,8 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 ### 16.6 정기 결제(빌링키, `state_owner = library`)
 
 - 등록: `POST /iap/web/billing/start` `{route, productId}` → 공급자의 빌링키 발급 창 정보. 돌아온 값으로 `POST /iap/web/billing/confirm` → 서버가 빌링키를 발급받아 저장하고 첫 회차를 결제한다
-  - 빌링키는 `iap_billing_keys`(사용자, 공급자, 빌링키, 카드 표시용 끝 4자리·발급사, 만든·지운 시각)에 둔다. 로그와 응답에 빌링키를 싣지 않는다
+  - 빌링키는 `iap_billing_keys`(사용자, 공급자, 고객 참조, 암호화한 빌링키, 키 ID, 카드 표시용 끝 4자리·발급사, 만든·지운 시각)에 둔다. AES-GCM으로 잠그고 키는 앱이 환경 변수로 준다. 키 ID를 함께 적어 키를 바꾸는 동안 옛 키로 잠근 줄도 읽는다. 로그와 응답에 빌링키를 싣지 않는다
+- 고객 참조(토스 `customerKey`)는 서버가 만든 값이다. 사용자 번호를 그대로 쓰지 않는다
 - 구독 줄: `iap_subscriptions`에 `route=<공급자>`, `original_id=<서버가 만든 구독 번호>`. 회차마다 `iap_payments`와 원장 줄이 하나씩 생긴다
 - 갱신: 정기 작업이 `expires_at - 갱신 앞당김`(기본 1일)이 지난 `paid`·`auto_renew` 구독에 결제를 건다. 멱등 키 `renew:<original_id>:<회차>`
   - 성공: 원장 줄, `expires_at`을 한 주기 늘림, 이벤트 `renew`
@@ -1237,7 +1246,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 ### 16.8 분쟁(차지백)
 
 - 상태: `disputed`. 분쟁 기록 `iap_payment_disputes`(결제, 공급자 분쟁 ID 유일, 상태 `open`·`won`·`lost`·`withdrawn`, 금액, 응답 기한, 열린·닫힌 시각). 한 결제에 분쟁이 여럿일 수 있다. 사기 조기 경고는 상태를 바꾸지 않고 기록과 경보만 한다
-- 권한: 열리면 정지(원장 줄 `state='disputed'`, 권한 계산에서 빠짐. 지금 원장 `state`의 CHECK는 `paid`·`revoked`뿐이라 #105 마이그레이션에서 `disputed`를 더한다. `Rules.KeepDuringDispute`로 유지할 수 있다) → 지면 `revoked` → 이기거나 철회되면 `paid`로 되돌린다. 늦게 이기는 경우가 있어 `revoked`에서 `paid`로 가는 전이를 닫지 않는다
+- 권한: 열리면 정지(원장 줄 `state='disputed'`, 권한 계산에서 빠짐. 지금 원장 `state`의 CHECK는 `paid`·`revoked`뿐이다. `disputed`는 분쟁을 구현할 때 이벤트 트리거(015)·회계 장부(009)와 함께 더한다(019에는 없다). `Rules.KeepDuringDispute`로 유지할 수 있다) → 지면 `revoked` → 이기거나 철회되면 `paid`로 되돌린다. 늦게 이기는 경우가 있어 `revoked`에서 `paid`로 가는 전이를 닫지 않는다
 - 이벤트: 열림 `dispute`, 이김·철회 `dispute_won`, 짐 `refund`
 - 증거 제출은 공급자 화면에서 한다. 키트는 응답 기한 경보만 낸다
 
@@ -1309,10 +1318,9 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 - 가상 계좌의 환불 계좌 받기, 입금 부족·초과 처리(상태와 기한만)
 - 지역별 결제 화면 판단, 세금 계산, 환율 환산
 
-### 16.18 열린 질문
+### 16.18 정한 것(2026-12-18)
 
-- 웹 가격표를 키트 테이블(`iap_web_prices`)로 둘지, 앱이 함수로 넘길지(`Rules.WebPrice`)
-- 빌링키 저장을 평문으로 둘지 앱이 준 키로 암호화할지(공급자 빌링키는 카드 번호가 아니지만 유출되면 결제를 걸 수 있다)
-- 토스 결제위젯(페이지에 UI를 넣는 방식)과 결제창(redirect) 중 기본을 무엇으로 할지
-- Java판이 이 장을 따라갈지, Go판만 할지(11장)
-
+- 웹 가격표는 키트 테이블(`iap_web_prices`)에 둔다. 운영자 화면에서 바꾸고 Go판·Java판이 같은 값을 읽는다
+- 빌링키는 앱이 준 키로 암호화해 둔다(16.6)
+- 토스 결제 화면의 기본은 결제창 redirect다. 결제위젯(페이지에 UI를 넣는 방식)은 앱이 고를 수 있지만 그 페이지의 스크립트 관리는 앱의 책임이다(16.17)
+- Go판을 먼저 만들고 규격 시험을 통과한 뒤 Java판이 따라간다. 그동안 11장 표에 "없음"으로 적는다. 마이그레이션은 처음부터 함께 쓴다

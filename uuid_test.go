@@ -72,8 +72,8 @@ func TestMigrateUserIDColumnType(t *testing.T) {
 			}
 			n++
 		}
-		if n != 6 {
-			t.Errorf("%s: user_id 칸 %d개, 6개여야 한다", name, n)
+		if n != 9 { // 019가 셋을 더함
+			t.Errorf("%s: user_id 칸 %d개, 9개여야 한다", name, n)
 		}
 	}
 	check("기본", newIAPEnv(t), "bigint")
