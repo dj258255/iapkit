@@ -131,6 +131,7 @@ func (s *Kit) routeIAP(m *http.ServeMux) {
 	m.HandleFunc("GET /admin/iap/ledger/health", s.wrap(s.iapAdminLedgerHealth))
 	s.routeIAPLedger(m) // 장부 조회·마감·조정(admin_journal.go)
 	s.routeIAPRecon(m)  // 정산 보고서 대사(recon.go)
+	s.routeGrants(m)    // 운영자 지급(grants.go)
 	m.HandleFunc("POST /iap/intent/release", s.wrap(s.iapRelease))
 }
 
@@ -225,9 +226,10 @@ func (s *Kit) iapMe(w http.ResponseWriter, r *http.Request) error {
 }
 
 // iapStatus는 지금 가진 것을 테이블에서 계산한다. 따로 저장한 값이 없다(D5).
-//   - entitlements: 지금 유효한 구독이 주는 권한 이름 목록(예: ["plus"] 또는 [])
+//   - entitlements: 지금 유효한 구독과 운영자 지급이 주는 권한 이름 목록(예: ["plus"] 또는 [])
 //   - unitsByTarget: 대상마다 산 수량(예: {"2026": 2}). 산 것이 없는 대상은 없다. 수량은 capPerTarget을 넘지 않는다
 //   - capPerTarget: 대상 하나의 상한. 0이면 상한이 없다
+//   - grants: 지금 유효한 운영자 지급(grants.go). [{"entitlement","expiresAt"(null이면 기한 없음),"grantedAt"}]
 func (s *Kit) iapStatus(ctx context.Context, user userID) (map[string]any, error) {
 	entitlements, units, err := iapEntitlements(ctx, s.DB, user, s.IAPSandbox, s.IAPRules.Cap)
 	if err != nil {
@@ -237,7 +239,11 @@ func (s *Kit) iapStatus(ctx context.Context, user userID) (map[string]any, error
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"entitlements": entitlements, "unitsByTarget": units, "capPerTarget": s.IAPRules.Cap, "subscription": sub}, nil
+	grants, err := iapUserGrants(ctx, s.DB, user)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"entitlements": entitlements, "unitsByTarget": units, "capPerTarget": s.IAPRules.Cap, "subscription": sub, "grants": grants}, nil
 }
 
 // iapIntent는 한 번 사는 상품의 결제를 시작하기 직전에 부른다(D1). 결제 의도를 남기고, 스토어에 넘길 계정 연결 값을 준다.

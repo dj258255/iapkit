@@ -93,6 +93,36 @@ void main() {
     expect(e.has('pro'), isTrue);
   });
 
+  test('운영자 지급: 서버가 준 지급을 읽고, 오프라인에서는 지급의 기한까지 권한을 믿는다', () async {
+    final e = EntitlementStore.instance;
+    final ended = {'route': 'google', 'productId': 'pro', 'state': 'inactive', 'active': false, 'autoRenew': false, 'expiresAt': '2000-01-01T00:00:00Z'};
+    // 끝난 구독이 있어도 기한 없는 지급이 있으면 권한을 끄지 않는다
+    e.apply({'entitlements': ['pro'], 'subscription': ended, 'grants': [{'entitlement': 'pro', 'expiresAt': null, 'grantedAt': '2026-12-18T00:00:00Z'}, 'x']}, save: false);
+    expect((e.grants.length, e.grantFor('pro')?.expiresAt, e.grantFor('plus')), (1, null, null));
+    e.expireIfStale();
+    expect(e.has('pro'), isTrue);
+    // 기한이 남은 지급, 지난 지급
+    e.apply({'entitlements': ['pro'], 'subscription': null, 'grants': [{'entitlement': 'pro', 'expiresAt': '2999-01-01T00:00:00Z'}]}, save: false);
+    e.expireIfStale();
+    expect(e.has('pro'), isTrue);
+    e.apply({'entitlements': ['pro'], 'subscription': null, 'grants': [{'entitlement': 'pro', 'expiresAt': '2000-01-01T00:00:00Z'}]}, save: false);
+    e.expireIfStale();
+    expect(e.has('pro'), isFalse, reason: '지급만 있었고 기한이 지났다');
+    // 기기에 저장했다가 다시 읽는다
+    e.apply({'entitlements': ['pro'], 'subscription': null, 'grants': [{'entitlement': 'pro', 'expiresAt': null}]});
+    await Future<void>.delayed(Duration.zero);
+    e
+      ..entitlements = const {}
+      ..grants = const [];
+    await e.restore();
+    expect((e.has('pro'), e.grantFor('pro') != null), (true, true));
+    // 옛 서버는 grants를 주지 않는다: 그대로 둔다. 로그아웃하면 비운다
+    e.apply({'entitlements': ['pro']}, save: false);
+    expect(e.grants.length, 1);
+    await e.clear();
+    expect(e.grants, isEmpty);
+  });
+
   test('거래를 끝내도 되는 때', () {
     expect(iapShouldFinish(status: 200), isTrue);
     expect(iapShouldFinish(status: 409, code: 'iap_cap_full'), isTrue);

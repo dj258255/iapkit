@@ -172,8 +172,8 @@ func TestMigrationsUserIDColumnsRender(t *testing.T) {
 			}
 		}
 	}
-	if total != 5 {
-		t.Errorf("user_id 칸 정의 %d개, 5개여야 한다(칸을 늘렸으면 이 숫자와 TestMigrateUserIDColumnType을 함께 고친다)", total)
+	if total != 6 {
+		t.Errorf("user_id 칸 정의 %d개, 6개여야 한다(칸을 늘렸으면 이 숫자와 TestMigrateUserIDColumnType을 함께 고친다)", total)
 	}
 }
 

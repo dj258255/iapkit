@@ -98,16 +98,20 @@ public class IapLedger {
         return n == null ? 0 : n;
     }
 
-    /** 지금 유효한 구독이 주는 권한 이름(이름순, 중복 없음). 유효 = 결제됨 + 만료 전이거나 유예 안(Go iapEntitlements의 앞 절반) */
+    /** 지금 유효한 구독과 운영자 지급(iap_grants)이 주는 권한 이름(이름순, 중복 없음). 구독의 유효 = 결제됨 + 만료 전이거나 유예 안,
+     *  지급의 유효 = 회수되지 않음 + 기한 없음이거나 기한 전(Go iapEntitlements의 앞 절반) */
     public List<String> entitlements(long userId) { return entitlements((Object) userId); }
 
     /** 사용자 번호의 종류는 {@link #lockUser(Object)}와 같다 */
     public List<String> entitlements(Object userId) {
         Object user = users.userOf(userId);
         return jdbc.queryForList("""
-                SELECT DISTINCT p.entitlement FROM iap_subscriptions s JOIN iap_products p ON p.route=s.route AND p.product_id=s.product_id
+                SELECT p.entitlement FROM iap_subscriptions s JOIN iap_products p ON p.route=s.route AND p.product_id=s.product_id
                 WHERE s.user_id=? AND s.state='paid' AND p.entitlement IS NOT NULL AND (? OR s.env='production')
-                  AND (s.expires_at > now() OR s.grace_until > now()) ORDER BY 1""", String.class, user, allowSandbox);
+                  AND (s.expires_at > now() OR s.grace_until > now())
+                UNION
+                SELECT g.entitlement FROM iap_grants g WHERE g.user_id=? AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at > now())
+                ORDER BY 1""", String.class, user, allowSandbox, user);
     }
 
     // ---- 키트 내부 ----

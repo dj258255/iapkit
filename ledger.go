@@ -42,7 +42,7 @@ func (s *Kit) Units(ctx context.Context, tx pgx.Tx, user any, target string) (in
 	return iapTargetPaid(ctx, tx, u, target, s.IAPSandbox)
 }
 
-// Entitlements는 지금 유효한 구독이 주는 권한 이름 목록이다(GET /iap/me의 entitlements와 같다).
+// Entitlements는 지금 유효한 구독과 운영자 지급(grants.go)이 주는 권한 이름 목록이다(GET /iap/me의 entitlements와 같다).
 // 서버에서 기능을 막을 때 쓴다. 앱이 보낸 값이 아니라 원장을 본다.
 func (s *Kit) Entitlements(ctx context.Context, user any) ([]string, error) {
 	u, err := s.userOf(user)

@@ -63,6 +63,7 @@ func (s *Kit) iapAdminUser(w http.ResponseWriter, r *http.Request) error {
 			   OR (n.route, n.target_id) IN (SELECT route, transaction_id FROM iap_purchases WHERE user_id=$1)
 			ORDER BY n.received_at DESC LIMIT 50`,
 		"notices": `SELECT kind, template, env, created_at, read_at FROM iap_notices WHERE user_id=$1 ORDER BY created_at DESC LIMIT 100`,
+		"grants":  `SELECT ` + iapGrantCols + `, (` + iapGrantActive + `) AS active FROM iap_grants g WHERE g.user_id=$1 ORDER BY g.created_at DESC, g.id DESC LIMIT 100`,
 	} {
 		rows, err := iapAdminRows(ctx, s.DB, sql, user)
 		if err != nil {

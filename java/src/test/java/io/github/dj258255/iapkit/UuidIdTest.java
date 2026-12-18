@@ -117,11 +117,11 @@ class UuidIdTest {
         List<String> types = jdbc.queryForList("""
                 SELECT data_type FROM information_schema.columns
                 WHERE table_schema=current_schema() AND column_name='user_id' AND table_name LIKE 'iap\\_%'""", String.class);
-        assertEquals(5, types.size());
+        assertEquals(6, types.size());
         for (String t : types) assertEquals("uuid", t);
         // 다른 BIGINT 칸(금액)은 그대로다
         assertEquals("bigint", jdbc.queryForObject("SELECT data_type FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='iap_purchases' AND column_name='price_milli'", String.class));
-        assertEquals(List.of("001_iap.sql", "002_notices.sql", "003_plans.sql", "004_intents.sql", "005_order_id.sql", "006_subscription_edge_cases.sql", "007_withdrawn_archive.sql", "008_extensions.sql", "009_ledger.sql", "010_recon.sql", "011_ledger_fees.sql", "012_next_product.sql", "013_service_period.sql"),
+        assertEquals(List.of("001_iap.sql", "002_notices.sql", "003_plans.sql", "004_intents.sql", "005_order_id.sql", "006_subscription_edge_cases.sql", "007_withdrawn_archive.sql", "008_extensions.sql", "009_ledger.sql", "010_recon.sql", "011_ledger_fees.sql", "012_next_product.sql", "013_service_period.sql", "014_grants.sql"),
                 jdbc.queryForList("SELECT name FROM iapkit_schema_history ORDER BY version", String.class));
     }
 
