@@ -29,6 +29,7 @@
 | `/react-native` | 앱 쪽 React Native 패키지. 실기기에서 확인 안 됨 |
 | `/java` | 서버 쪽 Java(Spring Boot)판. 초기 판. 실제 스토어와 확인 안 됨(`java/README.md`) |
 | `/docs` | 붙이는 법(`docs/server.md`), 서버 규격(`docs/spec.md`), MSA·Kafka(`docs/msa.md`), 로드맵(`docs/roadmap.md`), 앱 쪽 규칙(`docs/client-spec.md`), 법규 메모(`docs/LEGAL.md`), 의존성 라이선스(`docs/licenses.md`), 출시 전 점검(`docs/release-checklist.md`) |
+| `/examples/msa` | MSA 예제와 compose 시험: 사용자 서비스(프록시), 주문 서비스 셋(꺼내 가기·웹훅·Kafka), 단독 서버(`docs/msa.md` 6장) |
 | `/kafka` | 선택 사항: 권한 변경 이벤트를 Kafka로 내는 별도 Go 모듈과 중계기(`docs/msa.md` 4.3) |
 | `/standalone` | 선택 사항: 앱 서버가 Go·Java가 아닐 때 Docker Compose로 켜는 단독 서버. 기본은 라이브러리 방식(`docs/standalone.md`) |
 | `/example` | 붙여 본 가장 작은 서버. 가짜 스토어로 구매 제출부터 권한 조회까지(`example/README.md`) |

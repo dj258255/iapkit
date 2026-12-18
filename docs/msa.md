@@ -126,3 +126,32 @@
 - 사용자 서비스는 `204`를 받을 때까지 다시 보낸다. 실패한 건을 목록으로 둔다(outbox를 쓰면 이 목록이 그대로 outbox다)
 - 결제 쪽이 지운 사실은 이벤트 `reason: "delete"`로 나간다. 권한을 캐시한 서비스는 이것을 받고 캐시를 지운다
 - 계정 삭제는 스토어 구독을 해지하지 않는다. 앱이 삭제 화면에서 알린다
+
+## 6. 예제와 시험(`examples/msa`)
+
+위 4·5장을 실제로 돌리는 compose 예제다. 서비스는 키트 라이브러리를 쓰지 않고 HTTP와 Kafka로만 붙는다(Go가 아닌 서비스도 같은 방식으로 붙는다).
+
+| 서비스 | 하는 일 |
+|---|---|
+| `appserver` | 사용자 서비스. 앱 요청 `/iap/*`를 단독 서버로 넘기며 `X-Iapkit-User`·`X-Iapkit-Secret`을 덮어쓴다(앱이 보낸 값은 버림). 계정을 지우면 `DELETE /v1/users/{id}`를 `204`가 올 때까지 다시 보낸다. 요청 ID를 정해 넘긴다 |
+| `orders-pull`, `orders-webhook`, `orders-kafka` | 주문 서비스 하나를 출구만 바꿔 셋 띄운다. 권한을 캐시하고, 이벤트를 받으면 그 사용자의 캐시를 지운다. 이벤트 `id`로 거른다. 꺼내 가기는 커서를 파일(볼륨)에, Kafka는 소비자 그룹 오프셋에 적는다. 웹훅은 서명을 확인한다 |
+| `server`, `relay`, `db`, `kafka` | 단독 서버(가짜 스토어, 웹훅 켬), Kafka 중계기, PostgreSQL, Kafka(KRaft) |
+
+시험(`examples/msa/e2e_test.go`, CI `msa` 작업, 새로 띄워 약 50초)
+
+1. 가입하고 주문 서비스 셋이 빈 권한을 캐시한다
+2. 앱 서버를 거쳐 구매한다(앱이 보낸 `X-Iapkit-User`는 무시된다)
+3. 셋 모두 `purchase` 이벤트를 받고(요청 ID가 앱 서버에서 보낸 값 그대로) 캐시를 지워 `pro`를 다시 읽는다
+4. 셋을 모두 죽인 채 운영자가 지급했다가 회수한다. 웹훅이 한 번 실패한 것을 확인한다
+5. 다시 켜면 셋 모두 내려간 사이의 `grant`, `grant_revoke`를 받는다. 이미 받은 `purchase`는 다시 오지 않는다(처음부터가 아니라 이어서 읽음)
+6. 사용자 서비스가 계정을 지운다. 앱의 `/iap/me`는 `410`, 셋 모두 `delete` 이벤트를 받고 캐시를 지운다
+
+이 시험이 찾은 것: 운영자 회수가 트랜잭션 밖 한 문장이라 `grant_revoke` 이벤트에 요청 ID가 빠졌다(고침, `TestRequestIDOnGrantAndRevoke`)
+
+```sh
+cd examples/msa
+export IAPKIT_SHARED_SECRET=$(openssl rand -hex 32) IAPKIT_ADMIN_SECRET=$(openssl rand -hex 32) WEBHOOK_SECRET=whsec_$(openssl rand -base64 32)
+docker compose up --build -d
+MSA_E2E=1 go test -count=1 -v .
+docker compose down -v
+```
