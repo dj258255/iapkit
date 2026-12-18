@@ -83,3 +83,60 @@ jobs:
           # 여기서는 건너뛰면 안 된다(설정이 틀려 안 돈 것을 통과로 치지 않게)
           if grep "^--- SKIP" chaos.log; then echo "건너뛴 시험이 있다"; exit 1; fi
           if ! grep -q "^--- PASS: TestIAPChaos" chaos.log; then echo "장애 시험이 돌지 않았다"; exit 1; fi
+
+  # Kafka 출구 모듈(kafka/, 따로 된 Go 모듈). 진짜 브로커 하나(KRaft)와 PostgreSQL로
+  # 이벤트를 넣는 동안 중계기를 죽였다 살려도 빠지는 이벤트가 없는지 본다(kafka_test.go)
+  kafka:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_USER: test
+          POSTGRES_DB: test
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      kafka:
+        image: apache/kafka:3.9.0
+        env:
+          KAFKA_NODE_ID: 1
+          KAFKA_PROCESS_ROLES: broker,controller
+          KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+          KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+          KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+          KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+          KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+          KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+          KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+        ports: ['9092:9092']
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092"
+          --health-interval 5s
+          --health-timeout 10s
+          --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgres://test@localhost:5432/test?sslmode=disable
+      TEST_KAFKA_BROKERS: localhost:9092
+    defaults:
+      run:
+        working-directory: kafka
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: kafka/go.mod
+          cache-dependency-path: kafka/go.sum
+      - run: go vet ./...
+      - run: |
+          go test -count=1 -v ./... > test.log 2>&1 || { grep -B40 -E "^\s*--- FAIL|^panic:" test.log | tail -150; tail -20 test.log; exit 1; }
+          grep -E "^(ok|FAIL|---) |kafka_test.go" test.log
+          if grep "^--- SKIP" test.log; then echo "건너뛴 시험이 있다"; exit 1; fi
+          if ! grep -q "^--- PASS: TestRelaySurvivesRestarts" test.log; then echo "중계기 시험이 돌지 않았다"; exit 1; fi
+      - run: docker build -f kafka/Dockerfile -t iapkit-kafka-relay .
+        working-directory: .

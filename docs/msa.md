@@ -52,7 +52,6 @@
 
 | 빈칸 | 영향 | 지금 할 수 있는 우회 |
 |---|---|---|
-| 권한 변경 이벤트를 Kafka로 내지 않는다 | 꺼내 가기와 웹훅만 있다 | Kafka를 쓰는 조직은 꺼내 가기를 도는 작은 중계기를 둔다. Kafka 모듈(#97)은 로드맵 2단계 |
 | 사용자 삭제 경로 없음(C) | 사용자 서비스에서 지운 계정의 결제 기록과 계정 연결 값이 남는다 | B로 만들고 결제 서비스가 삭제 이벤트를 받아 자기 `users` 줄을 지운다(CASCADE) |
 | C의 사용자 번호가 BIGINT만 | UUID를 쓰는 사용자 서비스와 맞지 않는다 | B로 만든다(`Users{IDType: "UUID"}`) |
 | 구매 제출 속도 제한이 서버 한 대 메모리 | 서버가 N대면 제한이 N배가 된다 | 앞단 게이트웨이에서 사용자별로 제한한다 |
@@ -65,7 +64,7 @@
 
 ## 4. 권한 변경을 다른 서비스에 알리기
 
-- 꺼내 가기(DB 015, Go `Kit.Events`, 단독 서버 `GET /v1/events`)와 웹훅(DB 016, `Kit.Webhooks`, 단독 서버 `IAPKIT_WEBHOOK_URL`, [`spec.md` 14.7](spec.md#147-웹훅))이 있다. Kafka는 아직이다([`roadmap.md`](roadmap.md) 2단계)
+- 꺼내 가기(DB 015, Go `Kit.Events`, 단독 서버 `GET /v1/events`)와 웹훅(DB 016, `Kit.Webhooks`, 단독 서버 `IAPKIT_WEBHOOK_URL`, [`spec.md` 14.7](spec.md#147-웹훅)), Kafka(별도 모듈 `iapkit/kafka`, 4.3)가 있다([`roadmap.md`](roadmap.md) 2단계)
 - 진실은 결제 DB의 `iap_events` 테이블 하나다. 지급·회수·환불·만료를 정하는 같은 트랜잭션에서 DB 트리거가 한 줄 적는다(outbox)
 - 그 테이블을 꺼내는 출구는 셋이고, 쓰는 곳이 고른다
 
@@ -97,9 +96,24 @@
 
 ### 4.3 Kafka로 낼 때
 
-- 핵심 라이브러리는 Kafka를 모른다. `EventPublisher` 인터페이스에 Kafka 구현을 끼운다(Go `iapkit/kafka`, Java `iapkit-kafka`, 단독 서버는 설정)
-- 보내기 작업은 서버 여러 대 중 한 대만 돈다(`pg_try_advisory_lock`). `iap_events`를 커서 순서대로 읽어 보내고, 보낸 커서를 DB에 적는다
-- 보낸 뒤 커서를 적기 전에 죽으면 다시 보낸다. 그래서 최소 한 번이다
+- 핵심 라이브러리는 Kafka를 모른다. `EventPublisher` 인터페이스(`Publish(ctx, []Event) error`)에 Kafka 구현을 끼운다
+  - Go 앱(A·B): 별도 모듈 `github.com/dj258255/iapkit/kafka`(go.mod 따로, franz-go). Kafka를 안 쓰는 앱은 이 의존성을 받지 않는다
+
+    ```go
+    pub, err := kafka.New([]string{"kafka:9092"}, "iapkit.entitlements")
+    kit.Publishers = []iapkit.Publisher{{Name: "kafka", Out: pub}}
+    kit.StartWorker(ctx)
+    ```
+
+  - 단독 서버(C)와 Java판: 중계기 `iapkit-kafka-relay`를 옆에 띄운다(`docker build -f kafka/Dockerfile .`). 결제 DB에만 붙고 HTTP를 열지 않는다. 환경 변수 `DATABASE_URL`, `IAPKIT_KAFKA_BROKERS`, `IAPKIT_KAFKA_TOPIC`, `IAPKIT_KAFKA_NAME`(기본 `kafka`)
+  - Java 모듈(`iapkit-kafka`)은 아직 없다. Java 앱도 중계기를 쓴다
+- 메시지: 키는 사용자 번호(같은 사용자는 같은 파티션에 차례대로), 값은 14.1의 이벤트 JSON, 헤더 `event-id`, `event-type`. 생산자는 멱등(franz-go 기본), `acks=all`. 토픽은 미리 만든다
+- 보내기 작업은 서버 여러 대 중 이름마다 한 대만 돈다(`pg_try_advisory_lock`). `iap_events`를 커서 순서대로 100건씩 읽어 내고, 모두 받아들여지면 커서를 DB(`iap_webhook_state`, 웹훅과 같은 테이블)에 적는다
+  - 커서 이름은 웹훅 이름과 겹치면 안 된다
+  - 처음 켠 출구는 그때 보이는 끝에서 시작한다. 소비자는 처음 붙을 때 권한을 한 번 모두 읽는다
+- 낸 뒤 커서를 적기 전에 죽으면 같은 묶음을 다시 낸다. 그래서 최소 한 번이다. 소비자는 `event-id`로 거른다
+- 브로커가 안 되면 포기하지 않고 1초~5분 간격으로 다시 낸다. 8번 연속 실패할 때마다 경보
+- 시험(`kafka/kafka_test.go`, CI `kafka` 작업, 진짜 브로커): 7명에게 300건을 넣는 동안 중계기 둘을 10번 죽였다 살리고, 그중 일부는 낸 직후 커서를 적기 전에 죽였다. 토픽에 300건이 모두 있고(다시 나간 것 포함 410~440건), 같은 사용자 안의 차례가 커서 차례와 같았다
 - Debezium 같은 변경 추출 도구를 이미 쓰면 `iap_events`를 바로 읽어도 된다. 이때는 보내기 작업을 끈다
 
 ## 5. 계정 삭제를 결제 쪽에 알리기

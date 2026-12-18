@@ -83,6 +83,8 @@ type Kit struct {
 	// Webhooks는 권한 변경 이벤트를 밀어 줄 곳이다(spec.md 14.7). 비어 있으면 보내지 않는다(꺼내 가기 Events는 늘 된다).
 	// StartWorker가 받는 곳마다 보내기를 띄운다. 서버가 여러 대여도 받는 곳마다 한 대만 보낸다
 	Webhooks []Webhook
+	// Publishers는 이벤트를 다른 시스템으로 낼 출구다(Kafka는 iapkit/kafka 모듈, docs/msa.md 4.3). 이름은 웹훅과 겹치면 안 된다
+	Publishers []Publisher
 	// Metrics는 운영 지표를 받는다(이슈 #52). 앱이 쓰는 지표 라이브러리에 맞춰 채운다. 없으면 지표는 없다.
 	// 지급 판정의 잠금 밖에서 불리고, 패닉은 삼킨다. New가 끝난 뒤, 경로와 StartWorker 전에 채운다. 이름과 뜻은 docs/spec.md 13장
 	Metrics Metrics
@@ -170,6 +172,7 @@ func (s *Kit) StartWorker(ctx context.Context) {
 	}
 	s.StartIAPWorker(ctx)
 	s.startWebhooks(ctx)
+	s.startPublishers(ctx)
 }
 
 // alert는 경보를 로그에 남기고 OnAlert가 있으면 같은 글을 전한다.
