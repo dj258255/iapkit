@@ -40,6 +40,8 @@ type Event struct {
 	Reason string    `json:"reason"` // purchase, renew, refund, expire, grant, grant_revoke, transfer, delete. 모르는 값은 "다시 읽기"로 처리한다
 	At     time.Time `json:"at"`
 	Cursor string    `json:"cursor"` // 이 이벤트 다음부터 읽으려면 after에 그대로 넘긴다
+	// 권한을 바꾼 요청의 ID(X-Request-Id, spec.md 2.6). 정기 작업이 바꿨거나 넣는 쪽이 심지 않았으면 없다
+	RequestID string `json:"requestId,omitempty"`
 }
 
 // EventPage는 한 번 꺼낸 결과다. Next는 다음 요청의 after다(꺼낸 것이 없으면 받은 after 그대로).
@@ -101,7 +103,7 @@ func (s *Kit) Events(ctx context.Context, after string, limit int) (EventPage, e
 		if after != "" && cur.less(purged) {
 			return ErrEventsExpired
 		}
-		rows, err := tx.Query(ctx, `SELECT tx_id, seq, event_id::text, user_id, reason, created_at FROM iap_events
+		rows, err := tx.Query(ctx, `SELECT tx_id, seq, event_id::text, user_id, reason, created_at, COALESCE(request_id, '') FROM iap_events
 			WHERE (tx_id, seq) > ($1, $2) AND tx_id < txid_snapshot_xmin(txid_current_snapshot())
 			ORDER BY tx_id, seq LIMIT $3`, cur.tx, cur.seq, limit+1)
 		if err != nil {
@@ -111,7 +113,7 @@ func (s *Kit) Events(ctx context.Context, after string, limit int) (EventPage, e
 		for rows.Next() {
 			var c eventCursor
 			var e Event
-			if err := rows.Scan(&c.tx, &c.seq, &e.ID, &e.UserID, &e.Reason, &e.At); err != nil {
+			if err := rows.Scan(&c.tx, &c.seq, &e.ID, &e.UserID, &e.Reason, &e.At, &e.RequestID); err != nil {
 				return err
 			}
 			if len(page.Events) == limit {

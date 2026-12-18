@@ -150,6 +150,8 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 
 모든 응답은 JSON이고 오류는 `{"error":{"code","message"}}`다. 로그인이 필요한 경로는 `Kit.Auth`가 확인한다.
 
+모든 경로는 `X-Request-Id`를 받아 응답 헤더로 돌려주고, 그 요청이 바꾼 권한 이벤트에 싣는다([`spec.md` 2.6](spec.md#26-요청-id)). 앱의 다른 경로도 같은 ID를 쓰려면 mux 전체를 `iapkit.RequestIDMiddleware`로 감싼다. 앱이 연 트랜잭션에서 키트 함수를 부를 때는 `iapkit.TagTx(ctx, tx)`로 심는다.
+
 | 경로 | 하는 일 |
 |---|---|
 | `GET /iap/me` | 지금 상태: `entitlements`, `unitsByTarget`, `capPerTarget`, `subscription`, `accountToken`(계정 연결 값), `products`, `routes`, `sales`(새 구매를 받는지), `seller`, `unreadNotices` |

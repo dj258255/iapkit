@@ -20,6 +20,11 @@
   - Java: 정기 작업이 같은 만료·정리 함수를 부른다. 꺼내 가기 API는 없다
   - 단독 서버: `GET /v1/events`
   - 깨지는 변경: 없음. 다만 마이그레이션 수(15), 키트 테이블 수(22), `user_id` 칸 수를 고정해 둔 시험이 있으면 고친다(`iap_events.user_id`는 일부러 `TEXT`이고 외래 키가 없다)
+- 요청 ID(#102). **DB 변경: `018_event_request_id`**(`iap_events.request_id`, 트리거 함수 `iap_event` 교체)
+  - `X-Request-Id`를 받고(없으면 `traceparent`의 trace-id, 그것도 없으면 새로) 응답 헤더로 돌려준다. 키트 경로와 단독 서버 전체
+  - 키트가 여는 트랜잭션에 심어 이벤트 `requestId`로 싣는다. 웹훅 본문, Kafka 헤더 `request-id`에도 간다
+  - 새 공개 함수: `RequestIDMiddleware`, `WithRequestID`, `RequestID`, `TagTx`, 상수 `RequestIDHeader`
+  - Java판은 받지 않는다(이벤트의 `request_id`는 `NULL`)
 - 제출 속도 제한을 DB에서 센다(#100). **DB 변경: `017_rate`**(`iap_rate`, UNLOGGED)
   - 서버가 여러 대여도 한 사용자의 1분 30회가 하나다. Go·Java가 같은 SQL과 같은 키를 쓴다
   - 셀 때 DB 오류면 요청이 실패한다(전에는 메모리라 실패가 없었다)

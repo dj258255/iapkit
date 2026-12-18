@@ -4,8 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
+
+	"github.com/dj258255/iapkit"
 )
 
 // spec.md 15.5: 계정 삭제
@@ -201,5 +204,29 @@ func TestPurgeDeleted(t *testing.T) {
 	}
 	if n := e.count(`SELECT count(*) FROM iapsrv_deleted_users WHERE id = 3`); n != 1 {
 		t.Fatal("최근 삭제 표시가 지워짐")
+	}
+}
+
+// 앱 서버가 넘긴 X-Request-Id가 응답 헤더와 delete 이벤트에 실린다(spec.md 2.6). 인증에 막힌 요청도 헤더가 있다
+func TestRequestIDThroughStandalone(t *testing.T) {
+	e := newEnv(t, fakeCfg())
+	e.call("GET", "/iap/me", app("9"), nil)
+	req := httptest.NewRequest("DELETE", "/v1/users/9", nil)
+	for k, v := range app("") {
+		req.Header.Set(k, v)
+	}
+	req.Header.Set(iapkit.RequestIDHeader, "user-svc:del-9")
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent || rec.Header().Get(iapkit.RequestIDHeader) != "user-svc:del-9" {
+		t.Fatalf("DELETE %d, 헤더 %q", rec.Code, rec.Header().Get(iapkit.RequestIDHeader))
+	}
+	if n := e.count(`SELECT count(*) FROM iap_events WHERE user_id = '9' AND reason = 'delete' AND request_id = 'user-svc:del-9'`); n != 1 {
+		t.Fatalf("요청 ID가 실린 delete 이벤트 %d건", n)
+	}
+	noauth := httptest.NewRecorder()
+	e.h.ServeHTTP(noauth, httptest.NewRequest("GET", "/v1/users/9/units", nil))
+	if noauth.Code != http.StatusUnauthorized || noauth.Header().Get(iapkit.RequestIDHeader) == "" {
+		t.Fatalf("인증 없는 요청 %d, 헤더 %q", noauth.Code, noauth.Header().Get(iapkit.RequestIDHeader))
 	}
 }

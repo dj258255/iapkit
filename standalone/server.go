@@ -156,7 +156,8 @@ func build(ctx context.Context, db *pgxpool.Pool, cfg config, stores map[iap.Rou
 			mux.HandleFunc("POST /dev/fake-purchase", devFakePurchase(f))
 		}
 	}
-	return gate(mux, cfg, newKeyring(db, cfg.Secret)), kit, nil
+	// 요청 ID는 맨 바깥에서 정한다: 인증에 막힌 요청(401)도 응답 헤더에 ID가 있고, /v1 경로도 같은 ID를 쓴다
+	return iapkit.RequestIDMiddleware(gate(mux, cfg, newKeyring(db, cfg.Secret))), kit, nil
 }
 
 // realOnly는 가짜가 아닌 스토어만 골라 준다(가짜 모드에서 진짜 스토어가 섞였는지 보려고).

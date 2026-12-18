@@ -109,6 +109,9 @@ func deleteUser(ctx context.Context, db *pgxpool.Pool, kit *iapkit.Kit, id any) 
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if err = iapkit.TagTx(ctx, tx); err != nil { // delete 이벤트에 요청 ID를 싣는다
+		return err
+	}
 	if err = lockUserID(ctx, tx, id); err != nil {
 		return err
 	}
