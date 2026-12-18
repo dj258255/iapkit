@@ -440,6 +440,7 @@
 | `confirmed_at` | 스토어 확인(acknowledge, consume)을 마친 시각. 확인이 필요 없으면(애플, 이미 확인된 거래) 넣을 때 채운다 |
 | `currency`, `price_milli`, `country` | `currency`는 `^[A-Z]{3}$`, `country`는 `^[A-Z]{2}$`(ISO 3166-1 두 글자, 애플 세 글자 `KOR`은 서버가 바꿔 넣는다). 모르면 `NULL`. 지급 판단에 쓰지 않는다 |
 | `offer_kind` | 그 거래 회차에 적용된 혜택(006). `free_trial`, `intro_price`, `promotion`, 없으면 `NULL`. 체험 회차와 그 뒤 첫 유료 회차가 이 칸으로 갈린다. 지급 판단에 쓰지 않는다 |
+| `service_period_start`, `service_period_end` | 스토어가 그 거래에 적어 준 서비스 기간(013). 애플은 구독 거래의 구매·만료 시각, 구글은 주문(orders.get)의 서비스 기간. 둘 다 있고 시작이 끝보다 빠를 때만 채우고 아니면 둘 다 `NULL`. 수익 인식의 서비스 기간이 이 값을 가장 먼저 쓴다(`docs/server.md`). 지급 판단과 구독 만료에는 쓰지 않는다. 기간이 없던 거래를 다시 확인하면 한 번 채우고, 채운 값은 바꾸지 않는다 |
 | `order_id` | 찾는 데만 쓰는 칸(005). 구글 한 번 사는 상품의 영수증 번호(GPA.…). 유일 키와 지급 판단은 `transaction_id`가 맡는다 |
 | `created_at`, `updated_at` | |
 

@@ -51,6 +51,10 @@ public class Purchase {
     /** 애플: 다음 갱신 때 바뀔 상품(같은 그룹의 다른 요금제로 바꾸기를 예약, autoRenewProductId). 바뀌지 않거나 자동 갱신이 꺼져 있으면 빈 값 */
     public String nextProductId = "";
 
+    /** 거래 한 건이 결제한 서비스 기간(회계용). 스토어에 두 시각이 모두 있을 때만 채운다. 현재 구독 상태나 권한 만료에는 쓰지 않는다 */
+    public Instant servicePeriodStart;
+    public Instant servicePeriodEnd;
+
     /** 구독 회차에 적용된 혜택(offerKind). DB의 offer_kind 칸에 이 문자열이 그대로 들어간다 */
     public static final String OFFER_FREE_TRIAL = "free_trial";
     public static final String OFFER_INTRO_PRICE = "intro_price";
@@ -70,6 +74,7 @@ public class Purchase {
         p.priceMilli = priceMilli; p.country = country;
         p.billingRetry = billingRetry; p.offerKind = offerKind; p.priceChange = priceChange; p.priceChangeDeadline = priceChangeDeadline;
         p.nextProductId = nextProductId;
+        p.servicePeriodStart = servicePeriodStart; p.servicePeriodEnd = servicePeriodEnd;
         return p;
     }
 }

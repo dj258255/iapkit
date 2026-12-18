@@ -47,19 +47,23 @@ var errIAPServicePeriod = errors.New("iapkit: service period end is not known ye
 type iapServiceSpan struct {
 	Start, End time.Time
 	// Source는 End를 어디서 얻었는지다: next(같은 구독의 다음 거래 시작), store(스토어가 준 만료 시각),
-	// extension(운영자 연장 전의 만료 시각), plan(요금제 주기로 달력 계산)
+	// extension(운영자 연장 전의 만료 시각), plan(요금제 주기로 달력 계산),
+	// reported(스토어가 거래에 적어 준 서비스 기간. 시작과 끝을 모두 이것으로 쓴다)
 	Source string
 }
 
 // iapLedgerChain은 거래 원장과 탈퇴 보관 테이블에서 서비스 기간에 필요한 칸만 읽는다.
-const iapLedgerChain = `(SELECT id, route, transaction_id, original_id, product_id, kind, env, purchased_at FROM iap_purchases
-	UNION ALL SELECT id, route, transaction_id, original_id, product_id, kind, env, purchased_at FROM iap_withdrawn_purchases)`
+const iapLedgerChain = `(SELECT id, route, transaction_id, original_id, product_id, kind, env, purchased_at, service_period_start, service_period_end FROM iap_purchases
+	UNION ALL SELECT id, route, transaction_id, original_id, product_id, kind, env, purchased_at, service_period_start, service_period_end FROM iap_withdrawn_purchases)`
 
 // iapLedgerSubs는 구독 줄이다. 탈퇴 보관 테이블보다 원래 테이블을 먼저 본다(되살아난 구독은 원래 테이블에 새 줄이 생긴다).
 const iapLedgerSubs = `(SELECT 0 AS src, route, original_id, product_id, plan_id, expires_at, grace_until, latest_transaction_id FROM iap_subscriptions
 	UNION ALL SELECT 1, route, original_id, product_id, plan_id, expires_at, grace_until, latest_transaction_id FROM iap_withdrawn_subscriptions)`
 
 // iapServicePeriod는 구독 거래 하나의 서비스 기간을 준다. 수익 인식이 이 기간의 날짜 수로 N을 달마다 나눈다.
+//   - 맨 먼저: 거래에 스토어가 준 기간(service_period_start, service_period_end)이 저장돼 있으면 그 기간을 그대로 쓴다(Source reported).
+//     애플은 거래의 구매 시각과 만료 시각, 구글은 주문의 서비스 기간이다. 끝이 시작보다 늦을 때만 쓴다. 없으면(NULL) 아래로 추정한다
+//     (키트 전의 구매, 스토어가 기간을 안 준 거래). 아래 추정은 구글 주문 조회가 실패했거나 결제 재시도로 갱신일이 밀린 구독에서 어긋날 수 있다
 //   - 시작: 그 거래의 purchased_at
 //   - 끝(같은 구독 (route, original_id)에 다음 거래가 있으면): 다음 거래의 purchased_at. 업그레이드로 일찍 바뀌면 거기서 잘린다.
 //     다만 요금제 주기를 알고 다음 거래가 달력 계산의 끝 + iapServiceSlack보다 늦으면(결제 재시도 뒤 회복) 달력 계산의 끝에서 자른다.
@@ -85,8 +89,9 @@ func (s *Kit) iapServicePeriod(ctx context.Context, q dbtx, route, txn string) (
 	var sp iapServiceSpan
 	var id int64
 	var original, product, kind string
-	err := q.QueryRow(ctx, `SELECT c.id, c.original_id, c.product_id, c.kind, c.purchased_at FROM `+iapLedgerChain+` c
-		WHERE c.route=$1 AND c.transaction_id=$2 ORDER BY c.id LIMIT 1`, route, txn).Scan(&id, &original, &product, &kind, &sp.Start)
+	var reportedStart, reportedEnd *time.Time
+	err := q.QueryRow(ctx, `SELECT c.id, c.original_id, c.product_id, c.kind, c.purchased_at, c.service_period_start, c.service_period_end FROM `+iapLedgerChain+` c
+		WHERE c.route=$1 AND c.transaction_id=$2 ORDER BY c.id LIMIT 1`, route, txn).Scan(&id, &original, &product, &kind, &sp.Start, &reportedStart, &reportedEnd)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return sp, errIAPServicePeriod // 원장 줄이 없다(보관 기간이 지나 지워짐 등)
 	}
@@ -95,6 +100,9 @@ func (s *Kit) iapServicePeriod(ctx context.Context, q dbtx, route, txn string) (
 	}
 	if kind != "subscription" {
 		return sp, errors.New("iapkit: service period is only for subscriptions")
+	}
+	if reportedStart != nil && reportedEnd != nil && reportedEnd.After(*reportedStart) {
+		return iapServiceSpan{Start: *reportedStart, End: *reportedEnd, Source: "reported"}, nil
 	}
 	// 구독 줄(최신 거래, 만료 시각, 유예, 요금제)
 	var hasSub bool

@@ -35,7 +35,7 @@ class IapRetention {
      * 옮긴 줄을 보는 곳은 넷뿐이다: 제출(다시 내면 주지 않는다), 환불 알림, 월별 집계·영수증 번호 조회, 5년 뒤 삭제.
      */
     static final int SETTLE_DAYS = 5;
-    static final String PURCHASE_COLS = "id, route, transaction_id, original_id, account_token, target, over_cap, refund_requested_at, refund_attempts, product_id, kind, env, state, purchased_at, revoked_at, confirmed_at, currency, price_milli, country, created_at, updated_at, order_id, offer_kind";
+    static final String PURCHASE_COLS = "id, route, transaction_id, original_id, account_token, target, over_cap, refund_requested_at, refund_attempts, product_id, kind, env, state, purchased_at, revoked_at, confirmed_at, currency, price_milli, country, created_at, updated_at, order_id, offer_kind, service_period_start, service_period_end";
     static final String SUBSCRIPTION_COLS = "id, route, original_id, product_id, plan_id, env, state, expires_at, grace_until, auto_renew, latest_transaction_id, created_at, updated_at, billing_retry, offer_kind, price_change, price_change_deadline, next_product_id";
     static final String NOTICE_COLS = "id, kind, template, template_version, params, env, dedupe_key, created_at, read_at";
 

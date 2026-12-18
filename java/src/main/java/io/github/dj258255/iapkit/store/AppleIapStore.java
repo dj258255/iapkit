@@ -165,6 +165,11 @@ public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistor
         p.priceMilli = t.getPrice() == null ? 0 : t.getPrice(); // 애플은 이미 x1000 값으로 준다(확인 필요: 라이브러리 5.x의 단위)
         p.country = IapCountry.of(t.getStorefront());
         p.offerKind = offerKind(t.getRawOfferType(), t.getRawOfferDiscountType());
+        // 구독 거래의 구매~만료가 이 거래가 결제한 기간이다(Go판 fromApple과 같다). 둘 중 하나라도 없으면 비운다
+        if (t.getType() == Type.AUTO_RENEWABLE_SUBSCRIPTION && p.purchasedAt != null && p.expiresAt != null && p.expiresAt.isAfter(p.purchasedAt)) {
+            p.servicePeriodStart = p.purchasedAt;
+            p.servicePeriodEnd = p.expiresAt;
+        }
         return p;
     }
 

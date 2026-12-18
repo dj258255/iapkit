@@ -213,11 +213,41 @@ func (g *Google) fillOrder(ctx context.Context, p *Purchase, subscription bool) 
 	if t, err := rfcTime(o.CreateTime); subscription && err == nil && !t.IsZero() {
 		p.PurchasedAt = t
 	}
+	if subscription {
+		p.ServicePeriodStart, p.ServicePeriodEnd = googleOrderServicePeriod(o, p.ProductID, p.PlanID)
+	}
 	if o.Total == nil || o.Total.CurrencyCode == "" {
 		return
 	}
 	p.Currency = o.Total.CurrencyCode
 	p.PriceMilli = o.Total.Units*1000 + o.Total.Nanos/1_000_000
+}
+
+// 현재 구독 만료는 subscriptionsv2의 값이다. 주문의 기간은 이 주문이 결제한 기간만 나타낸다.
+func googleOrderServicePeriod(order *androidpublisher.Order, productID, planID string) (time.Time, time.Time) {
+	var match *androidpublisher.SubscriptionDetails
+	for _, item := range order.LineItems {
+		if item == nil || item.ProductId != productID || item.SubscriptionDetails == nil {
+			continue
+		}
+		sub := item.SubscriptionDetails
+		if planID != "" && sub.BasePlanId != "" && sub.BasePlanId != planID {
+			continue
+		}
+		if match != nil {
+			return time.Time{}, time.Time{}
+		}
+		match = sub
+	}
+	if match == nil {
+		return time.Time{}, time.Time{}
+	}
+	start, errStart := rfcTime(match.ServicePeriodStartTime)
+	end, errEnd := rfcTime(match.ServicePeriodEndTime)
+	if errStart != nil || errEnd != nil || start.IsZero() || !end.After(start) {
+		return time.Time{}, time.Time{}
+	}
+	return start, end
 }
 
 // googleErr는 "그런 구매 없음"(404, 410)을 ErrNotFound로 바꾼다. 나머지는 통신·권한 문제로 둔다.

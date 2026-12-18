@@ -108,6 +108,9 @@ public class GoogleIapStore implements IapStore, IapNoticeParser, IapRefunder, I
             if (subscription) {
                 Instant t = time(o.getCreateTime());
                 if (t != null) p.purchasedAt = t;
+                Instant[] period = orderServicePeriod(o, p.productId, p.planId);
+                p.servicePeriodStart = period[0];
+                p.servicePeriodEnd = period[1];
             }
             if (o.getTotal() == null || o.getTotal().getCurrencyCode() == null || o.getTotal().getCurrencyCode().isEmpty()) return;
             long units = o.getTotal().getUnits() == null ? 0 : o.getTotal().getUnits();
@@ -116,6 +119,32 @@ public class GoogleIapStore implements IapStore, IapNoticeParser, IapRefunder, I
             p.priceMilli = units * 1000 + nanos / 1_000_000; // 확인 필요: 주문 조회(orders.get)의 total 필드와 권한
         } catch (IOException | RuntimeException e) {
             log.warn("google order price unavailable: product={} err={}", p.productId, e.getClass().getSimpleName());
+        }
+    }
+
+    /**
+     * 주문에서 이 구독의 서비스 기간을 고른다(Go판 googleOrderServicePeriod와 같다). 현재 만료는 subscriptionsv2의 값이고
+     * 주문의 기간은 이 주문이 결제한 기간뿐이다. 상품과 요금제가 같은 줄이 여럿이거나 시각이 잘못됐으면 {null, null}.
+     */
+    static Instant[] orderServicePeriod(Order order, String productId, String planId) {
+        Instant[] none = {null, null};
+        if (order == null || order.getLineItems() == null) return none;
+        var match = (com.google.api.services.androidpublisher.model.SubscriptionDetails) null;
+        for (var item : order.getLineItems()) {
+            if (item == null || !productId.equals(item.getProductId()) || item.getSubscriptionDetails() == null) continue;
+            var sub = item.getSubscriptionDetails();
+            if (!planId.isEmpty() && sub.getBasePlanId() != null && !sub.getBasePlanId().isEmpty() && !sub.getBasePlanId().equals(planId)) continue;
+            if (match != null) return none;
+            match = sub;
+        }
+        if (match == null) return none;
+        try {
+            Instant start = time(match.getServicePeriodStartTime());
+            Instant end = time(match.getServicePeriodEndTime());
+            if (start == null || end == null || !end.isAfter(start)) return none;
+            return new Instant[]{start, end};
+        } catch (java.time.format.DateTimeParseException e) {
+            return none;
         }
     }
 

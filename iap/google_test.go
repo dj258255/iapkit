@@ -130,6 +130,38 @@ func TestGooglePriceFromOrder(t *testing.T) {
 	}
 }
 
+func TestGoogleOrderServicePeriod(t *testing.T) {
+	const sku = "com.example.plus"
+	start := time.Date(2031, time.January, 1, 3, 0, 0, 0, time.UTC)
+	end := start.AddDate(0, 1, 0)
+	expires := end.AddDate(0, 0, 3)
+	line := func(product, plan, from, to string) *androidpublisher.LineItem {
+		return &androidpublisher.LineItem{ProductId: product, SubscriptionDetails: &androidpublisher.SubscriptionDetails{
+			BasePlanId: plan, ServicePeriodStartTime: from, ServicePeriodEndTime: to,
+		}}
+	}
+	matching := line(sku, "month", start.Format(time.RFC3339), end.Format(time.RFC3339))
+	order := &androidpublisher.Order{LineItems: []*androidpublisher.LineItem{
+		line(sku, "year", "2031-01-01T00:00:00Z", "2032-01-01T00:00:00Z"), matching,
+	}}
+	g := &Google{packageName: "com.example.app", api: fakeGoogleAPI{order: order}}
+	p := Purchase{State: StatePaid, ProductID: sku, PlanID: "month", TransactionID: "GPA.1", ExpiresAt: expires}
+	g.fillOrder(context.Background(), &p, true)
+	if !p.ServicePeriodStart.Equal(start) || !p.ServicePeriodEnd.Equal(end) || !p.ExpiresAt.Equal(expires) {
+		t.Fatalf("회계용 주문 기간과 현재 만료를 구분하지 못함: %+v", p)
+	}
+	order.LineItems = append(order.LineItems, matching)
+	from, to := googleOrderServicePeriod(order, sku, "month")
+	if !from.IsZero() || !to.IsZero() {
+		t.Fatal("상품과 요금제가 같은 줄이 여럿인 주문에서 기간을 골랐음")
+	}
+	order.LineItems = []*androidpublisher.LineItem{line(sku, "month", "invalid", end.Format(time.RFC3339))}
+	from, to = googleOrderServicePeriod(order, sku, "month")
+	if !from.IsZero() || !to.IsZero() {
+		t.Fatal("시작일이 잘못된 주문의 기간을 채웠음")
+	}
+}
+
 func TestGoogleSubscriptionStates(t *testing.T) {
 	for state, want := range map[string]State{
 		"SUBSCRIPTION_STATE_ACTIVE":                    StatePaid,
