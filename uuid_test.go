@@ -61,6 +61,12 @@ func TestMigrateUserIDColumnType(t *testing.T) {
 			if err = rows.Scan(&table, &typ); err != nil {
 				t.Fatal(err)
 			}
+			if table == "iap_events" { // 외래 키 없는 글자 칸(015). 설정과 상관없다
+				if typ != "text" {
+					t.Errorf("%s: iap_events.user_id가 %s, text여야 한다", name, typ)
+				}
+				continue
+			}
 			if typ != want {
 				t.Errorf("%s: %s.user_id가 %s, %s여야 한다", name, table, typ, want)
 			}

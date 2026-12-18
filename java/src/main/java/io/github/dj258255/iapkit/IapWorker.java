@@ -194,6 +194,12 @@ public class IapWorker {
         } catch (RuntimeException e) {
             log.warn("iap sweep subscription stage failed: {}", e.toString());
         }
+        // 5b. 시각이 지나 끝난 구독·지급의 만료 이벤트(spec.md 14.4, DB 함수 iap_events_expire). 넣는 일은 트리거가 하므로 Java도 이벤트를 쓴다
+        try {
+            svc.ledger.jdbc.queryForObject("SELECT iap_events_expire()", Integer.class);
+        } catch (RuntimeException e) {
+            log.warn("iap sweep expire events failed: {}", e.toString());
+        }
         // 6. 곧 갱신될 연 구독에 갱신 예정 고지(T4). 5에서 만료일을 새로 받은 뒤에 본다. 6시간에 한 번. DB만 쓴다
         try {
             long now = System.currentTimeMillis();

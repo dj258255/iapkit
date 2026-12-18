@@ -83,6 +83,9 @@ type Kit struct {
 	// Metrics는 운영 지표를 받는다(이슈 #52). 앱이 쓰는 지표 라이브러리에 맞춰 채운다. 없으면 지표는 없다.
 	// 지급 판정의 잠금 밖에서 불리고, 패닉은 삼킨다. New가 끝난 뒤, 경로와 StartWorker 전에 채운다. 이름과 뜻은 docs/spec.md 13장
 	Metrics Metrics
+	// EventKeep은 권한 변경 이벤트(iap_events)의 보존 기간이다. 0이면 30일, 1일보다 짧으면 1일(spec.md 14.5).
+	// 받는 쪽이 이보다 오래 읽지 않으면 커서가 410(ErrEventsExpired)이 된다
+	EventKeep time.Duration
 }
 
 // New는 결제 서버를 만든다. stores가 비어 있으면 결제를 끈 것이다(경로도 정기 처리도 없다).

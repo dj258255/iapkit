@@ -124,7 +124,7 @@ func iapPastRetention(purchasedAt, now time.Time) bool {
 }
 
 // iapPurged는 한 번에 지운 줄 수다.
-type iapPurged struct{ Purchases, Subscriptions, Notices, Notifications, Extensions int64 }
+type iapPurged struct{ Purchases, Subscriptions, Notices, Notifications, Extensions, Events int64 }
 
 // iapPurgeOldRecords는 보관 기간이 지난 기록을 지운다. 하루에 한 번만 실제로 돈다(force면 바로).
 func (s *Kit) iapPurgeOldRecords(ctx context.Context, force bool) (iapPurged, error) {
@@ -180,7 +180,16 @@ func (s *Kit) iapPurgeOldRecords(ctx context.Context, force bool) (iapPurged, er
 		}
 		*step.n += tag.RowsAffected()
 	}
-	if out != (iapPurged{}) {
+	// 권한 변경 이벤트는 기록 보존(5년)이 아니라 전달용이라 따로 짧게 둔다(EventKeep, 기본 30일)
+	ev, err := s.iapPurgeEvents(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.Events = ev
+	if ev > 0 {
+		log.Printf("iap purge: events=%d (older than %s)", ev, s.eventKeep())
+	}
+	if out != (iapPurged{Events: out.Events}) {
 		// 번호는 남기지 않는다. 몇 줄을 지웠는지만 적는다
 		log.Printf("iap purge: purchases=%d subscriptions=%d notices=%d notifications=%d extensions=%d (older than %d years, detached from accounts)",
 			out.Purchases, out.Subscriptions, out.Notices, out.Notifications, out.Extensions, iapRecordKeepYears)

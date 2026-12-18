@@ -14,7 +14,13 @@
 - 단독 서버: 서비스 키(#94). 키 테이블 `iapsrv_keys`(SHA-256 해시, 이름, 만료, 마지막 사용)에 여러 키를 두고 함께 받는다. `iapkit-server keys add|list|expire|delete`. 새 키는 바로 받고, 만료·삭제는 서버마다 10초 안에 보인다. 요청 로그에 키 이름. 키를 찾다가 DB 오류면 `503 iap_busy`
   - `IAPKIT_SHARED_SECRET`은 이름 `env`인 키로 계속 받는다. 키 테이블에 키가 있으면 비워도 켜진다
   - 깨지는 변경: 없음. 단독 서버가 켤 때 `iapsrv_keys`를 만든다(키트 마이그레이션이 아니다)
-- 규격: 14장 권한 변경 이벤트, 15장 계정 삭제(구현 전)
+- 권한 변경 이벤트(#95). DB: 015(`iap_events`, `iap_event_marks`, 트리거 셋, 함수 다섯). 테이블을 더하고 기존 테이블에 트리거와 인덱스 둘을 단다
+  - 넣기는 DB 트리거가 한다: 구독·한 번 사는 상품 거래·운영자 지급이 바뀌는 쓰기와 같은 트랜잭션에서. 그래서 Go판과 Java판이 함께 쓴다
+  - Go: `Kit.Events(ctx, after, limit)`, `Kit.UserDeleted(ctx, tx, user)`, `Kit.EventKeep`(기본 30일), `ErrEventsExpired`, `ErrBadCursor`. 정기 대조가 시각이 지난 만료를 쓰고(`iap_events_expire`), 하루에 한 번 정리한다
+  - Java: 정기 작업이 같은 만료·정리 함수를 부른다. 꺼내 가기 API는 없다
+  - 단독 서버: `GET /v1/events`
+  - 깨지는 변경: 없음. 다만 마이그레이션 수(15), 키트 테이블 수(22), `user_id` 칸 수를 고정해 둔 시험이 있으면 고친다(`iap_events.user_id`는 일부러 `TEXT`이고 외래 키가 없다)
+- 규격: 14장 권한 변경 이벤트(구현에 맞춤), 15장 계정 삭제(구현 전)
 
 ## v0.12.0 (2026-12-18)
 

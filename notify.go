@@ -282,6 +282,7 @@ type iapSweepResult struct {
 	Resting                                      int // 스토어가 한도(429)에 걸려 쉬는 중이라 이번에 건너뛴 건
 	Cut                                          int // 단계 마감 시각이 지나 이번 바퀴에 못 한 단계 수
 	Journaled                                    int // 장부에 새로 적은 분개 수(journal.go)
+	Expired                                      int // 시각이 지나 만료 이벤트를 쓴 사용자 수(events.go)
 }
 
 // 대조 한 바퀴(2분) 안에서 단계마다 끝나야 하는 시각(시작부터). 앞 단계가 느린 스토어에 묶여도 뒤 단계가 돌 시간을 남긴다.
@@ -549,6 +550,13 @@ func (s *Kit) iapSweep(jobCtx context.Context) (iapSweepResult, error) {
 		}
 	}
 	cancel()
+
+	// 5b. 시각이 지나 끝난 구독·지급의 만료 이벤트(spec.md 14.4). 5에서 상태를 새로 받은 뒤에 본다. DB만 쓴다
+	if jobCtx.Err() == nil {
+		n, e := s.iapExpireEvents(jobCtx)
+		keep(e)
+		res.Expired = n
+	}
 
 	// 6. 곧 갱신될 연 구독에 갱신 예정 고지(T4). 5에서 만료일을 새로 받은 뒤에 본다. 6시간에 한 번. DB만 쓰고 남은 시간을 다 쓴다
 	if now := time.Now().UTC(); jobCtx.Err() == nil && s.iapRenewalDue(now) {

@@ -203,7 +203,7 @@ func TestStandaloneAuth(t *testing.T) {
 	paths := []struct{ method, path string }{
 		{"GET", "/iap/me"}, {"POST", "/iap/purchases"}, {"POST", "/iap/intent"}, {"GET", "/iap/purchases"}, {"GET", "/iap/notices"},
 		{"POST", "/iap/notices/read"}, {"POST", "/iap/intent/release"},
-		{"GET", "/v1/users/7/entitlements"}, {"GET", "/v1/users/7/units"}, {"POST", "/v1/users/7/spend"},
+		{"GET", "/v1/users/7/entitlements"}, {"GET", "/v1/users/7/units"}, {"POST", "/v1/users/7/spend"}, {"GET", "/v1/events"},
 		{"POST", "/dev/fake-purchase"},
 		// 가짜 모드에서는 알림 주소도 비밀 뒤에 있다(가짜 스토어의 알림 해석은 서명을 보지 않는다)
 		{"POST", "/iap/notifications/apple"},

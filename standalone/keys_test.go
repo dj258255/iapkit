@@ -181,3 +181,52 @@ func (r *recorder) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 func (r *recorder) WriteHeader(c int) { r.code = c }
+
+// GET /v1/events: 구매가 이벤트로 나오고, 커서로 이어 읽고, 틀린 값은 400
+func TestStandaloneEvents(t *testing.T) {
+	e := newEnv(t, fakeCfg())
+	log.SetOutput(&bytes.Buffer{})
+	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	code, first := e.call("GET", "/v1/events?limit=500", app(""), nil)
+	if code != 200 {
+		t.Fatalf("events %d %v", code, first)
+	}
+	// 앞에 다른 이벤트가 없다(시험마다 스키마가 새로 만들어진다)
+	if evs, _ := first["events"].([]any); len(evs) != 0 {
+		t.Fatalf("빈 스키마에 이벤트 %v", evs)
+	}
+	if code, b := e.call("POST", "/v1/users/42/spend", app(""), map[string]any{"amount": 1, "key": "k"}); code != 409 {
+		t.Fatalf("spend %d %v", code, b) // 산 것이 없음. 이벤트는 생기지 않는다
+	}
+	if _, err := e.db.Exec(context.Background(), `INSERT INTO users(id) VALUES (42) ON CONFLICT DO NOTHING`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.Exec(context.Background(), `INSERT INTO iap_grants(user_id, entitlement, reason, granted_by) VALUES (42,'pro','시험','t')`); err != nil {
+		t.Fatal(err)
+	}
+	// 다른 패키지 시험의 트랜잭션이 열려 있으면 끝날 때까지 내주지 않는다(spec.md 14.3). 30초까지 다시 본다
+	var page map[string]any
+	var evs []any
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		code, page = e.call("GET", "/v1/events", app(""), nil)
+		evs, _ = page["events"].([]any)
+		if code != 200 || len(evs) > 0 || time.Now().After(end) {
+			break
+		}
+	}
+	if code != 200 || len(evs) != 1 {
+		t.Fatalf("지급 뒤 events %d %v", code, page)
+	}
+	ev := evs[0].(map[string]any)
+	if ev["userId"] != "42" || ev["reason"] != "grant" || ev["type"] != "entitlements.changed" || page["next"] != ev["cursor"] {
+		t.Fatalf("이벤트 %v", page)
+	}
+	if code, page = e.call("GET", "/v1/events?after="+page["next"].(string), app(""), nil); code != 200 || len(page["events"].([]any)) != 0 {
+		t.Fatalf("이어 읽기 %d %v", code, page)
+	}
+	for _, q := range []string{"after=x", "after=1.2.3", "limit=0", "limit=501", "limit=a"} {
+		if code, _ := e.call("GET", "/v1/events?"+q, app(""), nil); code != 400 {
+			t.Errorf("%s → %d", q, code)
+		}
+	}
+}

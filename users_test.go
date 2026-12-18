@@ -156,6 +156,10 @@ func TestMigrationsUserIDColumnsRender(t *testing.T) {
 		}
 		src := string(data)
 		for _, m := range def.FindAllStringSubmatch(src, -1) {
+			// iap_events.user_id(015)는 일부러 TEXT다. 외래 키가 없고 BIGINT·UUID 사용자를 모두 글자로 담는다
+			if m[1] == "TEXT" && name == "015_events.sql" {
+				continue
+			}
 			total++
 			if m[1] != "BIGINT" {
 				t.Errorf("%s: user_id 칸이 %s로 적혀 있다(BIGINT여야 UUID 설정에서 바뀐다)", name, m[1])
@@ -167,7 +171,7 @@ func TestMigrationsUserIDColumnsRender(t *testing.T) {
 		}
 		// UUID 설정은 모든 user_id 칸 정의를 UUID로 바꾼다
 		for _, m := range def.FindAllStringSubmatch(renderMigration(src, uuidCfg), -1) {
-			if m[1] != "UUID" {
+			if m[1] != "UUID" && !(m[1] == "TEXT" && name == "015_events.sql") {
 				t.Errorf("%s: UUID 설정인데 user_id 칸이 %s다", name, m[1])
 			}
 		}
