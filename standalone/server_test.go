@@ -258,7 +258,7 @@ func TestStandaloneAuth(t *testing.T) {
 func TestGateRoutes(t *testing.T) {
 	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) })
 	cfg := config{Secret: testSecret, AdminSecret: testAdmin}
-	h := gate(ok, cfg)
+	h := gate(ok, cfg, newKeyring(nil, cfg.Secret))
 	do := func(path string, hdr map[string]string) int {
 		req := httptest.NewRequest("POST", path, nil)
 		for k, v := range hdr {
@@ -286,7 +286,7 @@ func TestGateRoutes(t *testing.T) {
 	if c := do("/iap/notifications/apple", nil); c != 204 {
 		t.Errorf("가짜 아닐 때 알림 %d", c)
 	}
-	h = gate(ok, fake)
+	h = gate(ok, fake, newKeyring(nil, fake.Secret))
 	if c := do("/iap/notifications/apple", nil); c != http.StatusUnauthorized {
 		t.Errorf("가짜 모드 알림 %d", c)
 	}
@@ -298,19 +298,22 @@ func TestConfigValidate(t *testing.T) {
 		name   string
 		cfg    config
 		real   int
+		dbKeys int
 		wantOK bool
 	}{
-		{"가짜", good, 0, true},
-		{"진짜", config{Secret: testSecret}, 1, true},
-		{"비밀 없음", config{Fake: true}, 0, false},
-		{"짧은 비밀", config{Secret: "short", Fake: true}, 0, false},
-		{"스토어 없음", config{Secret: testSecret}, 0, false},
-		{"가짜와 진짜 혼합", config{Secret: testSecret, Fake: true}, 1, false},
-		{"운영자 비밀이 같음", config{Secret: testSecret, AdminSecret: testSecret, Fake: true}, 0, false},
-		{"짧은 운영자 비밀", config{Secret: testSecret, AdminSecret: "short", Fake: true}, 0, false},
+		{"가짜", good, 0, 0, true},
+		{"진짜", config{Secret: testSecret}, 1, 0, true},
+		{"비밀도 키도 없음", config{Fake: true}, 0, 0, false},
+		{"비밀 없이 키 테이블만", config{Fake: true}, 0, 1, true},
+		{"짧은 비밀", config{Secret: "short", Fake: true}, 0, 0, false},
+		{"키가 있어도 짧은 비밀은 안 됨", config{Secret: "short", Fake: true}, 0, 1, false},
+		{"스토어 없음", config{Secret: testSecret}, 0, 0, false},
+		{"가짜와 진짜 혼합", config{Secret: testSecret, Fake: true}, 1, 0, false},
+		{"운영자 비밀이 같음", config{Secret: testSecret, AdminSecret: testSecret, Fake: true}, 0, 0, false},
+		{"짧은 운영자 비밀", config{Secret: testSecret, AdminSecret: "short", Fake: true}, 0, 0, false},
 	}
 	for _, c := range cases {
-		if err := c.cfg.validate(c.real); (err == nil) != c.wantOK {
+		if err := c.cfg.validate(c.real, c.dbKeys); (err == nil) != c.wantOK {
 			t.Errorf("%s: err=%v", c.name, err)
 		}
 	}

@@ -27,6 +27,18 @@ func main() {
 	if dsn == "" {
 		log.Fatal("DATABASE_URL이 필요하다 (예: postgres://user:pass@db:5432/iapkit?sslmode=disable)")
 	}
+	// `iapkit-server keys …`: 서버를 켜지 않고 서비스 키만 다룬다(keys.go)
+	if len(os.Args) > 1 && os.Args[1] == "keys" {
+		db, err := pgxpool.New(ctx, dsn)
+		if err != nil {
+			log.Fatal(err)
+		}
+		defer db.Close()
+		if err = runKeys(ctx, db, os.Args[2:], os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	cat, err := loadCatalog(os.Getenv("IAPKIT_CATALOG_FILE"))
 	if err != nil {
 		log.Fatal(err)
