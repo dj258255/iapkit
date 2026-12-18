@@ -51,7 +51,9 @@ type EventPage struct {
 
 type eventCursor struct{ tx, seq int64 }
 
-func (c eventCursor) String() string { return strconv.FormatInt(c.tx, 10) + "." + strconv.FormatInt(c.seq, 10) }
+func (c eventCursor) String() string {
+	return strconv.FormatInt(c.tx, 10) + "." + strconv.FormatInt(c.seq, 10)
+}
 
 func parseEventCursor(s string) (eventCursor, error) {
 	if s == "" {
