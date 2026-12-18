@@ -49,7 +49,7 @@ func testDB(t *testing.T) *pgxpool.Pool {
 	if _, err = db.Exec(ctx, `CREATE TABLE users (id BIGINT PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
-	if err = iapkit.Migrate(ctx, db); err != nil {
+	if err = iapkit.Migrate(ctx, db, iapkit.WithModules(iapkit.ModuleEvents)); err != nil {
 		t.Fatal(err)
 	}
 	return db

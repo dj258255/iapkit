@@ -46,7 +46,8 @@ type config struct {
 	Sandbox     bool
 	Catalog     iapkit.Catalog
 	// 웹훅 받는 곳 하나(spec.md 14.7). IAPKIT_WEBHOOK_URL, IAPKIT_WEBHOOK_SECRET(whsec_…, 바꾸는 동안은 쉼표로 둘)
-	IDs            idKind // 사용자 번호 종류(IAPKIT_USER_ID_TYPE)
+	IDs            idKind          // 사용자 번호 종류(IAPKIT_USER_ID_TYPE)
+	Modules        []iapkit.Module // 만들 선택 모듈(IAPKIT_MODULES). 비면 events
 	WebhookURL     string
 	WebhookSecrets []string
 }
@@ -112,7 +113,11 @@ func build(ctx context.Context, db *pgxpool.Pool, cfg config, stores map[iap.Rou
 	if err := cfg.IDs.checkUsersTable(ctx, db); err != nil {
 		return nil, nil, err
 	}
-	if err := iapkit.Migrate(ctx, db, cfg.IDs.users()); err != nil {
+	mods := cfg.Modules
+	if len(mods) == 0 {
+		mods = []iapkit.Module{iapkit.ModuleEvents} // 단독 서버는 /v1/events와 웹훅이 기본 기능이다
+	}
+	if err := iapkit.Migrate(ctx, db, cfg.IDs.users(), iapkit.WithModules(mods...)); err != nil {
 		return nil, nil, err
 	}
 	if err := iapkit.Seed(ctx, db, cfg.Catalog); err != nil {

@@ -20,7 +20,7 @@ func newUUIDEnv(t *testing.T) *iapEnv {
 		t.Fatal(err)
 	}
 	opt := WithUsers(Users{IDType: "UUID"})
-	if err := Migrate(ctx, db, opt); err != nil {
+	if err := Migrate(ctx, db, opt, WithModules(AllModules...)); err != nil {
 		t.Fatal(err)
 	}
 	e := newIAPEnvOn(t, ctx, db, opt)

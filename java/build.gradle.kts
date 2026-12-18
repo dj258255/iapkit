@@ -45,6 +45,7 @@ dependencies {
 tasks.processResources {
     from("../migrations") {
         include("*.sql")
+        include("modules.txt")
         into("iapkit/migrations")
     }
 }

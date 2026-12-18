@@ -579,14 +579,46 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
   1. `SELECT pg_advisory_xact_lock(hashtextextended('iapkit.migrate', 0))` (여러 서버가 동시에 불러도 한 번만 적용)
   2. 적용 기록 테이블이 없으면 만든다
   3. 파일 수보다 큰 `version`이 기록에 있으면 `iapkit schema has newer migrations; review before starting this server`로 실패한다(옛 서버가 새 DB에서 뜨지 않게)
-  4. 번호 순으로, 기록에 `version`이 없는 파일만 실행하고 `(version, name)`을 기록한다
+  4. 번호 순으로, 기록에 `version`이 없는 파일 중 적용할 파일(6.1)만 실행하고 `(version, name)`을 기록한다
   5. 커밋
 - 적용 여부는 번호(`version`)만 본다. 이름은 기록용이다
 - 구현이 달라도 같은 DB를 쓸 수 있으려면 이 기록 모양과 락 키를 따른다
 
-현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11), `011_ledger_fees`(장부 계정 `input_vat`, 보관 삭제 보류 칸, 보관 삭제 함수 교체, 5.10), `012_next_product`, `013_service_period`, `014_grants`(운영자 지급), `015_events`(권한 변경 이벤트, 14장. 테이블 둘, 트리거 셋, 함수 다섯), `016_webhooks`(웹훅 상태와 포기 기록, 14.7), `017_rate`(제출 횟수, 2.4), `018_event_request_id`(이벤트의 요청 ID, 2.6), `019_web_payments`(스토어 밖 결제 테이블 7개, 16장. 아직 쓰는 코드가 없다). 009~011은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다.
+현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11), `011_ledger_fees`(장부 계정 `input_vat`, 보관 삭제 보류 칸, 보관 삭제 함수 교체, 5.10), `012_next_product`, `013_service_period`, `014_grants`(운영자 지급), `015_events`(권한 변경 이벤트, 14장. 테이블 둘, 트리거 셋, 함수 다섯), `016_webhooks`(웹훅 상태와 포기 기록, 14.7), `017_rate`(제출 횟수, 2.4), `018_event_request_id`(이벤트의 요청 ID, 2.6), `019_web_payments`(스토어 밖 결제 테이블 7개, 16장. 아직 쓰는 코드가 없다). 009~011은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다. 009~011, 015, 016, 018, 019는 선택 모듈이다(6.1).
 
 근거: `migrate.go`, `users.go`, `migrations/`
+
+### 6.1 선택 모듈
+
+- 핵심 테이블(14개)은 늘 만든다: 상품, 요금제, 계정 연결 값, 예약, 원장, 구독, 알림, 고지, 분리 보관 셋, 연장, 운영자 지급, 제출 횟수
+- 나머지는 앱이 켤 때만 만든다. 모듈에 딸린 번호는 `migrations/modules.txt`에 있다
+
+| 모듈 | 번호 | 테이블 | 켜야 쓰는 것 |
+|---|---|---|---|
+| `ledger` | 009, 010, 011 | 7 | 회계 장부(5.10), 정산 대사(5.11), `/admin/iap/ledger/*`, `/admin/iap/recon/*` |
+| `events` | 015, 016, 018 | 4 | 권한 변경 이벤트(14장), 웹훅, `EventPublisher`, `/admin/iap/webhooks` |
+| `web` | 019 | 7 | 스토어 밖 결제(16장) |
+
+- 켜는 법: Go `Migrate(ctx, db, WithModules(ModuleEvents, ...))`, Java `iapkit.modules=events,...`, 단독 서버 `IAPKIT_MODULES=events,...`(비면 `events`)
+- 적용할 파일: 아직 적용하지 않은 핵심 파일, 그리고 켠 모듈과 **이미 깔린 모듈**(그 모듈의 번호가 하나라도 기록에 있다)의 파일. 깔린 모듈은 설정에서 빠져도 새 파일을 받는다. 끄는 방법은 없다
+  - v0.12.0 이전에 `Migrate`한 DB는 모든 모듈이 깔려 있어 그대로 따라간다
+- 나중에 켠 모듈은 번호가 더 큰 핵심 파일 뒤에 적용된다. 그래도 결과가 같도록
+  - 핵심 파일은 모듈 테이블을 가리키지 않는다. 모듈 파일은 핵심 테이블과 같은 모듈의 테이블만 가리킨다(시험이 지킨다)
+  - 시험: 핵심만 → 이벤트 → 장부·웹 결제 순으로 켠 DB와 처음부터 모두 켠 DB의 칸·인덱스·트리거·함수가 같다
+- 모듈이 없을 때 키트는
+  - 정기 처리와 보관 정리에서 그 모듈의 단계를 건너뛴다(장부는 `WithAccounting`을 줬을 때만 한 번 기록을 남긴다)
+  - 그 모듈의 운영자 경로는 운영자에게 `404 iap_module_off`, 아닌 사람에게 `404 not_found`
+  - Go `Kit.Events`·`RunPublisher`는 `ErrModuleOff`. `Kit.UserDeleted`는 할 일이 없어 그냥 끝난다. 웹훅은 켤 때 경보를 한 번 내고 돌지 않는다
+  - 모듈이 깔렸는지는 대표 테이블(`iap_journal`, `iap_events`, `iap_payments`)이 있는지로 본다. 깔린 것만 기억하므로 서버를 켠 채로 다른 서버가 모듈을 켜도 다음 호출부터 보인다
+
+### 6.2 키트 테이블을 쓰지 않으려면
+
+키트는 DB 안의 제약(유일 키, 부분 유일 인덱스, 트리거, advisory lock)으로 "두 번 지급하지 않는다"를 지킨다. 그래서 테이블 모양을 앱마다 바꾸게 하지 않는다. 대신 아래 길이 있다
+
+- 앱 테이블을 더한다: 주문·쿠폰·추천 같은 앱의 결제 정보는 앱 테이블에 두고 키트 줄의 번호(`iap_purchases.id`, `iap_payments.order_id`)로 잇는다. 키트 테이블에 칸을 더하지 않는다(다음 판의 마이그레이션과 부딪힌다)
+- 다른 모양으로 읽는다: 이벤트 모듈(14장)을 켜고 이벤트를 받아 앱이 원하는 모양의 테이블로 옮긴다(읽기 모델). 키트 테이블은 쓰기 쪽 기록으로 둔다
+- 테이블을 앱 DB에 두지 않는다: 단독 서버(`standalone`)가 자기 DB를 갖고 앱은 HTTP와 이벤트로만 쓴다
+- 저장을 직접 한다: `iap` 패키지(스토어 확인·알림 해석·서명 확인, 테이블 없음)만 쓰고 저장·지급·대조는 앱이 만든다. 그러면 위의 보장도 앱이 진다
 
 ## 7. 동시성 규칙
 

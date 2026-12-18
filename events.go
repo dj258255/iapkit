@@ -83,6 +83,11 @@ func (c eventCursor) less(o eventCursor) bool {
 // 같은 after로 두 번 읽으면 같은 결과다(그사이 끝난 트랜잭션의 이벤트가 뒤에 붙을 수는 있다).
 // 데이터베이스 어디선가 끝나지 않은 트랜잭션이 있으면 그 뒤의 이벤트는 그것이 끝날 때까지 나오지 않는다. 잃지는 않는다.
 func (s *Kit) Events(ctx context.Context, after string, limit int) (EventPage, error) {
+	if on, err := s.moduleOn(ctx, ModuleEvents); err != nil {
+		return EventPage{}, err
+	} else if !on {
+		return EventPage{}, ErrModuleOff
+	}
 	cur, err := parseEventCursor(after)
 	if err != nil {
 		return EventPage{}, err
@@ -143,6 +148,11 @@ func (s *Kit) UserDeleted(ctx context.Context, tx pgx.Tx, user any) error {
 	if u.none() {
 		return fmt.Errorf("iapkit: 사용자 번호가 비었다")
 	}
+	// 이벤트 모듈이 없으면 알릴 곳이 없다. 확인은 앱의 트랜잭션 안에서 한다(같은 스냅숏)
+	var on bool
+	if err = tx.QueryRow(ctx, `SELECT to_regclass('iap_events') IS NOT NULL`).Scan(&on); err != nil || !on {
+		return err
+	}
 	_, err = tx.Exec(ctx, `SELECT iap_event($1, 'delete')`, u.String())
 	return err
 }
@@ -160,6 +170,9 @@ func (s *Kit) eventKeep() time.Duration {
 
 // iapExpireEvents는 정기 대조가 1분마다 부른다. 지난 기준선과 지금 사이에 끝난 구독·지급의 주인에게 expire를 쓴다.
 func (s *Kit) iapExpireEvents(ctx context.Context) (int, error) {
+	if on, err := s.moduleOn(ctx, ModuleEvents); err != nil || !on {
+		return 0, err
+	}
 	var n int
 	err := s.DB.QueryRow(ctx, `SELECT iap_events_expire()`).Scan(&n)
 	return n, err
@@ -167,6 +180,9 @@ func (s *Kit) iapExpireEvents(ctx context.Context) (int, error) {
 
 // iapPurgeEvents는 보존 기간이 지난 이벤트를 앞에서부터 지운다(하루에 한 번, iapPurgeOldRecords 안에서).
 func (s *Kit) iapPurgeEvents(ctx context.Context) (int64, error) {
+	if on, err := s.moduleOn(ctx, ModuleEvents); err != nil || !on {
+		return 0, err
+	}
 	var total int64
 	for i := 0; i < 100; i++ { // 한 번에 1000줄씩, 많아야 10만 줄
 		var n int64

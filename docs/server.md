@@ -47,8 +47,10 @@ import "github.com/dj258255/iapkit"
 // 사용자 테이블이 users(id BIGINT)가 아니면 Migrate와 New에 같은 옵션을 준다:
 //   users := iapkit.WithUsers(iapkit.Users{Table: "members", ID: "member_id"})            // 이름이 다름
 //   users := iapkit.WithUsers(iapkit.Users{IDType: "UUID"})                               // ID 칸이 UUID
-// 앱 마이그레이션(사용자 테이블 포함) 뒤에
-if err := iapkit.Migrate(ctx, db /*, users */); err != nil { ... }
+// 앱 마이그레이션(사용자 테이블 포함) 뒤에. 핵심 테이블(14개)은 늘 만들고, 선택 모듈은 켜는 것만 만든다(spec.md 6.1):
+//   iapkit.ModuleLedger(회계 장부·정산 대사), iapkit.ModuleEvents(이벤트·웹훅·Publisher), iapkit.ModuleWebPayments(스토어 밖 결제)
+// 이미 깔린 모듈은 적지 않아도 따라간다
+if err := iapkit.Migrate(ctx, db /*, users */, iapkit.WithModules( /* 쓰는 모듈 */ )); err != nil { ... }
 
 // 파는 것을 알려 준다(DB에 없는 줄만 넣는다. 켤 때마다 불러도 된다)
 if err := iapkit.Seed(ctx, db, iapkit.Catalog{

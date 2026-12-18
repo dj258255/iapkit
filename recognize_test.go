@@ -55,7 +55,7 @@ func newLedgerEnv(t *testing.T, now string) *ledgerEnv {
 	if _, err := db.Exec(ctx, "CREATE TABLE users (id BIGSERIAL PRIMARY KEY, created_at TIMESTAMPTZ NOT NULL DEFAULT now())"); err != nil {
 		t.Fatal(err)
 	}
-	if err := Migrate(ctx, db); err != nil {
+	if err := Migrate(ctx, db, WithModules(AllModules...)); err != nil {
 		t.Fatal(err)
 	}
 	e := &ledgerEnv{t: t, ctx: ctx, db: db, now: kst(now)}

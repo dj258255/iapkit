@@ -103,7 +103,8 @@ tx.execute(st -> {
 
 ## Go판과 같은 것
 
-- 테이블: 저장소 맨 위 `migrations/*.sql` 한 벌을 빌드가 리소스로 넣는다(복사하지 않는다). 번호만 `iapkit_schema_history`에 기록, `{{users}}` 치환, 트랜잭션 advisory lock(`iapkit.migrate`), 새 번호가 있으면 시작 거부
+- 테이블: 저장소 맨 위 `migrations/*.sql`과 `modules.txt` 한 벌을 빌드가 리소스로 넣는다(복사하지 않는다). 번호만 `iapkit_schema_history`에 기록, `{{users}}` 치환, 트랜잭션 advisory lock(`iapkit.migrate`), 새 번호가 있으면 시작 거부
+- 선택 모듈(`spec.md` 6.1): 핵심 테이블은 늘 만들고 `iapkit.modules=ledger,events,web` 중 켠 것과 이미 깔린 것만 만든다. Java판이 쓰는 모듈은 `events`(트리거가 이벤트를 쌓고 정기 작업이 만료·정리를 한다)뿐이다. 모듈이 없으면 그 정기 단계를 건너뛴다
 - Go판이 적용한 DB에 Java판을, Java판이 적용한 DB에 Go판을 붙일 수 있게 만들었다(기록 모양이 같다는 것까지만 시험했다. Go 프로세스와 실제로 섞어 돌려 보지는 않았다)
 - 동시성: 사용자 줄 `FOR NO KEY UPDATE`, 구독 단위 `pg_advisory_xact_lock(hashtextextended(...))`(키 문자열도 Go와 같다), 유일 제약 + `ON CONFLICT DO NOTHING`, `lock_timeout 5s`/`statement_timeout 10s`/`idle_in_transaction_session_timeout 30s`를 `set_config(..., true)`로 트랜잭션에만
 - 순서: 스토어 조회(트랜잭션 밖) → 짧은 트랜잭션(잠금, 원장, 지급) → 커밋 뒤 스토어 확인(acknowledge/consume)

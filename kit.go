@@ -89,7 +89,9 @@ type Kit struct {
 	Metrics Metrics
 	// EventKeep은 권한 변경 이벤트(iap_events)의 보존 기간이다. 0이면 30일, 1일보다 짧으면 1일(spec.md 14.5).
 	// 받는 쪽이 이보다 오래 읽지 않으면 커서가 410(ErrEventsExpired)이 된다
-	EventKeep time.Duration
+	EventKeep    time.Duration
+	modOn        sync.Map // 깔린 것으로 확인한 선택 모듈(modules.go)
+	modOffLogged sync.Map // 정기 처리가 "모듈 없음"을 한 번 남긴 모듈
 }
 
 // New는 결제 서버를 만든다. stores가 비어 있으면 결제를 끈 것이다(경로도 정기 처리도 없다).

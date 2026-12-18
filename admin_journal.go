@@ -37,20 +37,20 @@ import (
 
 // routeIAPLedger는 장부 경로를 붙인다(purchase.go의 routeIAP가 부른다).
 func (s *Kit) routeIAPLedger(m *http.ServeMux) {
-	m.HandleFunc("GET /admin/iap/ledger/journal", s.wrap(s.iapAdminJournal))
-	m.HandleFunc("GET /admin/iap/ledger/journal/{id}", s.wrap(s.iapAdminJournalOne))
-	m.HandleFunc("GET /admin/iap/ledger/trial-balance", s.wrap(s.iapAdminTrialBalance))
-	m.HandleFunc("GET /admin/iap/ledger/accounts/{account}", s.wrap(s.iapAdminAccountLedger))
-	m.HandleFunc("GET /admin/iap/ledger/general", s.wrap(s.iapAdminGeneralLedger))
-	m.HandleFunc("GET /admin/iap/ledger/summary", s.wrap(s.iapAdminLedgerSummary))
-	m.HandleFunc("GET /admin/iap/ledger/deferred", s.wrap(s.iapAdminDeferred))
-	m.HandleFunc("GET /admin/iap/ledger/periods", s.wrap(s.iapAdminPeriods))
-	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/close", s.wrap(s.iapAdminPeriodAction("close")))
-	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/reopen", s.wrap(s.iapAdminPeriodAction("reopen")))
-	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/review", s.wrap(s.iapAdminPeriodAction("review")))
-	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/hold", s.wrap(s.iapAdminPeriodHold))
-	m.HandleFunc("GET /admin/iap/ledger/export", s.wrap(s.iapAdminLedgerExport))
-	m.HandleFunc("POST /admin/iap/ledger/adjustments", s.wrap(s.iapAdminAdjustment))
+	m.HandleFunc("GET /admin/iap/ledger/journal", s.wrap(s.needs(ModuleLedger, s.iapAdminJournal)))
+	m.HandleFunc("GET /admin/iap/ledger/journal/{id}", s.wrap(s.needs(ModuleLedger, s.iapAdminJournalOne)))
+	m.HandleFunc("GET /admin/iap/ledger/trial-balance", s.wrap(s.needs(ModuleLedger, s.iapAdminTrialBalance)))
+	m.HandleFunc("GET /admin/iap/ledger/accounts/{account}", s.wrap(s.needs(ModuleLedger, s.iapAdminAccountLedger)))
+	m.HandleFunc("GET /admin/iap/ledger/general", s.wrap(s.needs(ModuleLedger, s.iapAdminGeneralLedger)))
+	m.HandleFunc("GET /admin/iap/ledger/summary", s.wrap(s.needs(ModuleLedger, s.iapAdminLedgerSummary)))
+	m.HandleFunc("GET /admin/iap/ledger/deferred", s.wrap(s.needs(ModuleLedger, s.iapAdminDeferred)))
+	m.HandleFunc("GET /admin/iap/ledger/periods", s.wrap(s.needs(ModuleLedger, s.iapAdminPeriods)))
+	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/close", s.wrap(s.needs(ModuleLedger, s.iapAdminPeriodAction("close"))))
+	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/reopen", s.wrap(s.needs(ModuleLedger, s.iapAdminPeriodAction("reopen"))))
+	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/review", s.wrap(s.needs(ModuleLedger, s.iapAdminPeriodAction("review"))))
+	m.HandleFunc("POST /admin/iap/ledger/periods/{period}/hold", s.wrap(s.needs(ModuleLedger, s.iapAdminPeriodHold)))
+	m.HandleFunc("GET /admin/iap/ledger/export", s.wrap(s.needs(ModuleLedger, s.iapAdminLedgerExport)))
+	m.HandleFunc("POST /admin/iap/ledger/adjustments", s.wrap(s.needs(ModuleLedger, s.iapAdminAdjustment)))
 }
 
 // iapJournalPurchaseID는 분개의 거래를 원장 줄 번호로 바꾸는 SQL 조각이다(원장, 탈퇴 보관 순).

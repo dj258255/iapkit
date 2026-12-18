@@ -1188,6 +1188,14 @@ func (s *Kit) iapLedgerStage(jobCtx context.Context, res *iapSweepResult) {
 	if _, err := s.ledgerConfig(); err != nil {
 		return // 설정 문제는 켤 때 config 경보로 한 시간마다 알린다. 틀린 설정(시간대)으로 적지 않는다
 	}
+	if on, err := s.moduleOn(jobCtx, ModuleLedger); err != nil {
+		return // DB 오류는 다음 바퀴에 다시
+	} else if !on {
+		if s.ledger != nil { // WithAccounting을 줬는데 테이블이 없다: 설정 실수라 한 번 알린다
+			s.moduleOffOnce(ModuleLedger, "ledger stage")
+		}
+		return
+	}
 	ctx, cancel := context.WithTimeout(jobCtx, iapLedgerStageMax)
 	defer cancel()
 	now := time.Now()

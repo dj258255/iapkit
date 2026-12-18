@@ -12,7 +12,7 @@ func TestPurchaseServicePeriodIsPreserved(t *testing.T) {
 	if _, err := db.Exec(ctx, `CREATE TABLE users (id BIGSERIAL PRIMARY KEY)`); err != nil {
 		t.Fatal(err)
 	}
-	if err := Migrate(ctx, db); err != nil {
+	if err := Migrate(ctx, db, WithModules(AllModules...)); err != nil {
 		t.Fatal(err)
 	}
 	start := time.Date(2031, time.January, 1, 3, 0, 0, 0, time.UTC)

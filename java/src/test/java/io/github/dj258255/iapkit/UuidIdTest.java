@@ -39,7 +39,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  */
 @RequiresDb
 @SpringBootTest(classes = UuidTestApp.class, webEnvironment = SpringBootTest.WebEnvironment.MOCK,
-        properties = {"iapkit.enabled=true", "iapkit.worker=false", "iapkit.users.id-type=uuid", "spring.main.banner-mode=off"})
+        properties = {"iapkit.enabled=true", "iapkit.worker=false", "iapkit.modules=ledger,events,web", "iapkit.users.id-type=uuid", "spring.main.banner-mode=off"})
 @AutoConfigureMockMvc
 class UuidIdTest {
     @Autowired MockMvc mvc;

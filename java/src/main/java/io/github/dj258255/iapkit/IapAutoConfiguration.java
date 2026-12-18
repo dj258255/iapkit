@@ -129,7 +129,7 @@ public class IapAutoConfiguration {
     SmartInitializingSingleton iapInitializer(JdbcTemplate jdbc, PlatformTransactionManager txm, IapUsers users, IapProperties props, ObjectProvider<IapCatalog> catalog) {
         return () -> {
             TransactionTemplate tx = new TransactionTemplate(txm);
-            if (props.isMigrate()) new IapMigrator(jdbc, tx, users).migrate();
+            if (props.isMigrate()) new IapMigrator(jdbc, tx, users, java.util.Set.copyOf(props.getModules())).migrate();
             IapCatalog c = catalog.getIfAvailable();
             if (c != null) new IapCatalogSeeder(jdbc, tx).seed(c);
         };

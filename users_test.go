@@ -221,7 +221,7 @@ func TestMigrateWithOtherUsersTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	opt := WithUsers(Users{Table: "members", ID: "member_id"})
-	if err := Migrate(ctx, db, opt); err != nil {
+	if err := Migrate(ctx, db, opt, WithModules(AllModules...)); err != nil {
 		t.Fatal(err)
 	}
 	// 키트 테이블의 FK 가운데 사용자 테이블을 가리키는 것이 있고, 모두 members로 간다

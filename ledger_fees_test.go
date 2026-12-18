@@ -677,7 +677,7 @@ func TestMigration011OnLedgerDB(t *testing.T) {
 		t.Fatalf("v0.8.0 상태: %d줄 합 %d %v", before, sum, err)
 	}
 	// 011 적용(Migrate는 적용한 것은 건너뛴다)
-	if err = Migrate(ctx, db); err != nil {
+	if err = Migrate(ctx, db, WithModules(AllModules...)); err != nil {
 		t.Fatalf("011 적용: %v", err)
 	}
 	var version int
@@ -723,7 +723,7 @@ func TestMigration011OnLedgerDB(t *testing.T) {
 		t.Fatalf("보류 칸: %v", err)
 	}
 	// 두 번 불러도 같다
-	if err = Migrate(ctx, db); err != nil {
+	if err = Migrate(ctx, db, WithModules(AllModules...)); err != nil {
 		t.Fatal(err)
 	}
 }
