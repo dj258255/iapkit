@@ -46,6 +46,7 @@ type config struct {
 	Sandbox     bool
 	Catalog     iapkit.Catalog
 	// 웹훅 받는 곳 하나(spec.md 14.7). IAPKIT_WEBHOOK_URL, IAPKIT_WEBHOOK_SECRET(whsec_…, 바꾸는 동안은 쉼표로 둘)
+	IDs            idKind // 사용자 번호 종류(IAPKIT_USER_ID_TYPE)
 	WebhookURL     string
 	WebhookSecrets []string
 }
@@ -105,10 +106,13 @@ func build(ctx context.Context, db *pgxpool.Pool, cfg config, stores map[iap.Rou
 		return nil, nil, err
 	}
 	// 사용자 테이블. 사용자 번호는 앱 서버가 정한다. 여기서는 번호만 저장한다
-	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS users (id BIGINT PRIMARY KEY)`); err != nil {
+	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS users (id `+cfg.IDs.sqlType()+` PRIMARY KEY)`); err != nil {
 		return nil, nil, err
 	}
-	if err := iapkit.Migrate(ctx, db); err != nil {
+	if err := cfg.IDs.checkUsersTable(ctx, db); err != nil {
+		return nil, nil, err
+	}
+	if err := iapkit.Migrate(ctx, db, cfg.IDs.users()); err != nil {
 		return nil, nil, err
 	}
 	if err := iapkit.Seed(ctx, db, cfg.Catalog); err != nil {
@@ -117,19 +121,19 @@ func build(ctx context.Context, db *pgxpool.Pool, cfg config, stores map[iap.Rou
 	// 쓴 양. 산 양은 결제 원장에서 읽는다(사본을 두지 않는다). 키트 테이블(iap_)과 이름이 겹치지 않는다
 	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS iapsrv_spends (
 		id         BIGSERIAL PRIMARY KEY,
-		user_id    BIGINT REFERENCES users(id) ON DELETE SET NULL, -- 계정을 지워도 쓴 기록은 남긴다(spec.md 15.1)
+		user_id    `+cfg.IDs.sqlType()+` REFERENCES users(id) ON DELETE SET NULL, -- 계정을 지워도 쓴 기록은 남긴다(spec.md 15.1)
 		amount     INT NOT NULL CHECK (amount > 0),
 		spend_key  TEXT NOT NULL,
 		created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 		UNIQUE (user_id, spend_key))`); err != nil {
 		return nil, nil, err
 	}
-	if err := ensureUsersTables(ctx, db); err != nil {
+	if err := ensureUsersTables(ctx, db, cfg.IDs); err != nil {
 		return nil, nil, err
 	}
 
-	kit := iapkit.New(db, stores, iapkit.Rules{}, cfg.Sandbox)
-	kit.Auth = headerAuth(db)
+	kit := iapkit.New(db, stores, iapkit.Rules{}, cfg.Sandbox, cfg.IDs.users())
+	kit.AuthID = headerAuth(db, cfg.IDs)
 	if w := cfg.webhook(); w != nil {
 		kit.Webhooks = []iapkit.Webhook{*w}
 	}
@@ -139,11 +143,11 @@ func build(ctx context.Context, db *pgxpool.Pool, cfg config, stores map[iap.Rou
 
 	mux := http.NewServeMux()
 	kit.Routes(mux)
-	mux.HandleFunc("GET /v1/users/{id}/entitlements", entitlements(kit))
-	mux.HandleFunc("GET /v1/users/{id}/units", units(db, kit))
-	mux.HandleFunc("POST /v1/users/{id}/spend", spend(db, kit))
+	mux.HandleFunc("GET /v1/users/{id}/entitlements", entitlements(kit, cfg.IDs))
+	mux.HandleFunc("GET /v1/users/{id}/units", units(db, kit, cfg.IDs))
+	mux.HandleFunc("POST /v1/users/{id}/spend", spend(db, kit, cfg.IDs))
 	mux.HandleFunc("GET /v1/events", events(kit))
-	mux.HandleFunc("DELETE /v1/users/{id}", deleteUserHandler(db, kit))
+	mux.HandleFunc("DELETE /v1/users/{id}", deleteUserHandler(db, kit, cfg.IDs))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "iap": kit.Enabled(), "fake": cfg.Fake})
 	})
@@ -240,22 +244,22 @@ func secretEq(got, want string) bool {
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
-// headerAuth는 kit.Auth다. gate가 서비스 키를 이미 확인했다. 여기서는 앱 서버가 정한 사용자 번호를 읽고, 처음 보는 번호면 만든다.
+// headerAuth는 kit.AuthID다. gate가 서비스 키를 이미 확인했다. 여기서는 앱 서버가 정한 사용자 번호를 읽고, 처음 보는 번호면 만든다.
 // 지운 번호면 410 iap_user_deleted이고 사용자 줄을 만들지 않는다(spec.md 15.3).
-func headerAuth(db *pgxpool.Pool) func(http.ResponseWriter, *http.Request) (int64, bool) {
-	return func(w http.ResponseWriter, r *http.Request) (int64, bool) {
-		id, err := strconv.ParseInt(r.Header.Get(headerUser), 10, 64)
-		if err != nil || id <= 0 {
-			writeJSON(w, http.StatusBadRequest, map[string]any{"error": headerUser + " 헤더에 사용자 번호(1 이상의 정수)를 넣는다"})
-			return 0, false
+func headerAuth(db *pgxpool.Pool, ids idKind) func(http.ResponseWriter, *http.Request) (any, bool) {
+	return func(w http.ResponseWriter, r *http.Request) (any, bool) {
+		id, ok := ids.parse(r.Header.Get(headerUser))
+		if !ok {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": headerUser + " 헤더에 사용자 번호(" + ids.want() + ")를 넣는다"})
+			return nil, false
 		}
-		switch err = ensureUser(r.Context(), db, id); {
+		switch err := ensureUser(r.Context(), db, id); {
 		case errors.Is(err, errUserDeleted):
 			writeJSON(w, http.StatusGone, map[string]any{"error": "iap_user_deleted"})
-			return 0, false
+			return nil, false
 		case err != nil:
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "db"})
-			return 0, false
+			return nil, false
 		}
 		return id, true
 	}
@@ -265,16 +269,6 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(v)
-}
-
-// pathUser는 경로의 {id}를 사용자 번호로 읽는다. 틀리면 응답을 쓰고 false다.
-func pathUser(w http.ResponseWriter, r *http.Request) (int64, bool) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "사용자 번호는 1 이상의 정수"})
-		return 0, false
-	}
-	return id, true
 }
 
 // events는 GET /v1/events?after=<커서>&limit=<1~500> 이다(spec.md 14.3). 권한이 바뀐 사용자를 차례로 준다.
@@ -306,9 +300,9 @@ func events(kit *iapkit.Kit) http.HandlerFunc {
 
 // entitlements는 GET /v1/users/{id}/entitlements 이다. 지금 유효한 구독이 주는 권한 이름. 읽기만 하고 사용자를 만들지 않는다
 // (모르는 사용자는 빈 목록). 앱 서버가 기능을 막을 때 쓴다. 앱이 보낸 값이 아니라 원장을 본다.
-func entitlements(kit *iapkit.Kit) http.HandlerFunc {
+func entitlements(kit *iapkit.Kit, ids idKind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := pathUser(w, r)
+		user, ok := ids.path(w, r)
 		if !ok {
 			return
 		}
@@ -325,7 +319,7 @@ func entitlements(kit *iapkit.Kit) http.HandlerFunc {
 }
 
 // balance는 산 수량, 쓴 양, 남은 양이다. 호출한 쪽이 사용자 줄을 먼저 잠근 트랜잭션이어야 합계가 그사이 바뀌지 않는다.
-func balance(ctx context.Context, tx pgx.Tx, kit *iapkit.Kit, user int64) (bought, spent int, err error) {
+func balance(ctx context.Context, tx pgx.Tx, kit *iapkit.Kit, user any) (bought, spent int, err error) {
 	if bought, err = kit.Units(ctx, tx, user, ""); err != nil {
 		return 0, 0, err
 	}
@@ -334,9 +328,9 @@ func balance(ctx context.Context, tx pgx.Tx, kit *iapkit.Kit, user int64) (bough
 }
 
 // units는 GET /v1/users/{id}/units 이다. {"bought":100,"spent":60,"left":40}. 읽기만 한다. 모르는 사용자는 0
-func units(db *pgxpool.Pool, kit *iapkit.Kit) http.HandlerFunc {
+func units(db *pgxpool.Pool, kit *iapkit.Kit, ids idKind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := pathUser(w, r)
+		user, ok := ids.path(w, r)
 		if !ok {
 			return
 		}
@@ -368,7 +362,7 @@ type spendResult struct {
 // spendUnits는 수량을 쓴다. 한 트랜잭션에서 사용자 줄을 잠그고(키트의 지급·환불과 차례로 일어난다) 잔액을 읽고 쓴다.
 // key는 앱 서버가 정하는 멱등 키다. 같은 (사용자, key)를 다시 보내면 한 번만 차감하고 같은 결과를 준다
 // (앱 서버가 응답을 못 받고 다시 보내는 경우). 모르는 사용자는 잠글 줄이 없으므로 모자란 것으로 본다. 지운 사용자면 errUserDeleted.
-func spendUnits(ctx context.Context, db *pgxpool.Pool, kit *iapkit.Kit, user int64, amount int, key string) (spendResult, error) {
+func spendUnits(ctx context.Context, db *pgxpool.Pool, kit *iapkit.Kit, user any, amount int, key string) (spendResult, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return spendResult{}, err
@@ -411,9 +405,9 @@ func spendUnits(ctx context.Context, db *pgxpool.Pool, kit *iapkit.Kit, user int
 
 // spend는 POST /v1/users/{id}/spend {"amount":60,"key":"order-123"} 이다.
 // 200 {"left":40,"replayed":false}, 모자라면 409 {"error":"...","left":n}, 같은 key에 다른 amount면 422
-func spend(db *pgxpool.Pool, kit *iapkit.Kit) http.HandlerFunc {
+func spend(db *pgxpool.Pool, kit *iapkit.Kit, ids idKind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := pathUser(w, r)
+		user, ok := ids.path(w, r)
 		if !ok {
 			return
 		}

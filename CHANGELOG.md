@@ -20,6 +20,9 @@
   - Java: 정기 작업이 같은 만료·정리 함수를 부른다. 꺼내 가기 API는 없다
   - 단독 서버: `GET /v1/events`
   - 깨지는 변경: 없음. 다만 마이그레이션 수(15), 키트 테이블 수(22), `user_id` 칸 수를 고정해 둔 시험이 있으면 고친다(`iap_events.user_id`는 일부러 `TEXT`이고 외래 키가 없다)
+- 단독 서버 UUID 사용자 번호(#99). `IAPKIT_USER_ID_TYPE=UUID`
+  - 키트 테이블(`WithUsers`), `users`, `iapsrv_spends`, `iapsrv_deleted_users`가 UUID 칸으로 생긴다. 헤더·경로의 번호는 대시가 있는 36자, 소문자로 맞춘다
+  - 다른 종류로 만든 DB로 켜면 켜지지 않는다(옮기는 길 없음)
 - Kafka 출구(#97). DB 변경 없음(커서는 016의 `iap_webhook_state`)
   - 핵심: `EventPublisher` 인터페이스, `Kit.Publishers`, `Kit.RunPublisher`(스토어 설정 없는 Kit으로도 돈다). 묶음 100건, 실패하면 포기하지 않고 1초~5분 간격으로 다시
   - 별도 모듈 `github.com/dj258255/iapkit/kafka`(franz-go): `kafka.New(brokers, topic)`. 키는 사용자 번호, 값은 이벤트 JSON, 헤더 `event-id`

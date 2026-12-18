@@ -51,6 +51,9 @@ func main() {
 		Sandbox:     iapkit.SandboxFromEnv(),
 		Catalog:     cat,
 	}
+	if cfg.IDs, err = parseIDKind(os.Getenv("IAPKIT_USER_ID_TYPE")); err != nil {
+		log.Fatal(err)
+	}
 	for _, sec := range strings.Split(os.Getenv("IAPKIT_WEBHOOK_SECRET"), ",") {
 		if sec = strings.TrimSpace(sec); sec != "" {
 			cfg.WebhookSecrets = append(cfg.WebhookSecrets, sec)

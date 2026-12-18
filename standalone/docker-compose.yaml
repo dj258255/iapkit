@@ -30,6 +30,8 @@ services:
       IAPKIT_ADMIN_SECRET: ${IAPKIT_ADMIN_SECRET:-}
       IAPKIT_CATALOG_FILE: /etc/iapkit/catalog.example.json
       IAPKIT_FAKE: ${IAPKIT_FAKE:-}
+      # 사용자 번호 종류: BIGINT(기본) 또는 UUID. 처음 켤 때 정하고 바꾸지 않는다
+      IAPKIT_USER_ID_TYPE: ${IAPKIT_USER_ID_TYPE:-}
       IAP_ENABLED: ${IAP_ENABLED:-}
       IAP_ALLOW_SANDBOX: ${IAP_ALLOW_SANDBOX:-}
       IAP_APPLE_KEY_P8: ${IAP_APPLE_KEY_P8:-}

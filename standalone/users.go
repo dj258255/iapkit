@@ -3,9 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
-	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dj258255/iapkit"
@@ -23,7 +24,7 @@ var errUserDeleted = errors.New("지운 사용자")
 //     쓴 기록은 결제 기록처럼 남기고(15.1) user_id만 NULL로 둔다. 규칙이 이미 SET NULL이면 아무것도 하지 않는다
 const usersDDL = `
 CREATE TABLE IF NOT EXISTS iapsrv_deleted_users (
-	id         BIGINT PRIMARY KEY,
+	id         {{id}} PRIMARY KEY,
 	deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 DO $$
@@ -38,7 +39,7 @@ BEGIN
 END $$;`
 
 // ensureUsersTables는 서버가 켤 때 부른다. 서버 여러 대가 동시에 켜도 DDL이 겹치지 않게 잠근다.
-func ensureUsersTables(ctx context.Context, db *pgxpool.Pool) error {
+func ensureUsersTables(ctx context.Context, db *pgxpool.Pool, ids idKind) error {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
@@ -47,7 +48,7 @@ func ensureUsersTables(ctx context.Context, db *pgxpool.Pool) error {
 	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('iapsrv.ddl', 0))`); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, usersDDL); err != nil {
+	if _, err = tx.Exec(ctx, strings.ReplaceAll(usersDDL, "{{id}}", ids.sqlType())); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
@@ -55,8 +56,8 @@ func ensureUsersTables(ctx context.Context, db *pgxpool.Pool) error {
 
 // lockUserID는 사용자 번호 하나의 advisory lock이다(트랜잭션이 끝나면 풀린다).
 // 사용자 줄이 아직 없어도 잡을 수 있어서, 만들기와 지우기를 차례로 세운다(spec.md 15.3).
-func lockUserID(ctx context.Context, tx pgx.Tx, id int64) error {
-	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('iapsrv.user:' || $1, 0))`, strconv.FormatInt(id, 10))
+func lockUserID(ctx context.Context, tx pgx.Tx, id any) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('iapsrv.user:' || $1, 0))`, fmt.Sprint(id))
 	return err
 }
 
@@ -64,7 +65,7 @@ func lockUserID(ctx context.Context, tx pgx.Tx, id int64) error {
 //   - 이미 있는 사용자(거의 모든 요청)는 잠금 없이 한 번 읽고 끝난다
 //   - 없으면 잠근 뒤 삭제 표시를 보고 넣는다. 잠그지 않으면, 커밋 전인 삭제의 표시를 못 보고 넣기가 사용자 줄을 기다렸다가
 //     삭제가 커밋된 뒤 충돌 없이 들어가 지운 번호가 되살아난다
-func ensureUser(ctx context.Context, db *pgxpool.Pool, id int64) error {
+func ensureUser(ctx context.Context, db *pgxpool.Pool, id any) error {
 	var exists bool
 	if err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = $1)`, id).Scan(&exists); err != nil || exists {
 		return err
@@ -93,7 +94,7 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-func isDeleted(ctx context.Context, q querier, id int64) (bool, error) {
+func isDeleted(ctx context.Context, q querier, id any) (bool, error) {
 	var deleted bool
 	err := q.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM iapsrv_deleted_users WHERE id = $1)`, id).Scan(&deleted)
 	return deleted, err
@@ -102,7 +103,7 @@ func isDeleted(ctx context.Context, q querier, id int64) (bool, error) {
 // deleteUser는 한 트랜잭션에서 삭제 표시를 남기고 사용자 줄을 지운다. 나머지는 외래 키 규칙(spec.md 15.1)이 처리한다.
 // 처음 보는 번호도 표시를 남긴다(사용자 서비스에서 지운 뒤 결제 쪽이 그 번호를 처음 만나는 경우를 막는다).
 // 지운 줄이 있을 때만 delete 이벤트를 쓴다. 그래서 같은 요청을 두 번 보내도 이벤트는 한 건이다.
-func deleteUser(ctx context.Context, db *pgxpool.Pool, kit *iapkit.Kit, id int64) error {
+func deleteUser(ctx context.Context, db *pgxpool.Pool, kit *iapkit.Kit, id any) error {
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
@@ -127,14 +128,14 @@ func deleteUser(ctx context.Context, db *pgxpool.Pool, kit *iapkit.Kit, id int64
 }
 
 // deleteUserHandler는 DELETE /v1/users/{id} 이다. 언제나 204(처음, 다시, 처음 보는 번호 모두). 보내는 쪽은 204를 받을 때까지 다시 보낸다.
-func deleteUserHandler(db *pgxpool.Pool, kit *iapkit.Kit) http.HandlerFunc {
+func deleteUserHandler(db *pgxpool.Pool, kit *iapkit.Kit, ids idKind) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, ok := pathUser(w, r)
+		id, ok := ids.path(w, r)
 		if !ok {
 			return
 		}
 		if err := deleteUser(r.Context(), db, kit, id); err != nil {
-			log.Printf("사용자 %d 삭제 실패: %v", id, err)
+			log.Printf("사용자 %v 삭제 실패: %v", id, err)
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "db"})
 			return
 		}
