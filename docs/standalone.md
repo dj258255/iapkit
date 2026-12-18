@@ -88,6 +88,7 @@
 | `IAPKIT_SHARED_SECRET` | 앱 서버와 나눈 공유 비밀(24자 이상, 키 이름 `env`). 키 테이블에 쓸 수 있는 키가 있으면 없어도 된다 |
 | `IAPKIT_ADMIN_SECRET` | 없으면 운영자 경로 꺼짐. 공유 비밀과 달라야 한다(24자 이상) |
 | `IAPKIT_USER_ID_TYPE` | 사용자 번호 종류. `BIGINT`(기본) 또는 `UUID`. 사용자 서비스가 UUID를 쓰면 `UUID`. 처음 켤 때 테이블 칸 타입이 정해지고, 다른 종류로 만든 DB로는 켜지지 않는다 |
+| `IAPKIT_MODULES` | 만들 선택 모듈(`spec.md` 6.1). 쉼표로 `ledger`, `events`, `web`. 비면 `events`(꺼내 가기 `/v1/events`와 웹훅이 이것을 쓴다). 이미 깔린 모듈은 적지 않아도 따라간다 |
 | `IAPKIT_WEBHOOK_URL` | 권한이 바뀔 때 이벤트를 POST할 주소(`spec.md` 14.7). 없으면 보내지 않는다(꺼내 가기는 늘 된다). 받는 곳 이름은 `default` |
 | `IAPKIT_WEBHOOK_SECRET` | 서명 키 `whsec_<base64>`(24바이트 이상, 예: `echo whsec_$(openssl rand -base64 32)`). 바꾸는 동안은 쉼표로 둘을 주면 둘 다로 서명한다. 주소가 있으면 꼭 있어야 한다 |
 | `IAPKIT_CATALOG_FILE` | 파는 상품 목록 JSON 경로([`standalone/catalog.example.json`](../standalone/catalog.example.json)). 켤 때 DB에 없는 줄만 넣는다 |

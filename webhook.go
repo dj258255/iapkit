@@ -102,6 +102,13 @@ func WebhookSign(secret, id string, timestamp int64, body []byte) (string, error
 
 // startWebhooks는 받는 곳마다 보내기 고루틴을 띄운다(StartWorker가 부른다).
 func (s *Kit) startWebhooks(ctx context.Context) {
+	if len(s.Webhooks) == 0 {
+		return
+	}
+	if on, err := s.moduleOn(ctx, ModuleEvents); err == nil && !on {
+		s.alert("webhook off: " + ErrModuleOff.Error())
+		return
+	}
 	for _, w := range s.Webhooks {
 		if err := webhookCheck(w); err != nil {
 			s.alert("webhook off: " + err.Error())
@@ -293,6 +300,9 @@ func nullableStatus(c int) *int {
 
 // iapPurgeWebhookFailed는 90일이 지난 포기 기록을 지운다(보존 정리가 하루에 한 번 부른다).
 func (s *Kit) iapPurgeWebhookFailed(ctx context.Context) (int64, error) {
+	if on, err := s.moduleOn(ctx, ModuleEvents); err != nil || !on {
+		return 0, err
+	}
 	tag, err := s.DB.Exec(ctx, `DELETE FROM iap_webhook_failed WHERE failed_at < now() - make_interval(days => $1)`, webhookFailedKeepDays)
 	if err != nil {
 		return 0, err
@@ -303,8 +313,8 @@ func (s *Kit) iapPurgeWebhookFailed(ctx context.Context) (int64, error) {
 // ---- 운영자 경로 ----
 
 func (s *Kit) routeWebhooks(m *http.ServeMux) {
-	m.HandleFunc("GET /admin/iap/webhooks", s.wrap(s.iapAdminWebhooks))
-	m.HandleFunc("POST /admin/iap/webhooks/failed/{id}/resend", s.wrap(s.iapAdminWebhookResend))
+	m.HandleFunc("GET /admin/iap/webhooks", s.wrap(s.needs(ModuleEvents, s.iapAdminWebhooks)))
+	m.HandleFunc("POST /admin/iap/webhooks/failed/{id}/resend", s.wrap(s.needs(ModuleEvents, s.iapAdminWebhookResend)))
 }
 
 // GET /admin/iap/webhooks: 받는 곳마다 상태, 아직 다시 보내지 않은 포기 건(최근 500건)

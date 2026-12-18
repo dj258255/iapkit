@@ -4,7 +4,11 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
@@ -21,11 +25,65 @@ public class IapMigrator {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate tx;
     private final IapUsers users;
+    private final Set<String> modules;
 
+    /** 선택 모듈. 이름과 번호는 migrations/modules.txt에 있고 Go판 Module 상수와 같다(spec.md 6.1) */
+    public static final Set<String> ALL_MODULES = Set.of("ledger", "events", "web");
+
+    /** 핵심 테이블만(이미 깔린 모듈은 따라간다) */
     public IapMigrator(JdbcTemplate jdbc, TransactionTemplate tx, IapUsers users) {
+        this(jdbc, tx, users, Set.of());
+    }
+
+    public IapMigrator(JdbcTemplate jdbc, TransactionTemplate tx, IapUsers users, Set<String> modules) {
+        for (String m : modules) {
+            if (!ALL_MODULES.contains(m)) throw new IllegalStateException("iapkit: unknown module " + m + " (ledger, events, web)");
+        }
         this.jdbc = jdbc;
         this.tx = tx;
         this.users = users;
+        this.modules = Set.copyOf(modules);
+    }
+
+    /** modules.txt를 읽어 번호 → 모듈. 없는 번호는 핵심이다(Go판 migrationModules와 같은 규칙) */
+    static Map<Integer, String> moduleOf() {
+        try {
+            Resource[] found = new PathMatchingResourcePatternResolver().getResources("classpath*:iapkit/migrations/modules.txt");
+            if (found.length != 1) throw new IllegalStateException("iapkit migrations/modules.txt not found");
+            Map<Integer, String> out = new HashMap<>();
+            for (String line : new String(found[0].getInputStream().readAllBytes(), StandardCharsets.UTF_8).split("\n")) {
+                String[] f = line.trim().split("\\s+");
+                if (f.length == 0 || f[0].isEmpty() || f[0].startsWith("#")) continue;
+                if (!ALL_MODULES.contains(f[0]) || f.length < 2) throw new IllegalStateException("iapkit modules.txt: bad line " + line);
+                for (int i = 1; i < f.length; i++) {
+                    int v = Integer.parseInt(f[i]);
+                    if (v < 1 || out.put(v, f[0]) != null) throw new IllegalStateException("iapkit modules.txt: bad version " + f[i]);
+                }
+            }
+            return out;
+        } catch (IOException | NumberFormatException e) {
+            throw new IllegalStateException("iapkit modules.txt not readable", e);
+        }
+    }
+
+    /**
+     * 이번에 적용할 번호: 아직 적용하지 않은 핵심 파일과, 켠 모듈 · 이미 깔린 모듈의 파일(Go판 migrationPlan과 같은 규칙).
+     * 파일 하나라도 적용된 모듈은 깔린 것으로 보고 계속 따라간다
+     */
+    static List<Integer> plan(int n, Map<Integer, String> moduleOf, Set<Integer> done, Set<String> want) {
+        Set<String> on = new HashSet<>(want);
+        for (int v : done) {
+            String m = moduleOf.get(v);
+            if (m != null) on.add(m);
+        }
+        List<Integer> out = new ArrayList<>();
+        for (int v = 1; v <= n; v++) {
+            if (done.contains(v)) continue;
+            String m = moduleOf.get(v);
+            if (m != null && !on.contains(m)) continue; // 켜지 않은 모듈. 나중에 켜면 그때 적용한다
+            out.add(v);
+        }
+        return out;
     }
 
     record MigrationFile(int version, String name, Resource resource) {}
@@ -71,6 +129,10 @@ public class IapMigrator {
 
     public void migrate() {
         List<MigrationFile> files = files();
+        Map<Integer, String> moduleOf = moduleOf();
+        for (int v : moduleOf.keySet()) {
+            if (v > files.size()) throw new IllegalStateException("iapkit modules.txt: version " + v + " has no file");
+        }
         tx.executeWithoutResult(status -> {
             jdbc.query("SELECT pg_advisory_xact_lock(hashtextextended('iapkit.migrate', 0))", rs -> { });
             jdbc.execute("CREATE TABLE IF NOT EXISTS iapkit_schema_history (version integer PRIMARY KEY, name text NOT NULL, installed_at timestamptz NOT NULL DEFAULT now())");
@@ -78,9 +140,9 @@ public class IapMigrator {
             if (Boolean.TRUE.equals(newer)) {
                 throw new IllegalStateException("iapkit schema has newer migrations; review before starting this server");
             }
-            for (MigrationFile f : files) {
-                Boolean done = jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM iapkit_schema_history WHERE version=?)", Boolean.class, f.version());
-                if (Boolean.TRUE.equals(done)) continue;
+            Set<Integer> done = new HashSet<>(jdbc.queryForList("SELECT version FROM iapkit_schema_history", Integer.class));
+            for (int v : plan(files.size(), moduleOf, done, modules)) {
+                MigrationFile f = files.get(v - 1);
                 String sql;
                 try {
                     sql = new String(f.resource().getInputStream().readAllBytes(), StandardCharsets.UTF_8);

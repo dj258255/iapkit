@@ -9,6 +9,8 @@ public class IapProperties {
     private boolean enabled = false;
     /** 시작할 때 마이그레이션을 돌린다 */
     private boolean migrate = true;
+    /** 만들 선택 모듈(ledger, events, web). 핵심 테이블은 늘 만든다. 이미 깔린 모듈은 적지 않아도 따라간다(spec.md 6.1) */
+    private java.util.List<String> modules = new java.util.ArrayList<>();
     /** 샌드박스 거래에도 지급할지(IAP_ALLOW_SANDBOX). 켜 두면 실제로 결제하지 않은 사람이 권한을 받는다 */
     private boolean allowSandbox = false;
     /** 24시간에 서버가 스토어에 요청하는 환불의 상한. 0이면 환불하지 않고 세기만 한다. 기본 20 */
@@ -102,6 +104,8 @@ public class IapProperties {
 
     public boolean isEnabled() { return enabled; }
     public void setEnabled(boolean enabled) { this.enabled = enabled; }
+    public java.util.List<String> getModules() { return modules; }
+    public void setModules(java.util.List<String> modules) { this.modules = modules; }
     public boolean isMigrate() { return migrate; }
     public void setMigrate(boolean migrate) { this.migrate = migrate; }
     public boolean isAllowSandbox() { return allowSandbox; }

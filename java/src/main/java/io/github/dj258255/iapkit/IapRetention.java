@@ -111,7 +111,8 @@ class IapRetention {
                     ORDER BY id LIMIT ?)""", KEEP_YEARS, BATCH);
         // 권한 변경 이벤트(015): 기록 보존이 아니라 전달용이라 30일만 둔다(Go판의 EventKeep 기본값과 같다)
         int ev = 0;
-        for (int i = 0; i < 100; i++) {
+        boolean events = Boolean.TRUE.equals(jdbc.queryForObject("SELECT to_regclass('iap_events') IS NOT NULL", Boolean.class)); // 이벤트 모듈(spec.md 6.1)
+        for (int i = 0; events && i < 100; i++) {
             Integer k = jdbc.queryForObject("SELECT iap_events_purge(interval '30 days', ?)", Integer.class, BATCH);
             ev += k == null ? 0 : k;
             if (k == null || k < BATCH) break;

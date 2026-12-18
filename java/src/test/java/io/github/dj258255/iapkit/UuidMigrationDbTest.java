@@ -46,7 +46,7 @@ class UuidMigrationDbTest {
     @Test
     void javaUuidMigrationMatchesWhatGoWouldCreate() throws Exception {
         Env java = env(true), go = env(true);
-        new IapMigrator(java.jdbc(), java.tx(), IapUsers.of(null, null, "UUID")).migrate();
+        new IapMigrator(java.jdbc(), java.tx(), IapUsers.of(null, null, "UUID"), IapMigrator.ALL_MODULES).migrate();
         // Go판은 {{users}}를 채우고 user_id 칸만 UUID로 바꾼 SQL을 실행하고 (번호, 파일 이름)을 기록한다. 같은 일을 손으로 한다
         go.jdbc().execute("CREATE TABLE iapkit_schema_history (version integer PRIMARY KEY, name text NOT NULL, installed_at timestamptz NOT NULL DEFAULT now())");
         for (var f : IapMigrator.files()) {
@@ -59,7 +59,7 @@ class UuidMigrationDbTest {
                 java.jdbc().queryForList("SELECT version, name FROM iapkit_schema_history ORDER BY 1"));
         assertEquals(9, java.jdbc().queryForObject("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name LIKE 'iap\\_%' AND column_name='user_id' AND data_type='uuid'", Integer.class));
         // Go판이 만든 UUID DB에 Java판을 붙이면 아무것도 다시 돌리지 않고 지나간다
-        new IapMigrator(go.jdbc(), go.tx(), IapUsers.of(null, null, "UUID")).migrate();
+        new IapMigrator(go.jdbc(), go.tx(), IapUsers.of(null, null, "UUID"), IapMigrator.ALL_MODULES).migrate();
         assertEquals(19, go.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
         // 반대로 Java판이 만든 DB에 Go판 방식으로 다시 와도 기록이 같아 건너뛴다(번호만 보고 판단한다)
         assertEquals(List.of(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19), java.jdbc().queryForList("SELECT version FROM iapkit_schema_history ORDER BY 1", Integer.class));
@@ -68,14 +68,14 @@ class UuidMigrationDbTest {
     @Test
     void defaultMigrationShapeUnchangedAndIdTypeDoesNotAlterExistingTables() throws Exception {
         Env bigint = env(false);
-        new IapMigrator(bigint.jdbc(), bigint.tx(), IapUsers.defaults()).migrate();
+        new IapMigrator(bigint.jdbc(), bigint.tx(), IapUsers.defaults(), IapMigrator.ALL_MODULES).migrate();
         assertEquals(9, bigint.jdbc().queryForObject("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name LIKE 'iap\\_%' AND column_name='user_id' AND data_type='bigint'", Integer.class));
         // 이미 BIGINT로 만든 DB에 설정만 UUID로 바꿔도 이미 적용한 번호는 다시 돌리지 않으므로 칸은 그대로다(Go판과 같다)
-        new IapMigrator(bigint.jdbc(), bigint.tx(), IapUsers.of(null, null, "UUID")).migrate();
+        new IapMigrator(bigint.jdbc(), bigint.tx(), IapUsers.of(null, null, "UUID"), IapMigrator.ALL_MODULES).migrate();
         assertEquals(9, bigint.jdbc().queryForObject("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name LIKE 'iap\\_%' AND column_name='user_id' AND data_type='bigint'", Integer.class));
         // BIGINT 사용자 테이블에 UUID 설정으로 처음 마이그레이션하면 FK 타입이 맞지 않아 실패한다(조용히 맞지 않는 DB를 만들지 않는다)
         Env mismatch = env(false);
-        var ex = assertThrows(IllegalStateException.class, () -> new IapMigrator(mismatch.jdbc(), mismatch.tx(), IapUsers.of(null, null, "UUID")).migrate());
+        var ex = assertThrows(IllegalStateException.class, () -> new IapMigrator(mismatch.jdbc(), mismatch.tx(), IapUsers.of(null, null, "UUID"), IapMigrator.ALL_MODULES).migrate());
         assertTrue(ex.getMessage().contains("001_iap.sql"), ex.getMessage());
     }
 }

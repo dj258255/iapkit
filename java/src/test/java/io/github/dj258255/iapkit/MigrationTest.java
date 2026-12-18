@@ -29,7 +29,7 @@ class MigrationTest {
     @Test
     void appliesAllFilesOnceAndRecordsVersionsLikeGo() throws Exception {
         Env e = env();
-        IapMigrator m = new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults());
+        IapMigrator m = new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults(), IapMigrator.ALL_MODULES);
         m.migrate();
         m.migrate(); // 두 번 불러도 같다
         List<String> names = e.jdbc().queryForList("SELECT name FROM iapkit_schema_history ORDER BY version", String.class);
@@ -54,14 +54,14 @@ class MigrationTest {
             e.jdbc().execute(sql);
             e.jdbc().update("INSERT INTO iapkit_schema_history(version, name) VALUES (?,?)", f.version(), f.name());
         }
-        new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults()).migrate(); // 이미 적용한 것은 건너뛴다(오류 없음)
+        new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults(), IapMigrator.ALL_MODULES).migrate(); // 이미 적용한 것은 건너뛴다(오류 없음)
         assertEquals(19, e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
     }
 
     @Test
     void refusesWhenDbHasNewerMigrations() throws Exception {
         Env e = env();
-        IapMigrator m = new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults());
+        IapMigrator m = new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults(), IapMigrator.ALL_MODULES);
         m.migrate();
         e.jdbc().update("INSERT INTO iapkit_schema_history(version, name) VALUES (99, '099_future.sql')");
         var ex = assertThrows(IllegalStateException.class, m::migrate);
@@ -72,7 +72,7 @@ class MigrationTest {
     void usesConfiguredUsersTable() throws Exception {
         Env e = env();
         e.jdbc().execute("CREATE TABLE members (member_id BIGINT PRIMARY KEY)");
-        new IapMigrator(e.jdbc(), e.tx(), IapUsers.of("members", "member_id")).migrate();
+        new IapMigrator(e.jdbc(), e.tx(), IapUsers.of("members", "member_id"), IapMigrator.ALL_MODULES).migrate();
         e.jdbc().update("INSERT INTO members(member_id) VALUES (1)");
         e.jdbc().update("INSERT INTO iap_account_tokens(token, user_id) VALUES (gen_random_uuid_stub(), 1)".replace("gen_random_uuid_stub()", "'11111111-1111-1111-1111-111111111111'::uuid"));
         e.jdbc().update("DELETE FROM members WHERE member_id=1");
@@ -84,7 +84,7 @@ class MigrationTest {
         Env e = env();
         var pool = java.util.concurrent.Executors.newFixedThreadPool(4);
         List<java.util.concurrent.Future<?>> fs = new java.util.ArrayList<>();
-        for (int i = 0; i < 4; i++) fs.add(pool.submit(() -> new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults()).migrate()));
+        for (int i = 0; i < 4; i++) fs.add(pool.submit(() -> new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults(), IapMigrator.ALL_MODULES).migrate()));
         for (var f : fs) f.get();
         pool.shutdown();
         assertEquals(19, e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
@@ -93,7 +93,7 @@ class MigrationTest {
     @Test
     void seedIsInsertOnly() throws Exception {
         Env e = env();
-        new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults()).migrate();
+        new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults(), IapMigrator.ALL_MODULES).migrate();
         var seeder = new IapCatalogSeeder(e.jdbc(), e.tx());
         var cat = new IapCatalog(List.of(new IapCatalog.Subscription("apple", "pro", "plus")), List.of(new IapCatalog.OneTime("apple", "coins", 100)),
                 List.of(new IapCatalog.Plan("apple", "pro", "", "year")));

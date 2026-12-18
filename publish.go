@@ -43,6 +43,9 @@ func (s *Kit) RunPublisher(ctx context.Context, p Publisher) error {
 	if !webhookNameRe.MatchString(p.Name) || p.Out == nil {
 		return fmt.Errorf("iapkit: Publisher %q: 이름은 소문자·숫자·-·_ 63자까지, Out이 있어야 한다", p.Name)
 	}
+	if on, err := s.moduleOn(ctx, ModuleEvents); err == nil && !on {
+		return fmt.Errorf("iapkit: Publisher %q: %w", p.Name, ErrModuleOff)
+	} // DB 오류면 그대로 돈다(바퀴마다 다시 시도한다)
 	t := time.NewTicker(publishPoll)
 	defer t.Stop()
 	for {

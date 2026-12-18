@@ -56,14 +56,14 @@ import (
 //   - GET  /admin/iap/recon/confirm                  수수료 차액(?kind&period)
 //   - POST /admin/iap/recon/confirm                  수수료 차액을 조정 분개로 적기({kind, period, currency})
 func (s *Kit) routeIAPRecon(m *http.ServeMux) {
-	m.HandleFunc("POST /admin/iap/recon/reports", s.wrap(s.iapAdminReconUpload))
-	m.HandleFunc("GET /admin/iap/recon/reports", s.wrap(s.iapAdminReconReports))
-	m.HandleFunc("GET /admin/iap/recon/reports/{id}", s.wrap(s.iapAdminReconReport))
-	m.HandleFunc("GET /admin/iap/recon/reports/{id}/raw", s.wrap(s.iapAdminReconRaw))
-	m.HandleFunc("POST /admin/iap/recon/reconcile", s.wrap(s.iapAdminReconcile))
-	m.HandleFunc("POST /admin/iap/recon/items/{id}/resolve", s.wrap(s.iapAdminReconResolve))
-	m.HandleFunc("GET /admin/iap/recon/confirm", s.wrap(s.iapAdminReconConfirmView))
-	m.HandleFunc("POST /admin/iap/recon/confirm", s.wrap(s.iapAdminReconConfirm))
+	m.HandleFunc("POST /admin/iap/recon/reports", s.wrap(s.needs(ModuleLedger, s.iapAdminReconUpload)))
+	m.HandleFunc("GET /admin/iap/recon/reports", s.wrap(s.needs(ModuleLedger, s.iapAdminReconReports)))
+	m.HandleFunc("GET /admin/iap/recon/reports/{id}", s.wrap(s.needs(ModuleLedger, s.iapAdminReconReport)))
+	m.HandleFunc("GET /admin/iap/recon/reports/{id}/raw", s.wrap(s.needs(ModuleLedger, s.iapAdminReconRaw)))
+	m.HandleFunc("POST /admin/iap/recon/reconcile", s.wrap(s.needs(ModuleLedger, s.iapAdminReconcile)))
+	m.HandleFunc("POST /admin/iap/recon/items/{id}/resolve", s.wrap(s.needs(ModuleLedger, s.iapAdminReconResolve)))
+	m.HandleFunc("GET /admin/iap/recon/confirm", s.wrap(s.needs(ModuleLedger, s.iapAdminReconConfirmView)))
+	m.HandleFunc("POST /admin/iap/recon/confirm", s.wrap(s.needs(ModuleLedger, s.iapAdminReconConfirm)))
 }
 
 // 보관하는 원문(gzip)의 상한. 마이그레이션 010의 CHECK와 같다

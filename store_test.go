@@ -25,7 +25,7 @@ func iapTestDB(t *testing.T) (context.Context, *pgxpool.Pool) {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	if err = Migrate(ctx, db); err != nil {
+	if err = Migrate(ctx, db, WithModules(AllModules...)); err != nil {
 		t.Fatal(err)
 	}
 	return ctx, db

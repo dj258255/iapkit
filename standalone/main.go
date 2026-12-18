@@ -3,10 +3,12 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -52,6 +54,9 @@ func main() {
 		Catalog:     cat,
 	}
 	if cfg.IDs, err = parseIDKind(os.Getenv("IAPKIT_USER_ID_TYPE")); err != nil {
+		log.Fatal(err)
+	}
+	if cfg.Modules, err = parseModules(os.Getenv("IAPKIT_MODULES")); err != nil {
 		log.Fatal(err)
 	}
 	for _, sec := range strings.Split(os.Getenv("IAPKIT_WEBHOOK_SECRET"), ",") {
@@ -134,4 +139,22 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// parseModules는 IAPKIT_MODULES(쉼표로 가른 ledger, events, web)를 읽는다. 비면 기본(events)이다.
+// 이미 깔린 모듈은 적지 않아도 계속 따라간다(spec.md 6.1).
+func parseModules(v string) ([]iapkit.Module, error) {
+	var out []iapkit.Module
+	for _, f := range strings.Split(v, ",") {
+		f = strings.TrimSpace(strings.ToLower(f))
+		if f == "" {
+			continue
+		}
+		m := iapkit.Module(f)
+		if !slices.Contains(iapkit.AllModules, m) {
+			return nil, fmt.Errorf("IAPKIT_MODULES: %q는 모르는 모듈이다(ledger, events, web)", f)
+		}
+		out = append(out, m)
+	}
+	return out, nil
 }

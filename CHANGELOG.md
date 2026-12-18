@@ -22,6 +22,12 @@
   - 깨지는 변경: 없음. 다만 마이그레이션 수(15), 키트 테이블 수(22), `user_id` 칸 수를 고정해 둔 시험이 있으면 고친다(`iap_events.user_id`는 일부러 `TEXT`이고 외래 키가 없다)
 - MSA compose 시험(#103): `examples/msa`(따로 된 Go 모듈), CI `msa` 작업
 - 규격: 16장 스토어 밖 결제 초안(#104). 결제 시도 `iap_payments`, 상태 10가지와 전이, 한 번 결제·빌링키 정기 결제·부분 취소·분쟁·대조·웹훅 수신·증적 저장. 구현 전이라 코드와 테이블은 아직 없다
+- 선택 모듈(#132): 핵심 테이블(14개)은 늘 만들고 회계 장부(`ledger`, 009~011), 이벤트(`events`, 015·016·018), 스토어 밖 결제(`web`, 019)는 켤 때만 만든다. 모듈 목록은 `migrations/modules.txt`(Go·Java가 함께 읽는다). 규칙은 `spec.md` 6.1
+  - Go: `WithModules(...)`, `ModuleLedger`·`ModuleEvents`·`ModuleWebPayments`, `AllModules`, `ErrModuleOff`. Java: `iapkit.modules`. 단독 서버: `IAPKIT_MODULES`(비면 `events`)
+  - 이미 깔린 모듈은 설정과 상관없이 따라간다. 그래서 v0.12.0 이전에 `Migrate`한 DB는 아무것도 바뀌지 않는다
+  - 모듈이 없으면: 정기 처리·보관 정리가 그 단계를 건너뛰고, 운영자 경로는 `404 iap_module_off`, `Kit.Events`·`RunPublisher`는 `ErrModuleOff`, `UserDeleted`는 할 일 없이 끝난다
+  - 앱이 할 일(새로 까는 DB만): 장부·정산 대사(`WithAccounting`)를 쓰면 `ModuleLedger`, 이벤트·웹훅·Kafka를 쓰면 `ModuleEvents`를 켠다. 기존 DB는 할 일이 없다
+  - 키트 테이블을 쓰지 않거나 모양을 바꾸고 싶을 때의 길을 `spec.md` 6.2에 적었다
 - 스토어 밖 결제 테이블(#105). DB: 019(`iap_web_prices`, `iap_payments`, `iap_payment_cancels`, `iap_payment_disputes`, `iap_billing_keys`, `iap_web_subscriptions`, `iap_consents`). 테이블만 더하고 기존 테이블은 고치지 않는다. 아직 쓰는 코드는 없다
   - 제약: 주문 번호 모양, 한 사용자·상품·대상에 진행 중(`pending`·`unknown`) 결제 하나, 공급자 결제 키 하나에 결제 하나, 끝난 결제는 원장 줄 번호 필수, 취소 합계 ≤ 결제 금액, 가격표는 있는 상품만
   - 계정 삭제: 결제 시도·증적은 주인 없이 남고 빌링키는 지워진다

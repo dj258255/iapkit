@@ -196,7 +196,9 @@ public class IapWorker {
         }
         // 5b. 시각이 지나 끝난 구독·지급의 만료 이벤트(spec.md 14.4, DB 함수 iap_events_expire). 넣는 일은 트리거가 하므로 Java도 이벤트를 쓴다
         try {
-            svc.ledger.jdbc.queryForObject("SELECT iap_events_expire()", Integer.class);
+            // 이벤트 모듈이 없는 DB(핵심만 깐 DB)는 건너뛴다(spec.md 6.1)
+            if (Boolean.TRUE.equals(svc.ledger.jdbc.queryForObject("SELECT to_regclass('iap_events') IS NOT NULL", Boolean.class)))
+                svc.ledger.jdbc.queryForObject("SELECT iap_events_expire()", Integer.class);
         } catch (RuntimeException e) {
             log.warn("iap sweep expire events failed: {}", e.toString());
         }

@@ -22,7 +22,7 @@ import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 /** 시험 클래스마다 스키마를 따로 만들고, 시험마다 사용자와 거래를 비운다(상품 목록은 둔다) */
 @RequiresDb
 @SpringBootTest(classes = TestApp.class, webEnvironment = SpringBootTest.WebEnvironment.MOCK,
-        properties = {"iapkit.enabled=true", "iapkit.worker=false", "spring.main.banner-mode=off"})
+        properties = {"iapkit.enabled=true", "iapkit.worker=false", "iapkit.modules=ledger,events,web", "spring.main.banner-mode=off"})
 @AutoConfigureMockMvc
 abstract class IapTestBase {
     @Autowired protected MockMvc mvc;
