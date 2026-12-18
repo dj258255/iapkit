@@ -43,8 +43,9 @@ func iapBegin(ctx context.Context, db interface {
 	if err != nil {
 		return nil, err
 	}
-	if _, err = tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true), set_config('idle_in_transaction_session_timeout', $3, true)",
-		iapLockTimeout, iapStatementTimeout, iapIdleInTxTimeout); err != nil {
+	// 요청 ID도 심는다(없으면 빈 값). 이 트랜잭션에서 트리거가 넣는 이벤트에 실린다(018)
+	if _, err = tx.Exec(ctx, "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true), set_config('idle_in_transaction_session_timeout', $3, true), set_config('iapkit.request_id', $4, true)",
+		iapLockTimeout, iapStatementTimeout, iapIdleInTxTimeout, RequestID(ctx)); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}

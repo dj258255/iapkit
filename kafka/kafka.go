@@ -9,7 +9,7 @@
 // 메시지
 //   - 키: 사용자 번호(글자). 같은 사용자의 이벤트는 같은 파티션에 차례대로 들어간다
 //   - 값: iapkit.Event JSON {"id","type","userId","reason","at","cursor"}
-//   - 헤더: event-id, event-type
+//   - 헤더: event-id, event-type, 있으면 request-id(권한을 바꾼 요청의 X-Request-Id)
 //
 // 최소 한 번이다. 내고 나서 커서를 적기 전에 죽으면 같은 이벤트가 다시 나간다. 소비자는 event-id로 거른다.
 // 소비자는 순서에 기대지 않고 이벤트를 받으면 권한을 다시 읽는다(msa.md 4.2).
@@ -66,6 +66,9 @@ func (p *Publisher) Publish(ctx context.Context, events []iapkit.Event) error {
 				{Key: "event-id", Value: []byte(ev.ID)},
 				{Key: "event-type", Value: []byte(ev.Type)},
 			},
+		}
+		if ev.RequestID != "" {
+			recs[i].Headers = append(recs[i].Headers, kgo.RecordHeader{Key: "request-id", Value: []byte(ev.RequestID)})
 		}
 	}
 	return p.client.ProduceSync(ctx, recs...).FirstErr()

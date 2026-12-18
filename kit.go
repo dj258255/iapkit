@@ -277,13 +277,20 @@ func classifyFailure(err error) failure {
 	return failure{status: ke.status, code: ke.code, key: ke.key}
 }
 
-func (r Rules) fail(w http.ResponseWriter, err error) {
+func (r Rules) fail(w http.ResponseWriter, err error) { r.failReq(w, "", err) }
+
+// failReq는 fail과 같고, 남기는 로그에 요청 ID를 붙인다(다른 서비스 로그와 맞춰 보려고).
+func (r Rules) failReq(w http.ResponseWriter, rid string, err error) {
 	if errors.Is(err, errAnswered) {
 		return
 	}
 	f := classifyFailure(err)
 	if f.note != "" {
-		log.Printf("%s: %v", f.note, err)
+		if rid != "" {
+			log.Printf("%s: %v req=%s", f.note, err, rid)
+		} else {
+			log.Printf("%s: %v", f.note, err)
+		}
 	}
 	msg := f.message
 	if !f.direct {
@@ -294,10 +301,14 @@ func (r Rules) fail(w http.ResponseWriter, err error) {
 
 type handler func(http.ResponseWriter, *http.Request) error
 
+// wrap은 키트 경로 하나를 감싼다: 요청 ID를 정해 ctx와 응답 헤더에 싣고(requestid.go), 오류를 응답으로 바꾼다.
 func (s *Kit) wrap(h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		rid := requestIDOf(r)
+		w.Header().Set(RequestIDHeader, rid)
+		r = r.WithContext(context.WithValue(r.Context(), requestIDKey{}, rid))
 		if err := h(w, r); err != nil {
-			s.IAPRules.fail(w, err)
+			s.IAPRules.failReq(w, rid, err)
 		}
 	}
 }

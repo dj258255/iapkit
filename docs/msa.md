@@ -57,7 +57,7 @@
 | 여러 앱을 한 서버에 못 둠 | 앱(번들 ID)마다 서버와 DB를 하나씩 띄워야 한다 | 앱마다 C를 따로 띄운다 |
 | DB가 PostgreSQL만 | MySQL 등 다른 DB를 쓰는 조직은 결제 DB만 따로 PostgreSQL을 둬야 한다 | 결제 서비스 전용 PostgreSQL |
 | C를 실제 스토어로 켜 본 적 없음 | 알림 주소 연결, TLS 앞단 구성이 검증되지 않았다 | 샌드박스로 먼저 확인한다 |
-| 분산 추적(trace) 연동 없음 | 서비스를 넘나드는 요청을 한 줄로 보기 어렵다 | 요청 ID를 헤더로 넘기고 로그로 맞춘다 |
+| 분산 추적(trace) 연동 없음 | 스팬(span)을 만들지 않는다. 요청 하나는 `X-Request-Id`로만 맞춘다(로그, 응답 헤더, 이벤트 `requestId`, [`spec.md` 2.6](spec.md#26-요청-id)). `traceparent`가 오면 trace-id를 요청 ID로 쓴다 | 앞단(게이트웨이, 앱 서버)에서 OpenTelemetry로 스팬을 만들고 같은 trace-id를 넘긴다 |
 
 
 ## 4. 권한 변경을 다른 서비스에 알리기

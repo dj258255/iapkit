@@ -87,6 +87,25 @@
 
 근거: `kit.go`(`Rules.fail`), `store.go`(`iapDBBusy`), `purchase.go`(`iapAllow`)
 
+### 2.6 요청 ID
+
+서비스를 넘나드는 요청 하나를 로그와 이벤트에서 같은 값으로 찾는다(#102). 분산 추적의 최소형이다.
+
+- 헤더: `X-Request-Id`. 키트의 모든 경로(Go판)와 단독 서버의 모든 경로가 받는다
+- 고르는 순서
+  1. `X-Request-Id`가 모양에 맞으면 그 값. 모양: `[A-Za-z0-9._:/+=@-]` 1~128자(앞뒤 공백은 뗀다). 공백·줄바꿈·따옴표를 받지 않아 로그 줄을 꾸며 넣지 못한다
+  2. 없거나 틀리면 W3C `traceparent`의 trace-id(32자리 16진수, 모두 0이면 무효)
+  3. 둘 다 없으면 새로 만든다(UUID v4)
+- 응답: 같은 값을 `X-Request-Id` 헤더로 돌려준다. 오류 응답(인증 실패 포함)도 같다
+- 로그: 키트가 남기는 오류 로그 끝에 `req=<ID>`
+- 이벤트: 키트가 여는 결제 트랜잭션에 `set_config('iapkit.request_id', <ID>, true)`로 심는다. 이 트랜잭션에서 트리거가 넣는 이벤트의 `request_id`(018)에 실린다(14.1 `requestId`)
+  - 정기 작업(만료, 정기 대조)이 바꾼 것, 키트 밖에서 연 트랜잭션은 비어 있다. 앱이 연 트랜잭션에서 키트 함수를 부르면 `iapkit.TagTx(ctx, tx)`로 심는다
+  - 트랜잭션 범위 설정이라 끝나면 사라진다. 같은 연결의 다음 트랜잭션에 남지 않는다(빈 글자는 `NULL`로 넣는다)
+- 넘길 때: 앱 서버·다른 서비스는 받은 ID를 다음 호출의 `X-Request-Id`로 그대로 넘긴다
+- Java판은 아직 받지 않는다(11장 18번). Java판으로 쓴 이벤트의 `requestId`는 늘 없다
+
+근거: `requestid.go`, `store.go`(`iapBegin`), `migrations/018_event_request_id.sql`, `requestid_test.go`
+
 ## 3. HTTP 경로
 
 표기: 요청 칸의 `?`는 생략 가능. 응답에 없는 칸은 키 자체를 넣지 않는다(`null`이 아니라 생략). 예외는 각 절에 적었다.
@@ -564,7 +583,7 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 - 적용 여부는 번호(`version`)만 본다. 이름은 기록용이다
 - 구현이 달라도 같은 DB를 쓸 수 있으려면 이 기록 모양과 락 키를 따른다
 
-현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11), `011_ledger_fees`(장부 계정 `input_vat`, 보관 삭제 보류 칸, 보관 삭제 함수 교체, 5.10), `012_next_product`, `013_service_period`, `014_grants`(운영자 지급), `015_events`(권한 변경 이벤트, 14장. 테이블 둘, 트리거 셋, 함수 다섯), `016_webhooks`(웹훅 상태와 포기 기록, 14.7), `017_rate`(제출 횟수, 2.4). 009~011은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다.
+현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11), `011_ledger_fees`(장부 계정 `input_vat`, 보관 삭제 보류 칸, 보관 삭제 함수 교체, 5.10), `012_next_product`, `013_service_period`, `014_grants`(운영자 지급), `015_events`(권한 변경 이벤트, 14장. 테이블 둘, 트리거 셋, 함수 다섯), `016_webhooks`(웹훅 상태와 포기 기록, 14.7), `017_rate`(제출 횟수, 2.4), `018_event_request_id`(이벤트의 요청 ID, 2.6). 009~011은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다.
 
 근거: `migrate.go`, `users.go`, `migrations/`
 
@@ -852,7 +871,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | 14 | 구독 예외 상황 칸(006, 이슈 #49) | `billing_retry`, `offer_kind`, `price_change`, `price_change_deadline`을 애플·구글 어댑터가 읽어 구독 줄과 거래 줄에 남긴다. 결제 수단 확인 고지(`T16`), 재시도 뒤 만료 고지, 통계 두 값(`priceIncreasePending`, `billingRetrySubscriptions`)을 쓴다 | Go판과 같은 규칙으로 같은 칸을 채운다(`AppleIapStore`, `GoogleIapStore`, `IapNotices`, `IapBacklog`). 시험은 `EdgeCasesTest`, `EdgeAdaptersTest`가 Go `edge_test.go`, `iap/edge_test.go`의 사례를 옮겼다 | 같은 DB를 쓰는 두 구현의 결과가 같다. 다른 점은 두 가지다. 애플의 구독 상태 조회 전체(`subscription()`)는 라이브러리 클라이언트가 필요해 시험하지 못하고, 그 안의 갱신 정보 읽기(`applyRenewal`)만 시험한다. 구글 가격 변경 기한 시각을 읽지 못하면 Go는 zero, Java는 `null`(둘 다 NULL로 저장). 스토어 응답 모양은 Go판과 마찬가지로 실제로 확인하지 못했다(코드의 `확인 필요:` 주석) |
 | 15 | 구독 기간 연장(008) | `POST /admin/iap/extend`, `iap.Extender`(애플 갱신일 연장, 구글 `subscriptionsv2.defer`) | 없음. `iap_extensions` 테이블만 생긴다 | Java판으로는 장애 보상 연장을 스토어 콘솔이나 API로 직접 해야 한다 |
 | 17 | 운영자 지급(014) | `POST /admin/iap/users/{id}/grants`, `POST /admin/iap/grants/{id}/revoke`, `GET /admin/iap/grants`, `/iap/me`의 `grants` | 권한 계산(`entitlements`)만 지급을 함께 센다. 지급 경로와 `grants` 칸은 없다 | Java판으로 돌리는 앱에는 운영자가 SQL로 `iap_grants`에 줄을 넣어야 한다. 넣은 지급은 Java판 권한에도 반영된다 |
-| 18 | 권한 변경 이벤트(015, 016) | 넣기(트리거), `Kit.Events`, `Kit.UserDeleted`, 만료(정기 대조), 정리(`Kit.EventKeep`), 웹훅(`Kit.Webhooks`) | 넣기는 같다(트리거). 만료와 정리는 정기 작업이 같은 DB 함수를 부른다(정리는 30일 고정). 꺼내 가기 API, `UserDeleted`, 웹훅, `EventPublisher`는 없다(016 테이블만 생긴다). Kafka로 내려면 중계기 `iapkit-kafka-relay`를 띄운다 | Java판으로 돌리는 앱도 이벤트가 쌓인다. 꺼내 가려면 `iap_events`를 14.3의 SQL로 직접 읽는다 |
+| 18 | 권한 변경 이벤트(015, 016, 018) | 넣기(트리거), `Kit.Events`, `Kit.UserDeleted`, 만료(정기 대조), 정리(`Kit.EventKeep`), 웹훅(`Kit.Webhooks`) | 넣기는 같다(트리거). 만료와 정리는 정기 작업이 같은 DB 함수를 부른다(정리는 30일 고정). 꺼내 가기 API, `UserDeleted`, 웹훅, `EventPublisher`, 요청 ID(2.6, 이벤트의 `request_id`는 늘 `NULL`)는 없다(016 테이블만 생긴다). Kafka로 내려면 중계기 `iapkit-kafka-relay`를 띄운다 | Java판으로 돌리는 앱도 이벤트가 쌓인다. 꺼내 가려면 `iap_events`를 14.3의 SQL로 직접 읽는다 |
 | 16 | 회계 장부와 정산 대사(009, 010) | 정기 대조의 장부 단계, `/admin/iap/ledger/*`, `/admin/iap/recon/*`, `WithAccounting`, `Kit.AdminName` | 없음. 테이블만 생긴다(마이그레이션을 같이 쓴다) | Java판으로 돌리는 DB에는 분개가 적히지 않는다. 나중에 Go판으로 옮기면 첫 실행이 지금까지의 거래를 모두 채운다 |
 
 ### Java판이 README에서 직접 밝힌 것(위 표와 겹치지 않는 것)
@@ -926,6 +945,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | `reason` | 아래 표. 받는 쪽은 모르는 값이 와도 "다시 읽기"로 처리한다 |
 | `at` | 상태가 바뀐 트랜잭션의 시각(DB 시계) |
 | `cursor` | 꺼내 가기에서 이어 읽을 자리(14.3). 받는 쪽은 뜻을 풀지 않고 그대로 되돌려 준다 |
+| `requestId` | 있으면: 권한을 바꾼 요청의 `X-Request-Id`(2.6). 정기 작업이 바꿨거나 넣는 쪽이 심지 않았으면 칸이 없다. Kafka에서는 헤더 `request-id`로도 싣는다 |
 
 - 권한 목록과 만료 시각은 싣지 않는다. 받는 쪽은 권한 조회(`GET /v1/users/{id}/entitlements`, `Kit.Entitlements`)로 지금 상태를 읽는다
   - 이유: 순서가 바뀌어 와도 다시 읽으면 늘 맞다. 본문에 상태를 실으면 늦게 온 옛 이벤트가 새 상태를 덮을 수 있다
