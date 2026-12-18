@@ -99,11 +99,14 @@ func build(ctx context.Context, db *pgxpool.Pool, cfg config, stores map[iap.Rou
 	// 쓴 양. 산 양은 결제 원장에서 읽는다(사본을 두지 않는다). 키트 테이블(iap_)과 이름이 겹치지 않는다
 	if _, err := db.Exec(ctx, `CREATE TABLE IF NOT EXISTS iapsrv_spends (
 		id         BIGSERIAL PRIMARY KEY,
-		user_id    BIGINT NOT NULL REFERENCES users(id),
+		user_id    BIGINT REFERENCES users(id) ON DELETE SET NULL, -- 계정을 지워도 쓴 기록은 남긴다(spec.md 15.1)
 		amount     INT NOT NULL CHECK (amount > 0),
 		spend_key  TEXT NOT NULL,
 		created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 		UNIQUE (user_id, spend_key))`); err != nil {
+		return nil, nil, err
+	}
+	if err := ensureUsersTables(ctx, db); err != nil {
 		return nil, nil, err
 	}
 
@@ -119,6 +122,7 @@ func build(ctx context.Context, db *pgxpool.Pool, cfg config, stores map[iap.Rou
 	mux.HandleFunc("GET /v1/users/{id}/units", units(db, kit))
 	mux.HandleFunc("POST /v1/users/{id}/spend", spend(db, kit))
 	mux.HandleFunc("GET /v1/events", events(kit))
+	mux.HandleFunc("DELETE /v1/users/{id}", deleteUserHandler(db, kit))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "iap": kit.Enabled(), "fake": cfg.Fake})
 	})
@@ -215,7 +219,8 @@ func secretEq(got, want string) bool {
 	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
-// headerAuth는 kit.Auth다. gate가 공유 비밀을 이미 확인했다. 여기서는 앱 서버가 정한 사용자 번호를 읽고, 처음 보는 번호면 만든다.
+// headerAuth는 kit.Auth다. gate가 서비스 키를 이미 확인했다. 여기서는 앱 서버가 정한 사용자 번호를 읽고, 처음 보는 번호면 만든다.
+// 지운 번호면 410 iap_user_deleted이고 사용자 줄을 만들지 않는다(spec.md 15.3).
 func headerAuth(db *pgxpool.Pool) func(http.ResponseWriter, *http.Request) (int64, bool) {
 	return func(w http.ResponseWriter, r *http.Request) (int64, bool) {
 		id, err := strconv.ParseInt(r.Header.Get(headerUser), 10, 64)
@@ -223,7 +228,11 @@ func headerAuth(db *pgxpool.Pool) func(http.ResponseWriter, *http.Request) (int6
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": headerUser + " 헤더에 사용자 번호(1 이상의 정수)를 넣는다"})
 			return 0, false
 		}
-		if _, err = db.Exec(r.Context(), `INSERT INTO users(id) VALUES ($1) ON CONFLICT DO NOTHING`, id); err != nil {
+		switch err = ensureUser(r.Context(), db, id); {
+		case errors.Is(err, errUserDeleted):
+			writeJSON(w, http.StatusGone, map[string]any{"error": "iap_user_deleted"})
+			return 0, false
+		case err != nil:
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "db"})
 			return 0, false
 		}
@@ -337,7 +346,7 @@ type spendResult struct {
 
 // spendUnits는 수량을 쓴다. 한 트랜잭션에서 사용자 줄을 잠그고(키트의 지급·환불과 차례로 일어난다) 잔액을 읽고 쓴다.
 // key는 앱 서버가 정하는 멱등 키다. 같은 (사용자, key)를 다시 보내면 한 번만 차감하고 같은 결과를 준다
-// (앱 서버가 응답을 못 받고 다시 보내는 경우). 모르는 사용자는 잠글 줄이 없으므로 모자란 것으로 본다.
+// (앱 서버가 응답을 못 받고 다시 보내는 경우). 모르는 사용자는 잠글 줄이 없으므로 모자란 것으로 본다. 지운 사용자면 errUserDeleted.
 func spendUnits(ctx context.Context, db *pgxpool.Pool, kit *iapkit.Kit, user int64, amount int, key string) (spendResult, error) {
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -346,6 +355,11 @@ func spendUnits(ctx context.Context, db *pgxpool.Pool, kit *iapkit.Kit, user int
 	defer tx.Rollback(ctx)
 	if err = kit.LockUser(ctx, tx, user); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
+			if deleted, derr := isDeleted(ctx, tx, user); derr != nil {
+				return spendResult{}, derr
+			} else if deleted {
+				return spendResult{}, errUserDeleted
+			}
 			return spendResult{}, errNotEnough
 		}
 		return spendResult{}, err
@@ -397,6 +411,8 @@ func spend(db *pgxpool.Pool, kit *iapkit.Kit) http.HandlerFunc {
 			writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "left": res.Left})
 		case errors.Is(err, errKeyReuse):
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{"error": err.Error()})
+		case errors.Is(err, errUserDeleted):
+			writeJSON(w, http.StatusGone, map[string]any{"error": "iap_user_deleted"})
 		case err != nil:
 			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "db"})
 		default:

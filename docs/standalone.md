@@ -73,8 +73,9 @@
 | `GET /v1/users/{id}/entitlements` | `{"userId":7,"entitlements":["pro"]}`. 읽기만 하고 사용자를 만들지 않는다(모르는 사용자는 빈 목록) |
 | `GET /v1/users/{id}/units` | `{"bought":100,"spent":60,"left":40}`. 산 양은 결제 원장, 쓴 양은 `iapsrv_spends` |
 | `GET /v1/events?after=<커서>&limit=<1~500>` | 권한이 바뀐 사용자를 차례로 준다(`spec.md` 14장). `200 {"events":[{"id","type","userId","reason","at","cursor"}],"next":"…","hasMore":bool}`. `next`를 기억했다가 다음 `after`로 넘긴다. 받으면 그 사용자의 권한을 다시 읽는다. 커서가 보존 기간(30일)을 지났으면 `410 iap_events_expired`: 캐시를 모두 버리고 `after` 없이 다시 읽는다. 모양이 틀리면 `400` |
-| `POST /v1/users/{id}/spend` | 본문 `{"amount":60,"key":"order-123"}`. 200 `{"left":40,"replayed":false}`. 모자라면 409 `{"error":"...","left":n}`. 같은 `key`를 다시 보내면 한 번만 차감하고 `replayed:true`. 같은 `key`에 다른 `amount`면 422. 모르는 사용자는 409 |
-| `GET /iap/me`, `POST /iap/purchases`, `POST /iap/intent` 등 | 키트의 앱 경로 그대로([`spec.md`](spec.md)). 사용자 번호는 `X-Iapkit-User`. 처음 보는 번호면 `users`에 만든다 |
+| `POST /v1/users/{id}/spend` | 본문 `{"amount":60,"key":"order-123"}`. 200 `{"left":40,"replayed":false}`. 모자라면 409 `{"error":"...","left":n}`. 같은 `key`를 다시 보내면 한 번만 차감하고 `replayed:true`. 같은 `key`에 다른 `amount`면 422. 모르는 사용자는 409, 지운 사용자는 `410 iap_user_deleted` |
+| `DELETE /v1/users/{id}` | 계정 삭제(`spec.md` 15장). 언제나 `204`(처음, 다시, 처음 보는 번호 모두). 사용자 서비스는 `204`를 받을 때까지 다시 보낸다. 거래·구독·쓴 기록은 주인 없이 남고(5년 보존), 계정 연결 값·예약·운영자 지급은 지운다. 지운 번호는 다시 만들 수 없다. 지운 줄이 있었으면 이벤트 `reason: "delete"` 한 건. 스토어 구독은 해지되지 않으니 앱이 삭제 화면에서 알린다 |
+| `GET /iap/me`, `POST /iap/purchases`, `POST /iap/intent` 등 | 키트의 앱 경로 그대로([`spec.md`](spec.md)). 사용자 번호는 `X-Iapkit-User`. 처음 보는 번호면 `users`에 만든다. 지운 번호면 `410 iap_user_deleted` |
 
 앱 서버가 모바일 앱의 `POST /iap/purchases`를 이 서버로 넘기는 것이 구매의 흐름이다. 지급은 이 서버가 스토어에 다시 물어 정한다(앱이 보낸 값을 믿지 않는다).
 
@@ -92,6 +93,7 @@
 
 ## 확인한 것과 못 한 것
 
-- 확인: 가짜 스토어로 compose를 켜 구매 제출 → 권한 조회 → 수량 조회·차감을 따라갔다(`standalone/README.md`의 순서). 시험은 `standalone/server_test.go`(인증, 멱등 차감, 동시 차감, 환불 뒤 차감), `standalone/keys_test.go`(키 만들기·만료·삭제, 요청 8개가 계속 도는 중에 키를 바꿔도 실패 0건, 키 테이블만으로 켜기)
+- 확인: 가짜 스토어로 compose를 켜 구매 제출 → 권한 조회 → 수량 조회·차감을 따라갔다(`standalone/README.md`의 순서). 시험은 `standalone/server_test.go`(인증, 멱등 차감, 동시 차감, 환불 뒤 차감), `standalone/keys_test.go`(키 만들기·만료·삭제, 요청 8개가 계속 도는 중에 키를 바꿔도 실패 0건, 키 테이블만으로 켜기, 이벤트 꺼내 가기), `standalone/users_test.go`(계정 삭제: 지우는 것과 남기는 것, 두 번 지우기, 처음 보는 번호, 삭제와 만들기 동시 30번, 옛 판 테이블 고치기, 5년 정리)
+- 삭제와 만들기 동시 시험은 사용자 잠금을 빼면 실패한다(세 번 돌려 세 번 모두 지운 번호가 되살아났다)
 - 확인 필요: 진짜 스토어(애플·구글)로는 켜 보지 않았다. 알림 주소를 스토어 콘솔에 연결하는 일(공개 주소, TLS)은 이 서버 밖의 일이고 해 보지 않았다
 - 확인 필요: 앱 서버 쪽 프록시 예제는 없다. 위 인증 절의 규칙(헤더 덮어쓰기)은 문서로만 있다
