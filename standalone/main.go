@@ -76,6 +76,8 @@ func main() {
 	}
 	// 정기 처리: 알림 재시도, 스토어 확인, 환불, 빠진 알림 메우기. 서버가 여러 대여도 DB 잠금으로 겹치지 않는다
 	kit.StartWorker(ctx)
+	// 지운 사용자의 쓴 기록과 삭제 표시를 5년 뒤 지운다(키트의 보존 정리와 따로 돈다)
+	startPurge(ctx, db)
 
 	srv := &http.Server{Addr: ":" + envOr("PORT", "8080"), Handler: h, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
