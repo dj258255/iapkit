@@ -204,8 +204,16 @@ func TestStandaloneEvents(t *testing.T) {
 	if _, err := e.db.Exec(context.Background(), `INSERT INTO iap_grants(user_id, entitlement, reason, granted_by) VALUES (42,'pro','시험','t')`); err != nil {
 		t.Fatal(err)
 	}
-	code, page := e.call("GET", "/v1/events", app(""), nil)
-	evs, _ := page["events"].([]any)
+	// 다른 패키지 시험의 트랜잭션이 열려 있으면 끝날 때까지 내주지 않는다(spec.md 14.3). 30초까지 다시 본다
+	var page map[string]any
+	var evs []any
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		code, page = e.call("GET", "/v1/events", app(""), nil)
+		evs, _ = page["events"].([]any)
+		if code != 200 || len(evs) > 0 || time.Now().After(end) {
+			break
+		}
+	}
 	if code != 200 || len(evs) != 1 {
 		t.Fatalf("지급 뒤 events %d %v", code, page)
 	}

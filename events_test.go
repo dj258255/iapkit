@@ -210,6 +210,7 @@ func TestEventsPull(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	eventually(t, "다섯 건이 보임", func() bool { got, _ := e.pullAll(tail); return len(got) >= 5 })
 	p1, err := e.srv.Events(e.ctx, tail, 3)
 	if err != nil || len(p1.Events) != 3 || !p1.HasMore || p1.Next != p1.Events[2].Cursor {
 		t.Fatalf("첫 쪽 %+v %v", p1, err)
@@ -235,6 +236,21 @@ func TestEventsPull(t *testing.T) {
 	for _, bad := range []string{"x", "1", "1.", ".1", "-1.2", "1.2.3"} {
 		if _, err = e.srv.Events(e.ctx, bad, 1); !errors.Is(err, ErrBadCursor) {
 			t.Errorf("커서 %q: %v", bad, err)
+		}
+	}
+}
+
+// eventually는 cond가 참이 될 때까지 30초 동안 다시 본다.
+// 꺼내 가기는 끝난 트랜잭션보다 오래된 트랜잭션이 열려 있으면 그 뒤 줄을 아직 내주지 않는다(spec.md 14.3).
+// go test ./...는 패키지를 동시에 돌리고 DB를 함께 쓰므로, 다른 패키지의 트랜잭션이 끝나기를 기다려야 한다
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for end := time.Now().Add(30 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if cond() {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("30초 안에 되지 않음: %s", what)
 		}
 	}
 }
@@ -308,9 +324,12 @@ func TestEventsReverseCommit(t *testing.T) {
 	if err := t1.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	more, _ := e.pullAll(cur)
-	got = append(got, more...)
-	if !seen(got, "rc1-a-"+stamp) || !seen(got, "rc1-b-"+stamp) {
+	eventually(t, "경우 1의 T1이 보임", func() bool {
+		more, next := e.pullAll(cur)
+		got, cur = append(got, more...), next
+		return seen(got, "rc1-a-"+stamp)
+	})
+	if !seen(got, "rc1-b-"+stamp) {
 		t.Fatalf("경우 1에서 빠짐: %v", got)
 	}
 
@@ -331,9 +350,12 @@ func TestEventsReverseCommit(t *testing.T) {
 	if err := t1.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	more, _ = e.pullAll(cur)
-	got = append(got, more...)
-	if !seen(got, "rc2-a-"+stamp) || !seen(got, "rc2-b-"+stamp) {
+	eventually(t, "경우 2의 T1이 보임", func() bool {
+		more, next := e.pullAll(cur)
+		got, cur = append(got, more...), next
+		return seen(got, "rc2-a-"+stamp)
+	})
+	if !seen(got, "rc2-b-"+stamp) {
 		t.Fatalf("경우 2에서 빠짐: %v", got)
 	}
 }
@@ -348,22 +370,22 @@ func TestEventsPurge(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	p, _ := e.srv.Events(e.ctx, start, 3)
-	if len(p.Events) != 3 {
-		t.Fatalf("이벤트 %d", len(p.Events))
-	}
+	var p EventPage
+	eventually(t, "세 건이 보임", func() bool { p, _ = e.srv.Events(e.ctx, start, 3); return len(p.Events) == 3 })
 	middle := p.Events[1].Cursor
 	// 앞의 둘까지(다른 시험의 이벤트 포함) 오래된 것으로 만든다
 	c, _ := parseEventCursor(middle)
 	if _, err := e.db.Exec(e.ctx, `UPDATE iap_events SET created_at = now() - interval '40 days' WHERE (tx_id, seq) <= ($1, $2)`, c.tx, c.seq); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.srv.iapPurgeEvents(e.ctx); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.srv.Events(e.ctx, start, 10); !errors.Is(err, ErrEventsExpired) {
-		t.Fatalf("지운 자리 앞의 커서: %v", err)
-	}
+	// 정리도 끝난 트랜잭션의 줄만 지우므로, 다른 패키지의 트랜잭션이 끝날 때까지 다시 부른다
+	eventually(t, "지운 자리 앞의 커서가 410", func() bool {
+		if _, err := e.srv.iapPurgeEvents(e.ctx); err != nil {
+			t.Fatal(err)
+		}
+		_, err := e.srv.Events(e.ctx, start, 10)
+		return errors.Is(err, ErrEventsExpired)
+	})
 	rest, err := e.srv.Events(e.ctx, middle, 10)
 	if err != nil || len(rest.Events) == 0 || rest.Events[0].Cursor != p.Events[2].Cursor {
 		t.Fatalf("지운 끝의 커서: %+v %v", rest, err)
