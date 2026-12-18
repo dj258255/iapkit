@@ -36,7 +36,7 @@
 - 이 저장소가 원본. 책장한켠 서버는 판 태그를 받아 씀(2026-12-10 전환, #5)
 - 책장한켠 앱에서 떼어 낸 코드. 두 스토어 샌드박스 시험 통과(2026-12)
 - 지금 판 `v0.12.0`(첫 판 `v0.1.0`). v0 동안의 약속과 변경 기록은 [`CHANGELOG.md`](CHANGELOG.md)
-- 남은 일은 이슈와 마일스톤 참고
+- 남은 일은 이슈와 마일스톤 참고. 앞으로의 순서와 MSA에서 쓰는 법은 [`docs/roadmap.md`](docs/roadmap.md)
 
 ## 설치
 - 서버(Go): `go get github.com/dj258255/iapkit@v0.12.0`. 붙이는 법은 [`docs/server.md`](docs/server.md)

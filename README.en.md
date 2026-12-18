@@ -42,7 +42,7 @@ The documentation of this repository is mainly written in Korean. This page is a
   - The React Native package and its `react-native-iap` adapter have not been run on a real device
   - The settlement report parsers were built from the column names in the stores' help pages and tested with made-up files. They have not been checked against real settlement files
 - The legal checklist ([`docs/LEGAL.md`](docs/LEGAL.md), Korean law as of November 2026) is not legal advice and has not been reviewed by a lawyer
-- Remaining work is tracked in the issues and milestones
+- Remaining work is tracked in the issues and milestones. Plans and how to use it in a microservice setup: [`docs/roadmap.md`](docs/roadmap.md) (Korean)
 
 ## Installation
 - Server (Go): `go get github.com/dj258255/iapkit@v0.12.0`. See [`docs/server.md`](docs/server.md) (Korean)
