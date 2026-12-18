@@ -25,6 +25,7 @@
 13. 운영 지표
 14. 권한 변경 이벤트(015)
 15. 계정 삭제
+16. 스토어 밖 결제(초안, 구현 전)
 
 ## 1. 용어
 
@@ -1125,3 +1126,193 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 - 처음 보는 번호의 `DELETE`도 `204`, 그 번호로 사용자 헤더 요청을 보내면 `410 iap_user_deleted`
 - 삭제 뒤 원장·구독·고지 줄은 `user_id IS NULL`로 남고, 계정 연결 값·예약·운영자 지급은 없다
 - 삭제와 사용자 만들기를 동시에 돌려도 지운 번호의 사용자 줄이 다시 생기지 않는다
+
+## 16. 스토어 밖 결제(초안, 구현 전)
+
+- 상태: 초안(#104). 구현(#105~#109) 전에 정하는 규격이다. 구현하면서 바뀌는 것은 이 절을 먼저 고친다
+- 범위: 앱 밖 웹 결제와 국내 PG(첫 공급자 토스페이먼츠). 해외 공급자(5단계)도 같은 틀을 쓴다. 공급자를 정하는 일은 [`roadmap.md`](roadmap.md) 5단계 결정 게이트다
+- 근거: #53 조사, 해외·국내 결제 기술 자료와 법규 검토(2026-12-18), 토스페이먼츠·Stripe·PortOne 공개 문서
+
+### 16.1 원칙
+
+- 상품, 권한, 수량, 원장, 이벤트, 회계 장부는 스토어 결제와 같은 것을 쓴다. 경로(`route`)만 다르다(`toss`, `portone`, `stripe` 등. 5.5의 `route`는 CHECK가 없다)
+- 원장(`iap_purchases`)에는 지금처럼 **결제가 끝난 거래만** 넣는다(5.5). 결제창을 띄운 뒤 끝나기 전의 상태는 결제 시도 테이블(`iap_payments`, 16.3)이 맡는다
+- 금액은 서버가 정한다. 앱이 보낸 금액은 대조에만 쓴다(스토어 결제와 다른 점: 스토어는 스토어가 금액을 정한다)
+- 공급자가 보낸 알림(웹훅)은 "다시 조회하라"는 신호로만 쓴다. 상태는 공급자 조회 API의 응답으로 정한다(9장 스토어 알림과 같다)
+- 카드 번호·CVC를 받는 경로, 칸, 로그를 만들지 않는다. 결제창은 공급자 화면으로 넘긴다(redirect). 키트가 다루는 것은 주문 번호, 공급자 결제 키, 빌링키뿐이다
+- 공급자 호출 중에는 DB 트랜잭션을 열지 않는다. 호출 결과를 반영하는 쓰기와 이벤트는 한 트랜잭션이다(7장)
+- 어느 나라에 무엇을 보일지(웹 결제를 열지)는 앱이 정한다. 키트는 허용 국가 목록을 받는 훅만 둔다(16.12)
+
+### 16.2 용어
+
+| 용어 | 뜻 |
+|---|---|
+| 공급자(provider) | 결제를 처리하는 PG·결제 서비스. `route` 값과 같다 |
+| 결제 시도 | 결제창을 한 번 띄우는 단위. `iap_payments` 한 줄. 주문 번호 하나 |
+| 주문 번호(`order_id`) | 서버가 만든다. 공급자에 넘기고 돌려받아 결제 시도를 찾는다. 6~64자 `[A-Za-z0-9_-]`. 사용자 번호·이메일을 넣지 않는다 |
+| 공급자 결제 키 | 공급자가 결제 한 건에 붙인 ID(토스 `paymentKey`, Stripe PaymentIntent ID). 원장의 `transaction_id`가 된다 |
+| 빌링키 | 정기 결제에 쓰는 공급자 쪽 결제 수단 참조(토스 `billingKey`). 카드 번호가 아니다 |
+| 상태 주인(`state_owner`) | 구독 갱신을 누가 거는가. `library`: 키트가 갱신 결제를 건다(토스 빌링). `provider`: 공급자가 갱신하고 키트는 반영만 한다(Stripe, 애플, 구글) |
+
+### 16.3 결제 시도 `iap_payments`(마이그레이션 #105)
+
+| 칸 | 뜻 |
+|---|---|
+| `id` | `BIGSERIAL` |
+| `route`, `order_id` | 유일 |
+| `user_id` | 결제를 시작한 사용자. `ON DELETE SET NULL` |
+| `product_id`, `kind`, `target`, `units` | 결제창을 열 때 정한 상품. 한 번 사는 상품의 대상·수량은 8.6과 같은 규칙 |
+| `amount`, `currency` | 서버가 정한 금액. 정수 최소 단위(원, 센트). 공급자 단위 변환은 어댑터 한 곳에서만 한다(16.11) |
+| `state` | 16.4 |
+| `provider_key` | 공급자 결제 키. 승인 전에는 없을 수 있다 |
+| `provider_state` | 공급자의 원래 상태 글자(`DONE`, `WAITING_FOR_DEPOSIT` 등). 판단에 쓰지 않고 찾는 데 쓴다 |
+| `canceled_amount` | 취소된 금액 합계(16.7) |
+| `deposit_due` | 입금 기한(가상 계좌) |
+| `check_after` | 이 시각이 지나면 대조 작업이 공급자에 다시 묻는다(16.9) |
+| `expires_at` | 대기·결과 모름이 끝나는 시각. 지나면 `expired` |
+| `purchase_id` | 결제가 끝나 원장에 넣은 줄(`iap_purchases.id`) |
+| 세금·위치·환율 칸 | 16.12. 5단계에 쓰지만 이 마이그레이션에서 만든다 |
+| `raw` | 마지막 조회 응답 원본(JSON). 결제 수단 식별자는 지우고 넣는다 |
+| `created_at`, `updated_at` | |
+
+- 인덱스: `(user_id, created_at)`, `(check_after) WHERE state IN ('pending','unknown','waiting_deposit')`, `(provider_key) WHERE provider_key IS NOT NULL`
+- 부분 유일: 한 사용자·한 상품·한 대상에 `pending`·`unknown`인 줄은 하나(결제창을 두 번 눌러 두 건이 진행되지 않게)
+- 취소 기록 `iap_payment_cancels`: 결제 하나에 여러 줄. `(payment_id, provider_cancel_key)` 유일, 금액, 사유, 시각. 부분 취소를 여러 번 해도 합이 `canceled_amount`다
+
+### 16.4 결제 상태
+
+| 상태 | 뜻 | 권한 | 다음 |
+|---|---|---|---|
+| `pending` | 결제창을 열었다. 승인 전 | 없음 | `paid`, `waiting_deposit`, `failed`, `unknown`, `expired`, `conflicted` |
+| `unknown` | 승인을 불렀는데 결과를 모른다(시간 초과, 연결 끊김) | 없음 | 대조가 다시 물어 정한다 |
+| `waiting_deposit` | 가상 계좌 발급, 입금 전 | 없음 | `paid`, `expired`, `canceled` |
+| `paid` | 결제 끝. 원장에 줄이 있다 | 있음 | `partial_canceled`, `canceled`, `disputed` |
+| `partial_canceled` | 일부 금액만 취소 | 있음(16.7) | `partial_canceled`, `canceled`, `disputed` |
+| `canceled` | 전액 취소·환불 | 회수 | 없음 |
+| `disputed` | 분쟁(차지백) 중 | 정지(16.8) | `paid`(이김), `canceled`(짐) |
+| `failed` | 승인 거절 | 없음 | 없음 |
+| `expired` | 대기·입금 기한·결과 모름이 시간 안에 끝나지 않음 | 없음 | 없음(늦게 `paid`가 확인되면 16.9) |
+| `conflicted` | 공급자 금액·통화가 서버가 정한 값과 다르다 | 없음 | 운영자가 본다. 자동으로 승인하지 않는다 |
+
+- 전이는 함수 하나(`transition`)가 한다. 앱이 돌아온 경로, 웹훅, 대조 작업이 모두 같은 함수를 부르고, 사용자 줄 잠금(7장) 안에서 "지금 상태가 X일 때만 Y로" 바꾼다. 순서가 바뀌어 와도 결과가 같다
+- `paid`로 바뀌는 쓰기가 원장 줄을 넣는다(`INSERT … ON CONFLICT (route, transaction_id) DO NOTHING`, 5.5). 원장 줄에서 이벤트가 나간다(14장 트리거)
+- 토스 상태 대응: `READY`·`IN_PROGRESS` → `pending`, `WAITING_FOR_DEPOSIT` → `waiting_deposit`, `DONE` → `paid`, `PARTIAL_CANCELED` → `partial_canceled`, `CANCELED` → `canceled`, `ABORTED` → `failed`, `EXPIRED` → `expired`
+
+### 16.5 한 번 결제 흐름
+
+1. `POST /iap/web/checkout` `{route, productId, target?, units?}`(로그인 필요)
+   - 서버가 웹 가격표(`iap_web_prices`, `(route, product_id, currency)` → 금액)에서 금액을 정하고 `iap_payments`에 `pending` 줄을 넣는다
+   - 응답 `{orderId, amount, currency, orderName, checkout}`. `checkout`은 어댑터가 정한 결제창 정보(토스: 결제창 SDK에 넘길 값, Stripe: Checkout URL)
+   - 오류: 상품이 없거나 웹 가격이 없으면 `422 iap_unknown_product`, 같은 권한이 이미 있으면 `409 iap_already_entitled`(16.10), 판매 중지면 `409 iap_sales_paused`, 제출 횟수 제한(2.4)
+2. 앱이 결제창을 띄운다. 결제가 끝나면 공급자가 앱의 돌아올 주소로 보낸다(토스: `paymentKey`, `orderId`, `amount`)
+3. `POST /iap/web/confirm` `{route, orderId, providerKey, amount}`(로그인 필요)
+   - 주문 번호의 주인이 이 사용자가 아니면 `404`
+   - `amount`가 저장한 금액과 다르면 승인을 부르지 않고 `conflicted`, `409 iap_amount_mismatch`
+   - 승인을 부른다. 멱등 키는 `confirm:<order_id>`(16.13)
+   - 결과: `paid`면 지급하고 `/iap/purchases`와 같은 모양으로 응답한다(`status: granted`). `waiting_deposit`이면 `202 {status: "waiting_deposit", depositDue}`. 시간 초과면 `unknown`으로 두고 `202 {status: "pending"}`(앱은 `/iap/me`를 다시 읽는다). 거절이면 `failed`, `402 iap_payment_failed`
+   - 이미 `paid`인 주문을 다시 confirm하면 승인을 부르지 않고 같은 응답(`status: already`)
+4. 웹훅과 대조 작업도 같은 결제를 볼 수 있다. 누가 먼저 오든 한 번만 지급한다(16.4 전이, 5.5 유일 키)
+
+### 16.6 정기 결제(빌링키, `state_owner = library`)
+
+- 등록: `POST /iap/web/billing/start` `{route, productId}` → 공급자의 빌링키 발급 창 정보. 돌아온 값으로 `POST /iap/web/billing/confirm` → 서버가 빌링키를 발급받아 저장하고 첫 회차를 결제한다
+  - 빌링키는 `iap_billing_keys`(사용자, 공급자, 빌링키, 카드 표시용 끝 4자리·발급사, 만든·지운 시각)에 둔다. 로그와 응답에 빌링키를 싣지 않는다
+- 구독 줄: `iap_subscriptions`에 `route=<공급자>`, `original_id=<서버가 만든 구독 번호>`. 회차마다 `iap_payments`와 원장 줄이 하나씩 생긴다
+- 갱신: 정기 작업이 `expires_at - 갱신 앞당김`(기본 1일)이 지난 `paid`·`auto_renew` 구독에 결제를 건다. 멱등 키 `renew:<original_id>:<회차>`
+  - 성공: 원장 줄, `expires_at`을 한 주기 늘림, 이벤트 `renew`
+  - 실패: `billing_retry=true`, 유예(`grace_until`, 기본 3일) 동안 권한 유지, 정해진 간격(기본 1일, 3일)으로 다시. 유예가 끝나면 `inactive`(이벤트 `expire`). 카드 정지·도난 같은 되돌릴 수 없는 거절은 다시 걸지 않는다
+  - 결과 모름: 회차 결제를 `unknown`으로 두고 대조가 `orderId`로 다시 묻는다. 자동 결제는 웹훅이 오지 않는다(토스)
+- 해지: `POST /iap/web/billing/cancel` → `auto_renew=false`. 만료일까지 권한이 있다. 해지 경로를 숨기지 않는다([`LEGAL.md`](LEGAL.md))
+- 정기 결제 사전 고지(전자상거래법): 갱신 7일 전 고지를 알림함(10장)에 남기고 증적(16.14)에 적는다. 문구는 앱이 정한다
+
+### 16.7 취소·부분 취소
+
+- 운영자: `POST /admin/iap/web/payments/{id}/cancel` `{amount?, reason}`. 금액이 없으면 남은 전액. 멱등 키 `cancel:<payment_id>:<요청 번호>`
+- 공급자 쪽에서 취소된 것(공급자 관리 화면, 가상 계좌 환불)은 웹훅·대조가 다시 조회해 반영한다
+- 권한
+  - 전액 취소(`canceled_amount = amount`): 원장 줄 `state='revoked'`(5.5). 이벤트 `refund`. 구독 회차면 그 구독도 스토어 환불과 같이 회수(9장)
+  - 부분 취소: 금액만 줄인다. 권한·수량은 그대로다(구글 부분 환불과 같은 규칙). 수량을 돌려받으려면 운영자가 남은 금액 전액을 취소하고 새로 판다
+- 분쟁 중인 결제는 취소하지 않는다(`409 iap_disputed`)
+
+### 16.8 분쟁(차지백)
+
+- 상태: `disputed`. 분쟁 기록 `iap_payment_disputes`(결제, 공급자 분쟁 ID 유일, 상태 `open`·`won`·`lost`·`withdrawn`, 금액, 응답 기한, 열린·닫힌 시각). 한 결제에 분쟁이 여럿일 수 있다. 사기 조기 경고는 상태를 바꾸지 않고 기록과 경보만 한다
+- 권한: 열리면 정지(원장 줄 `state='disputed'`, 권한 계산에서 빠짐. 지금 원장 `state`의 CHECK는 `paid`·`revoked`뿐이라 #105 마이그레이션에서 `disputed`를 더한다. `Rules.KeepDuringDispute`로 유지할 수 있다) → 지면 `revoked` → 이기거나 철회되면 `paid`로 되돌린다. 늦게 이기는 경우가 있어 `revoked`에서 `paid`로 가는 전이를 닫지 않는다
+- 이벤트: 열림 `dispute`, 이김·철회 `dispute_won`, 짐 `refund`
+- 증거 제출은 공급자 화면에서 한다. 키트는 응답 기한 경보만 낸다
+
+### 16.9 대조와 결과 모르는 호출 닫기
+
+- 정기 작업(9장 정기 대조와 같은 잠금)이 `check_after`가 지난 `pending`·`unknown`·`waiting_deposit` 결제를 `id` 순으로 100건씩 공급자에 다시 묻는다. 어댑터가 수단마다 `check_after` 간격을 정한다(카드 승인 결과 모름 1분, 가상 계좌 1시간 등)
+- 묻는 결과로 16.4 전이를 한다. `expires_at`이 지나도록 정해지지 않으면 `expired`(입금 기한, 결제창 방치)
+- `expired`·`failed`인데 공급자가 나중에 `DONE`을 알리면 지급한다(돈을 받았으면 권한을 준다). 운영 경보를 함께 낸다
+- 정산 대사(#108): 공급자 정산 파일·목록을 임시 테이블로 올려 원장과 맞춘다. 결과는 우리만 있음, 공급자만 있음, 금액·상태가 다름 세 가지. 자동으로 고치지 않는다. 금액이 다르면 단위 혼동을 먼저 의심한다
+
+### 16.10 앱 사용자 잇기와 두 경로로 산 경우
+
+- 결제 시도는 시작할 때 로그인한 사용자에 묶인다. 승인·웹훅은 주문 번호로 그 사용자를 찾는다. 결제창 안에서 사용자가 바뀌지 않는다
+- 권한은 경로와 상관없이 합집합이다: 스토어 구독, 웹 구독, 한 번 산 상품, 운영자 지급 중 하나라도 유효하면 있다(3.1 `entitlements`)
+- 결제창을 열 때 같은 권한이 이미 유효하면(어느 경로든) `409 iap_already_entitled`로 막는다. 그래도 두 경로 구독이 겹치면(다른 기기에서 동시에) `/iap/me`의 `duplicates`에 알려 앱이 한쪽 해지를 안내한다. 자동으로 해지하지 않는다
+- 웹 구독은 애플·구글 구독 관리 화면에 보이지 않는다. 해지는 앱이 `/iap/web/billing/cancel`이나 공급자 고객 화면(Stripe Customer Portal)으로 안내한다
+- 만료 시각이 지났는데 갱신 결과가 아직 없으면 바로 회수하지 않고 다시 조회해 확정한다(공급자 갱신 확인이 늦게 오는 경우)
+
+### 16.11 금액과 통화
+
+- 내부: 정수 + 통화 코드(ISO 4217 대문자) 한 쌍. 실수를 쓰지 않는다. 통화가 다른 값끼리 더하지 않는다
+- 공급자 단위 변환은 어댑터 출구 한 곳에서만 한다: 토스 원 정수, Stripe 최소 단위(ISK 같은 예외가 있다), 구글 보고 micros
+- 원장 `price_milli`는 `amount × 1000 / 10^지수`로 채운다(기존 칸과 같은 뜻). micros(백만분의 1)는 milli보다 잘아 손실이 생길 수 있으므로 보고용 금액은 원 단위 정수에서 다시 만든다
+- 규격 시험에 KRW, JPY, USD, ISK, 3소수 통화(KWD) 왕복 사례를 넣는다
+- 세액은 공급자 값을 그대로 적고 다시 계산하지 않는다
+
+### 16.12 세금·위치·환율 칸(5단계용, #105에서 만든다)
+
+- 판매 주체 `merchant_of_record`(`self`, `store`, MoR 이름), 세금 징수 주체 `tax_collected_by`(`self`, `store`, `mor`, `none`)
+- `gross_amount`, `net_amount`, `tax_amount`, `tax_rate_bp`, `tax_type`, `tax_jurisdiction`, `price_includes_tax`
+- 고객 국가 `customer_country`와 증거(`billing_address`, `ip`, `card_country`, 값, 출처, 시각) 배열, 증거끼리 다르면 `evidence_conflict`
+- 고객이 본 금액·통화(presentment), 정산 금액·통화·환율·환율 출처·시각(settlement). 키트는 환산하지 않고 공급자가 준 값을 적는다
+- 허용 국가 훅: `Rules.WebCountryAllowed(ctx, evidence) bool`. 없으면 모든 나라를 받는다. 키트는 판단하지 않는다
+
+### 16.13 멱등 키
+
+- 공급자 호출의 멱등 키는 안정적인 값으로 만든다: `confirm:<order_id>`, `renew:<original_id>:<회차>`, `cancel:<payment_id>:<요청 번호>`. 시각, 사용자 번호, 이메일을 넣지 않는다
+- 공급자마다 키 수명이 다르다(토스 15일, Stripe 24시간). 다시 부르는 작업은 짧은 쪽(24시간) 안에 끝낸다. 그 뒤에는 조회로 확인한 다음 새로 부른다
+- 토스 `409 IDEMPOTENT_REQUEST_PROCESSING`은 "같은 키로 나중에 다시"로 다룬다(결과 모름, `unknown`)
+- 웹 결제 경로(`/iap/web/*`)의 앱 요청 멱등은 주문 번호가 맡는다(같은 주문을 다시 confirm해도 한 번만 지급)
+
+### 16.14 웹훅 수신
+
+- 경로: `POST /iap/notifications/{route}`(3.7과 같은 자리). 본문을 파싱하기 전에 원본 바이트를 보존한다(서명이 원본에 걸린다)
+- 순서
+  1. 서명 확인. 키는 목록(바꾸는 동안 둘), 시각 차 5분까지, 시간이 같은 비교
+  2. `iap_notifications`(5.7)에 `(route, notification_id)` 유일로 넣는다. 공급자 이벤트 ID가 없으면(토스 `PAYMENT_STATUS_CHANGED`, 전송마다 바뀌는 `transmission-id`는 쓰지 않는다) `(결제 키, 상태, 공급자 시각)`의 해시를 쓴다
+  3. 바로 2xx(토스 10초, PortOne 30초 제한)
+  4. 처리: 주문 번호로 결제를 찾고, 사용자 잠금 → 공급자 조회 → 16.4 전이 → 같은 트랜잭션에서 원장·이벤트
+- 모르는 이벤트 종류와 칸은 무시한다(공급자가 알리지 않고 더한다)
+- 가상 계좌 입금 알림(토스 `DEPOSIT_CALLBACK`)은 결제 객체가 아니다. 본문의 `secret`을 승인 응답의 `secret`과 대조한 뒤 조회로 확정한다
+
+### 16.15 결제 증적
+
+- `iap_consents`: 사용자, 종류(`terms`, `recurring_notice`, `cancel`, `withdrawal`), 문구 판, 채널(앱, 웹), 시각, 결제·구독 참조. 줄을 지우지 않는다(5.9 보관 기간을 따른다)
+- 키트는 적기만 한다. 어떤 문구를 언제 보일지, 청약 철회 기간과 환불액 계산은 앱과 [`LEGAL.md`](LEGAL.md)가 정한다
+- `POST /iap/web/consents` `{kind, version, ref?}`로 앱이 남긴다. 해지(`/iap/web/billing/cancel`)와 정기 결제 사전 고지(16.6)는 키트가 스스로 남긴다
+
+### 16.16 이벤트(14장)에 더하는 것
+
+- 기존 `reason`을 그대로 쓴다: 지급 `purchase`, 갱신 `renew`, 회수 `refund`, 만료 `expire`
+- 더하는 `reason`: `dispute`(분쟁으로 정지), `dispute_won`(분쟁 뒤 복구). 받는 쪽은 모르는 `reason`을 "다시 읽기"로 다루므로(14장) 깨지는 변경이 아니다
+- 대기·결과 모름·입금 대기는 권한이 바뀌지 않으므로 이벤트를 내지 않는다
+
+### 16.17 하지 않는 것
+
+- 카드 번호·CVC를 받는 경로·칸·로그. 결제창 안에 넣는 위젯(iframe)을 쓰면 그 페이지의 스크립트 관리가 앱의 책임이 된다는 것을 문서에 적는다(PCI SAQ A 판정은 카드사·심사 기관의 일)
+- 여러 공급자 가중치 배분, 장애 자동 차단, 분할 정산, 여러 상점
+- 가상 계좌의 환불 계좌 받기, 입금 부족·초과 처리(상태와 기한만)
+- 지역별 결제 화면 판단, 세금 계산, 환율 환산
+
+### 16.18 열린 질문
+
+- 웹 가격표를 키트 테이블(`iap_web_prices`)로 둘지, 앱이 함수로 넘길지(`Rules.WebPrice`)
+- 빌링키 저장을 평문으로 둘지 앱이 준 키로 암호화할지(공급자 빌링키는 카드 번호가 아니지만 유출되면 결제를 걸 수 있다)
+- 토스 결제위젯(페이지에 UI를 넣는 방식)과 결제창(redirect) 중 기본을 무엇으로 할지
+- Java판이 이 장을 따라갈지, Go판만 할지(11장)
+
