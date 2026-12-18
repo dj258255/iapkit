@@ -168,6 +168,13 @@ func TestTossCancel(t *testing.T) {
 	if _, err := tc.Cancel(context.Background(), CancelRequest{ProviderKey: "pk_1", Currency: "KRW", Reason: "전액"}); err != nil {
 		t.Fatal(err)
 	}
+	// 음수는 전액 취소로 바뀌지 않고 거절된다(요청을 보내지 않는다)
+	if _, err := tc.Cancel(context.Background(), CancelRequest{ProviderKey: "pk_1", Amount: -1, Currency: "KRW", Reason: "x"}); err == nil || len(f.reqs) != 2 {
+		t.Fatalf("음수 취소: %v, 요청 %d", err, len(f.reqs))
+	}
+	if _, err := NewFakePG("toss").Cancel(context.Background(), CancelRequest{ProviderKey: "x", Amount: -1}); err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("가짜 음수 취소: %v", err)
+	}
 	if f.reqs[0].URL.EscapedPath() != "/v1/payments/pk%2F1/cancel" || !strings.Contains(f.body[0], `"cancelAmount":1000`) {
 		t.Fatalf("부분 취소: %s %s", f.reqs[0].URL.EscapedPath(), f.body[0])
 	}

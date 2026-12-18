@@ -240,6 +240,10 @@ func (t *Toss) Get(ctx context.Context, key string) (Payment, error) {
 }
 
 func (t *Toss) Cancel(ctx context.Context, r CancelRequest) (Payment, error) {
+	// 음수는 거절한다. 0만 "남은 금액 전부"다(음수를 0처럼 다루면 일부 취소가 전액 취소가 된다)
+	if r.Amount < 0 {
+		return Payment{}, fmt.Errorf("iap: negative cancel amount %d", r.Amount)
+	}
 	body := map[string]any{"cancelReason": r.Reason}
 	if r.Amount > 0 {
 		amt, err := MajorString(r.Amount, r.Currency)

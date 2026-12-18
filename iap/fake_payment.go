@@ -122,6 +122,9 @@ func (f *FakePG) Cancel(_ context.Context, r CancelRequest) (Payment, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.count("Cancel")
+	if r.Amount < 0 {
+		return Payment{}, fmt.Errorf("iap: negative cancel amount %d", r.Amount)
+	}
 	if prev, ok := f.idem[r.IdempotencyKey]; ok && r.IdempotencyKey != "" {
 		return prev, nil
 	}
