@@ -80,6 +80,9 @@ type Kit struct {
 	// 정기 처리 안에서 불리므로 오래 걸리면 안 된다(받는 쪽이 따로 보내고 바로 돌아와야 한다). New가 끝난 뒤, StartWorker 전에 채운다.
 	// 켤 때 찾은 설정 문제는 New에서 로그로만 남고, 첫 대조(1분 안)가 config 경보로 다시 올리면서 여기로 온다
 	OnAlert func(msg string)
+	// Webhooks는 권한 변경 이벤트를 밀어 줄 곳이다(spec.md 14.7). 비어 있으면 보내지 않는다(꺼내 가기 Events는 늘 된다).
+	// StartWorker가 받는 곳마다 보내기를 띄운다. 서버가 여러 대여도 받는 곳마다 한 대만 보낸다
+	Webhooks []Webhook
 	// Metrics는 운영 지표를 받는다(이슈 #52). 앱이 쓰는 지표 라이브러리에 맞춰 채운다. 없으면 지표는 없다.
 	// 지급 판정의 잠금 밖에서 불리고, 패닉은 삼킨다. New가 끝난 뒤, 경로와 StartWorker 전에 채운다. 이름과 뜻은 docs/spec.md 13장
 	Metrics Metrics
@@ -166,6 +169,7 @@ func (s *Kit) StartWorker(ctx context.Context) {
 		return
 	}
 	s.StartIAPWorker(ctx)
+	s.startWebhooks(ctx)
 }
 
 // alert는 경보를 로그에 남기고 OnAlert가 있으면 같은 글을 전한다.

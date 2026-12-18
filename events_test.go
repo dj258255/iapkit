@@ -255,9 +255,22 @@ func eventually(t *testing.T, what string, cond func() bool) {
 	}
 }
 
-// eventTail은 지금 보이는 마지막 커서다(다른 시험이 남긴 이벤트를 건너뛰려고)
+// eventTail은 지금 보이는 마지막 커서다(다른 시험이 남긴 이벤트를 건너뛰려고).
+// 먼저 지금보다 앞서 시작한 트랜잭션이 모두 끝나기를 기다린다. 다른 패키지의 트랜잭션이 xmin을 붙잡고 있으면
+// 앞 시험이 쓴 이벤트가 아직 보이지 않다가 나중에 끝 뒤로 끼어든다(spec.md 14.3의 정상 동작)
 func (e *iapEnv) eventTail() string {
 	e.t.Helper()
+	var now int64
+	if err := e.db.QueryRow(e.ctx, `SELECT txid_current()`).Scan(&now); err != nil {
+		e.t.Fatal(err)
+	}
+	eventually(e.t, "앞선 트랜잭션이 끝남", func() bool {
+		var xmin int64
+		if err := e.db.QueryRow(e.ctx, `SELECT txid_snapshot_xmin(txid_current_snapshot())`).Scan(&xmin); err != nil {
+			e.t.Fatal(err)
+		}
+		return xmin > now
+	})
 	var after string
 	for {
 		p, err := e.srv.Events(e.ctx, after, eventPageMax)

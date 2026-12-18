@@ -558,7 +558,7 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 - 적용 여부는 번호(`version`)만 본다. 이름은 기록용이다
 - 구현이 달라도 같은 DB를 쓸 수 있으려면 이 기록 모양과 락 키를 따른다
 
-현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11), `011_ledger_fees`(장부 계정 `input_vat`, 보관 삭제 보류 칸, 보관 삭제 함수 교체, 5.10), `012_next_product`, `013_service_period`, `014_grants`(운영자 지급), `015_events`(권한 변경 이벤트, 14장. 테이블 둘, 트리거 셋, 함수 다섯). 009~011은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다.
+현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11), `011_ledger_fees`(장부 계정 `input_vat`, 보관 삭제 보류 칸, 보관 삭제 함수 교체, 5.10), `012_next_product`, `013_service_period`, `014_grants`(운영자 지급), `015_events`(권한 변경 이벤트, 14장. 테이블 둘, 트리거 셋, 함수 다섯), `016_webhooks`(웹훅 상태와 포기 기록, 14.7). 009~011은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다.
 
 근거: `migrate.go`, `users.go`, `migrations/`
 
@@ -846,7 +846,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | 14 | 구독 예외 상황 칸(006, 이슈 #49) | `billing_retry`, `offer_kind`, `price_change`, `price_change_deadline`을 애플·구글 어댑터가 읽어 구독 줄과 거래 줄에 남긴다. 결제 수단 확인 고지(`T16`), 재시도 뒤 만료 고지, 통계 두 값(`priceIncreasePending`, `billingRetrySubscriptions`)을 쓴다 | Go판과 같은 규칙으로 같은 칸을 채운다(`AppleIapStore`, `GoogleIapStore`, `IapNotices`, `IapBacklog`). 시험은 `EdgeCasesTest`, `EdgeAdaptersTest`가 Go `edge_test.go`, `iap/edge_test.go`의 사례를 옮겼다 | 같은 DB를 쓰는 두 구현의 결과가 같다. 다른 점은 두 가지다. 애플의 구독 상태 조회 전체(`subscription()`)는 라이브러리 클라이언트가 필요해 시험하지 못하고, 그 안의 갱신 정보 읽기(`applyRenewal`)만 시험한다. 구글 가격 변경 기한 시각을 읽지 못하면 Go는 zero, Java는 `null`(둘 다 NULL로 저장). 스토어 응답 모양은 Go판과 마찬가지로 실제로 확인하지 못했다(코드의 `확인 필요:` 주석) |
 | 15 | 구독 기간 연장(008) | `POST /admin/iap/extend`, `iap.Extender`(애플 갱신일 연장, 구글 `subscriptionsv2.defer`) | 없음. `iap_extensions` 테이블만 생긴다 | Java판으로는 장애 보상 연장을 스토어 콘솔이나 API로 직접 해야 한다 |
 | 17 | 운영자 지급(014) | `POST /admin/iap/users/{id}/grants`, `POST /admin/iap/grants/{id}/revoke`, `GET /admin/iap/grants`, `/iap/me`의 `grants` | 권한 계산(`entitlements`)만 지급을 함께 센다. 지급 경로와 `grants` 칸은 없다 | Java판으로 돌리는 앱에는 운영자가 SQL로 `iap_grants`에 줄을 넣어야 한다. 넣은 지급은 Java판 권한에도 반영된다 |
-| 18 | 권한 변경 이벤트(015) | 넣기(트리거), `Kit.Events`, `Kit.UserDeleted`, 만료(정기 대조), 정리(`Kit.EventKeep`) | 넣기는 같다(트리거). 만료와 정리는 정기 작업이 같은 DB 함수를 부른다(정리는 30일 고정). 꺼내 가기 API와 `UserDeleted`는 없다 | Java판으로 돌리는 앱도 이벤트가 쌓인다. 꺼내 가려면 `iap_events`를 14.3의 SQL로 직접 읽는다 |
+| 18 | 권한 변경 이벤트(015, 016) | 넣기(트리거), `Kit.Events`, `Kit.UserDeleted`, 만료(정기 대조), 정리(`Kit.EventKeep`), 웹훅(`Kit.Webhooks`) | 넣기는 같다(트리거). 만료와 정리는 정기 작업이 같은 DB 함수를 부른다(정리는 30일 고정). 꺼내 가기 API, `UserDeleted`, 웹훅은 없다(016 테이블만 생긴다) | Java판으로 돌리는 앱도 이벤트가 쌓인다. 꺼내 가려면 `iap_events`를 14.3의 SQL로 직접 읽는다 |
 | 16 | 회계 장부와 정산 대사(009, 010) | 정기 대조의 장부 단계, `/admin/iap/ledger/*`, `/admin/iap/recon/*`, `WithAccounting`, `Kit.AdminName` | 없음. 테이블만 생긴다(마이그레이션을 같이 쓴다) | Java판으로 돌리는 DB에는 분개가 적히지 않는다. 나중에 Go판으로 옮기면 첫 실행이 지금까지의 거래를 모두 채운다 |
 
 ### Java판이 README에서 직접 밝힌 것(위 표와 겹치지 않는 것)
@@ -902,7 +902,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 
 ## 14. 권한 변경 이벤트(015)
 
-- 상태: 넣기(트리거), 꺼내 가기(Go `Kit.Events`, 단독 서버 `GET /v1/events`), 만료, 보존 정리가 있다(#95). 웹훅(#96)과 Kafka(#97)는 아직이다
+- 상태: 넣기(트리거), 꺼내 가기(Go `Kit.Events`, 단독 서버 `GET /v1/events`), 만료, 보존 정리(#95), 웹훅(14.7, #96)이 있다. Kafka(#97)는 아직이다
 - 근거: `migrations/015_events.sql`, `events.go`, `events_test.go`
 - 목적: 다른 서비스가 권한을 캐시해도 환불·만료·회수를 알게 한다. 받는 쪽이 할 일은 [`msa.md`](msa.md) 4장
 
@@ -999,6 +999,32 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 - 상태가 바뀌지 않은 쓰기(`already`)는 이벤트를 쓰지 않는다
 - 상태를 바꾼 트랜잭션이 롤백되면 이벤트도 없다
 - 보존 기간이 지난 커서는 `410`
+
+### 14.7 웹훅
+
+- 상태: Go판(`Kit.Webhooks`, 단독 서버 `IAPKIT_WEBHOOK_URL`). Java판은 보내지 않는다(11장 18번). 근거: `webhook.go`, `webhook_test.go`, `migrations/016_webhooks.sql`
+- 출구일 뿐이다. 진실은 `iap_events`이고, 받는 곳마다 14.3의 꺼내 가기를 서버가 대신 돈다
+  - 받는 곳마다 커서 하나(`iap_webhook_state`). 이벤트마다 전달 상태를 두지 않는다
+  - 이벤트를 차례로 하나씩 보내고 2xx를 받으면 커서를 넘긴다. 실패하면 그 이벤트에서 멈춰 다시 보낸다(뒤 이벤트는 기다린다)
+  - 이유: 이벤트는 "다시 읽어라"만 담으므로(14.1) 순서가 밀려도 받는 쪽의 결과가 같다. 받는 곳이 내려가 있으면 어차피 모두 실패한다
+- 처음 켠 받는 곳은 그때 보이는 끝에서 시작한다. 지난 이벤트를 한꺼번에 보내지 않는다. 받는 쪽은 처음 붙을 때 권한을 한 번 모두 읽는다
+- 요청
+  - `POST <URL>`, `Content-Type: application/json`, 본문 `{"type":"entitlements.changed","timestamp":"<이벤트 시각>","data":<14.1의 이벤트>}`
+  - 헤더는 [Standard Webhooks](https://www.standardwebhooks.com/): `webhook-id`(이벤트 `id`), `webhook-timestamp`(보내는 때의 유닉스 초), `webhook-signature`(`v1,<base64(HMAC-SHA256(key, id.timestamp.body))>`)
+  - 서명 키는 `whsec_<base64>`(24바이트 이상). 키가 여럿이면 모두로 서명해 공백으로 나란히 싣는다(키를 바꾸는 동안)
+  - 시도마다 지금 시각으로 다시 서명한다. 받는 쪽은 5분보다 오래된 `webhook-timestamp`를 거절해도 된다
+  - 넘겨주기(3xx)는 따라가지 않고 실패로 본다. 한 번에 15초
+- 다시 보내기 간격: 5초, 5분, 30분, 2시간, 5시간, 10시간, 10시간(첫 시도를 포함해 8번, 약 27시간)
+  - 4번째 실패에 경보 한 번(`OnAlert`)
+  - 8번 모두 실패하면 포기한다: 보낸 본문째 `iap_webhook_failed`에 옮기고 경보를 남기고 다음 이벤트로 간다
+  - 운영자가 `POST /admin/iap/webhooks/failed/{id}/resend`로 다시 보낸다(같은 본문, 같은 `webhook-id`, 새 서명). 상태와 포기 목록은 `GET /admin/iap/webhooks`
+  - 포기 기록은 90일 뒤 지운다
+- 보내지 못한 채 이벤트 보존 기간(14.5)이 지나면 그때 보이는 끝으로 넘기고 경보를 남긴다. 받는 쪽은 권한을 모두 다시 읽어야 한다
+- 서버가 여러 대여도 받는 곳마다 한 대만 보낸다
+  - 연결 하나에서 세션 advisory lock(`iapkit.webhook:<스키마>:<이름>`)을 `pg_try_advisory_lock`으로 잡는다. 못 잡은 서버는 그 바퀴를 건너뛴다
+  - 트랜잭션을 연 채 HTTP를 기다리지 않는다. 열린 트랜잭션은 스냅숏 xmin을 붙잡아 14.3의 꺼내 가기 전체를 그만큼 늦춘다
+- 최소 한 번 전달이다. 상태를 적기 전에 서버가 죽으면 같은 이벤트가 다시 간다. 받는 쪽은 `webhook-id`로 거른다([`msa.md` 4.2](msa.md#42-받는-쪽-규칙출구와-상관없이-같다))
+- 시험: Standard Webhooks 저장소의 서명 시험 값, 차례 전달, 켜기 전 이벤트는 보내지 않음, 실패 뒤 다시 보내기, 기다리는 시각 전에는 보내지 않음, 포기와 운영자 다시 보내기, 서버 6대가 동시에 돌아도 이벤트 20건이 한 번씩(잠금을 빼면 같은 이벤트를 4~6번 받아 실패), 보존 기간을 넘긴 커서
 
 
 ## 15. 계정 삭제

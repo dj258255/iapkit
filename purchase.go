@@ -132,6 +132,7 @@ func (s *Kit) routeIAP(m *http.ServeMux) {
 	s.routeIAPLedger(m) // 장부 조회·마감·조정(admin_journal.go)
 	s.routeIAPRecon(m)  // 정산 보고서 대사(recon.go)
 	s.routeGrants(m)    // 운영자 지급(grants.go)
+	s.routeWebhooks(m)  // 웹훅 상태와 다시 보내기(webhook.go)
 	m.HandleFunc("POST /iap/intent/release", s.wrap(s.iapRelease))
 }
 

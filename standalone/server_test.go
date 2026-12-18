@@ -292,6 +292,8 @@ func TestGateRoutes(t *testing.T) {
 	}
 }
 
+const whSecret = "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=" // 32바이트
+
 func TestConfigValidate(t *testing.T) {
 	good := config{Secret: testSecret, Fake: true}
 	cases := []struct {
@@ -311,6 +313,11 @@ func TestConfigValidate(t *testing.T) {
 		{"가짜와 진짜 혼합", config{Secret: testSecret, Fake: true}, 1, 0, false},
 		{"운영자 비밀이 같음", config{Secret: testSecret, AdminSecret: testSecret, Fake: true}, 0, 0, false},
 		{"짧은 운영자 비밀", config{Secret: testSecret, AdminSecret: "short", Fake: true}, 0, 0, false},
+		{"웹훅", config{Secret: testSecret, Fake: true, WebhookURL: "https://hooks.example/iap", WebhookSecrets: []string{whSecret}}, 0, 0, true},
+		{"웹훅 키 없음", config{Secret: testSecret, Fake: true, WebhookURL: "https://hooks.example/iap"}, 0, 0, false},
+		{"웹훅 키만", config{Secret: testSecret, Fake: true, WebhookSecrets: []string{whSecret}}, 0, 0, false},
+		{"웹훅 주소 틀림", config{Secret: testSecret, Fake: true, WebhookURL: "hooks.example", WebhookSecrets: []string{whSecret}}, 0, 0, false},
+		{"웹훅 키 짧음", config{Secret: testSecret, Fake: true, WebhookURL: "https://hooks.example/iap", WebhookSecrets: []string{"whsec_c2hvcnQ="}}, 0, 0, false},
 	}
 	for _, c := range cases {
 		if err := c.cfg.validate(c.real, c.dbKeys); (err == nil) != c.wantOK {
