@@ -72,19 +72,19 @@
 
 | 출구 | 어울리는 곳 | 받는 쪽이 할 일 |
 |---|---|---|
-| HTTP 꺼내 가기 `GET /v1/events?after=<번호>` | 서비스가 몇 개 안 되고 브로커가 없을 때 | 마지막으로 처리한 번호를 자기 DB에 적고 이어서 읽는다 |
+| HTTP 꺼내 가기 `GET /v1/events?after=<cursor>` | 서비스가 몇 개 안 되고 브로커가 없을 때 | 마지막으로 처리한 `cursor`를 자기 DB에 적고 이어서 읽는다 |
 | 웹훅(Standard Webhooks 서명) | 받는 쪽이 HTTP 서버이고 바로 알고 싶을 때 | 서명과 시각을 확인하고 2xx로 빨리 답한다. 처리는 뒤에서 한다 |
 | Kafka(별도 모듈) | 이미 Kafka를 쓰는 조직 | 소비자 그룹으로 읽는다. 메시지 키는 사용자 ID |
 
 ### 4.1 이벤트 모양(초안)
 
 ```json
-{"id": "evt_…", "seq": 1042, "type": "entitlements.changed", "userId": "7", "reason": "refund", "at": "2026-12-18T09:00:00Z"}
+{"id": "8f0c…", "type": "entitlements.changed", "userId": "7", "reason": "refund", "at": "2026-12-18T09:00:00Z", "cursor": "812345.1042"}
 ```
 
 - 권한 목록은 싣지 않는다. "이 사용자의 권한이 바뀌었다"만 알린다
-- `reason`: `grant`, `revoke`, `refund`, `expire`, `transfer`(구매 복원으로 주인이 바뀜), 4·5단계에서 PG 결제 상태가 더해진다
-- 정확한 칸과 종류는 1단계에서 [`spec.md`](spec.md)에 확정한다
+- `reason`: `purchase`, `renew`, `refund`, `expire`, `grant`, `grant_revoke`, `transfer`(구매 복원으로 주인이 바뀜). 4·5단계에서 더해질 수 있다
+- 칸과 종류, 커서 규칙은 [`spec.md` 14장](spec.md#14-권한-변경-이벤트구현-전-로드맵-2단계)에 있다
 
 ### 4.2 받는 쪽 규칙(출구와 상관없이 같다)
 
@@ -99,8 +99,8 @@
 ### 4.3 Kafka로 낼 때
 
 - 핵심 라이브러리는 Kafka를 모른다. `EventPublisher` 인터페이스에 Kafka 구현을 끼운다(Go `iapkit/kafka`, Java `iapkit-kafka`, 단독 서버는 설정)
-- 보내기 작업은 서버 여러 대 중 한 대만 돈다(`pg_try_advisory_lock`). `iap_events`를 번호 순서대로 읽어 보내고, 보낸 번호를 DB에 적는다
-- 보낸 뒤 번호를 적기 전에 죽으면 다시 보낸다. 그래서 최소 한 번이다
+- 보내기 작업은 서버 여러 대 중 한 대만 돈다(`pg_try_advisory_lock`). `iap_events`를 커서 순서대로 읽어 보내고, 보낸 커서를 DB에 적는다
+- 보낸 뒤 커서를 적기 전에 죽으면 다시 보낸다. 그래서 최소 한 번이다
 - Debezium 같은 변경 추출 도구를 이미 쓰면 `iap_events`를 바로 읽어도 된다. 이때는 보내기 작업을 끈다
 
 ## 5. 계정 삭제를 결제 쪽에 알리기(계획, 로드맵 2단계)
