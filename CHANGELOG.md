@@ -20,6 +20,11 @@
   - Java: 정기 작업이 같은 만료·정리 함수를 부른다. 꺼내 가기 API는 없다
   - 단독 서버: `GET /v1/events`
   - 깨지는 변경: 없음. 다만 마이그레이션 수(15), 키트 테이블 수(22), `user_id` 칸 수를 고정해 둔 시험이 있으면 고친다(`iap_events.user_id`는 일부러 `TEXT`이고 외래 키가 없다)
+- 웹훅(#96). DB: 016(`iap_webhook_state`, `iap_webhook_failed`). 테이블 둘을 더한다
+  - Go: `Kit.Webhooks []Webhook{Name, URL, Secrets}`, `Webhook.Check`, `WebhookSign`, `Kit.ResendWebhook`. `StartWorker`가 받는 곳마다 보낸다. 운영자 경로 `GET /admin/iap/webhooks`, `POST /admin/iap/webhooks/failed/{id}/resend`
+  - Standard Webhooks 서명, 약 27시간 다시 보내기, 포기하면 본문째 보관하고 경보. 받는 곳마다 한 서버만 보낸다
+  - 단독 서버: `IAPKIT_WEBHOOK_URL`, `IAPKIT_WEBHOOK_SECRET`
+  - Java: 테이블만 생긴다. 마이그레이션 수(16), 키트 테이블 수(24)를 고정해 둔 시험이 있으면 고친다
 - 단독 서버 계정 삭제(#98): `DELETE /v1/users/{id}`(언제나 204), 삭제 표시 `iapsrv_deleted_users`, 지운 번호는 `410 iap_user_deleted`. 쓴 기록과 삭제 표시는 5년 뒤 지운다
   - 단독 서버 DB 변경: `iapsrv_spends.user_id`를 `NULL` 허용, 외래 키를 `ON DELETE SET NULL`로. 켤 때 한 번 고친다(키트 마이그레이션 번호는 쓰지 않는다)
 - 규격: 14장 권한 변경 이벤트(구현에 맞춤), 15장 계정 삭제(구현에 맞춤)

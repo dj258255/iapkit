@@ -47,8 +47,14 @@ func main() {
 		Secret:      os.Getenv("IAPKIT_SHARED_SECRET"),
 		AdminSecret: os.Getenv("IAPKIT_ADMIN_SECRET"),
 		Fake:        os.Getenv("IAPKIT_FAKE") == "1",
+		WebhookURL:  os.Getenv("IAPKIT_WEBHOOK_URL"),
 		Sandbox:     iapkit.SandboxFromEnv(),
 		Catalog:     cat,
+	}
+	for _, sec := range strings.Split(os.Getenv("IAPKIT_WEBHOOK_SECRET"), ",") {
+		if sec = strings.TrimSpace(sec); sec != "" {
+			cfg.WebhookSecrets = append(cfg.WebhookSecrets, sec)
+		}
 	}
 	var stores map[iap.Route]iap.Store
 	if cfg.Fake && iapkit.EnvEnabled() {

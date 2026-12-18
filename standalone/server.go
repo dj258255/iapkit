@@ -45,10 +45,28 @@ type config struct {
 	Fake        bool   // 가짜 스토어. 명시적으로 켠 때만
 	Sandbox     bool
 	Catalog     iapkit.Catalog
+	// 웹훅 받는 곳 하나(spec.md 14.7). IAPKIT_WEBHOOK_URL, IAPKIT_WEBHOOK_SECRET(whsec_…, 바꾸는 동안은 쉼표로 둘)
+	WebhookURL     string
+	WebhookSecrets []string
+}
+
+// webhook은 설정의 받는 곳이다. 주소가 없으면 nil
+func (c config) webhook() *iapkit.Webhook {
+	if c.WebhookURL == "" {
+		return nil
+	}
+	return &iapkit.Webhook{Name: "default", URL: c.WebhookURL, Secrets: c.WebhookSecrets}
 }
 
 // validate는 설정을 본다. dbKeys는 서비스 키 테이블에서 지금 쓸 수 있는 키 수다.
 func (c config) validate(realStores, dbKeys int) error {
+	if w := c.webhook(); w != nil {
+		if err := w.Check(); err != nil {
+			return errors.New("IAPKIT_WEBHOOK_URL·IAPKIT_WEBHOOK_SECRET: " + err.Error())
+		}
+	} else if len(c.WebhookSecrets) > 0 {
+		return errors.New("IAPKIT_WEBHOOK_SECRET만 있고 IAPKIT_WEBHOOK_URL이 없다")
+	}
 	if c.Secret == "" && dbKeys == 0 {
 		return errors.New("서비스 키가 없다. `iapkit-server keys add <이름>`으로 만들거나 IAPKIT_SHARED_SECRET(" + strconv.Itoa(minSecretLen) + "자 이상, 예: openssl rand -hex 32)을 준다")
 	}
@@ -112,6 +130,9 @@ func build(ctx context.Context, db *pgxpool.Pool, cfg config, stores map[iap.Rou
 
 	kit := iapkit.New(db, stores, iapkit.Rules{}, cfg.Sandbox)
 	kit.Auth = headerAuth(db)
+	if w := cfg.webhook(); w != nil {
+		kit.Webhooks = []iapkit.Webhook{*w}
+	}
 	if cfg.AdminSecret != "" {
 		kit.Admin = func(r *http.Request) bool { return secretEq(r.Header.Get(headerAdmin), cfg.AdminSecret) }
 	}

@@ -189,6 +189,11 @@ func (s *Kit) iapPurgeOldRecords(ctx context.Context, force bool) (iapPurged, er
 	if ev > 0 {
 		log.Printf("iap purge: events=%d (older than %s)", ev, s.eventKeep())
 	}
+	if n, err := s.iapPurgeWebhookFailed(ctx); err != nil {
+		return out, err
+	} else if n > 0 {
+		log.Printf("iap purge: webhook failures=%d (older than %d days)", n, webhookFailedKeepDays)
+	}
 	if out != (iapPurged{Events: out.Events}) {
 		// 번호는 남기지 않는다. 몇 줄을 지웠는지만 적는다
 		log.Printf("iap purge: purchases=%d subscriptions=%d notices=%d notifications=%d extensions=%d (older than %d years, detached from accounts)",
