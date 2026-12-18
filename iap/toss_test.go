@@ -111,7 +111,7 @@ func TestTossConfirmAndDecode(t *testing.T) {
 		t.Fatalf("본문: %s", f.body[0])
 	}
 	if p.State != PayPartialCanceled || p.Amount != 4900 || p.Balance != 3900 || p.Canceled() != 1000 || p.Method != "카드" ||
-		p.Country != "KR" || p.Cancels[0].Key != "tk_1" || p.ApprovedAt.IsZero() || len(p.Raw) == 0 {
+		p.Country != "KR" || p.Cancels[0].Key != "tk_1" || p.ApprovedAt.IsZero() || len(p.Raw) == 0 || strings.Contains(string(p.Raw), "12345678") {
 		t.Fatalf("해석: %+v", p)
 	}
 }
@@ -189,6 +189,12 @@ func TestTossVirtualAccountAndUnknownStatus(t *testing.T) {
 	p, err := NewToss(TossConfig{SecretKey: "k"}).decode([]byte(va))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(string(p.Raw), "ps_secret") || strings.Contains(string(p.Raw), "accountNumber") || !strings.Contains(string(p.Raw), "dueDate") {
+		t.Fatalf("저장할 원본에 비밀 값이 남았다: %s", p.Raw)
+	}
+	if NewToss(TossConfig{SecretKey: "test_sk_x"}).Env() != EnvSandbox || NewToss(TossConfig{SecretKey: "live_sk_x"}).Env() != EnvProduction {
+		t.Fatal("키 앞머리로 환경을 정해야 한다")
 	}
 	if p.State != PayWaitingDeposit || p.DepositSecret != "ps_secret" || !p.DepositDue.Equal(time.Date(2026, 12, 20, 23, 59, 59, 0, kst)) {
 		t.Fatalf("가상 계좌: %+v", p)

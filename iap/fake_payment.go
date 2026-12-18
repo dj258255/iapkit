@@ -13,6 +13,7 @@ import (
 // 승인 · 취소는 멱등 키마다 첫 결과를 기억한다(토스와 같다). Next…로 다음 호출의 결과를 바꿀 수 있다.
 type FakePG struct {
 	R Route
+	E Env // 비면 production
 
 	mu       sync.Mutex
 	pays     map[string]*Payment // 결제 키 → 지금 상태
@@ -29,6 +30,12 @@ func NewFakePG(r Route) *FakePG {
 }
 
 func (f *FakePG) Route() Route { return f.R }
+func (f *FakePG) Env() Env {
+	if f.E == "" {
+		return EnvProduction
+	}
+	return f.E
+}
 
 // Authorize는 사용자가 결제창에서 결제를 마쳐 승인을 기다리는 결제를 만들고 결제 키를 준다.
 func (f *FakePG) Authorize(orderID string, amount int64, currency string) string {

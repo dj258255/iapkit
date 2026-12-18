@@ -43,7 +43,9 @@ type Payment struct {
 	DepositSecret string    // 가상 계좌 입금 알림을 대조하는 값(토스 secret). 로그에 남기지 않는다
 	Cancels       []PayCancel
 	FailCode      string // 실패 사유 코드(있을 때)
-	Raw           []byte // 조회 응답 원본(카드 번호는 공급자가 가린 값뿐이다)
+	// Raw는 조회 응답 원본에서 결제 수단 식별자와 비밀 값(입금 secret, 가상 계좌 번호, 환불 계좌)을 지운 JSON이다.
+	// 카드 번호는 공급자가 가린 값이지만 이것도 지운다. 키트는 이 값을 그대로 저장한다
+	Raw []byte
 }
 
 // PayCancel은 취소 한 건이다. 부분 취소를 여러 번 하면 여러 건이다.
@@ -94,6 +96,8 @@ type PaymentHint struct {
 // 모든 메서드는 공급자에 다시 물은 결과만 돌려준다.
 type PaymentProvider interface {
 	Route() Route
+	// Env는 이 공급자 설정이 시험용인지다(토스: test_ 키면 샌드박스). 결제 시도와 원장 줄에 그대로 적는다
+	Env() Env
 	// Confirm은 결제를 승인한다. 거절이면 *PaymentError(Final), 결과를 모르면 ErrPaymentUnknown을 감싼 오류다.
 	// 결과를 모르면 같은 IdempotencyKey로 다시 부르거나 Get으로 확인한다
 	Confirm(ctx context.Context, req ConfirmRequest) (Payment, error)

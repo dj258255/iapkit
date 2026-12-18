@@ -35,6 +35,7 @@ type TossConfig struct {
 type Toss struct {
 	c    TossConfig
 	auth string
+	env  Env
 }
 
 func NewToss(c TossConfig) *Toss {
@@ -50,10 +51,15 @@ func NewToss(c TossConfig) *Toss {
 	}
 	// 시크릿 키 뒤에 콜론을 붙여 base64(토스 문서). 키 앞의 BOM·공백은 지운다(77u/로 시작하는 인증 오류를 막는다)
 	key := strings.TrimSpace(strings.TrimPrefix(c.SecretKey, "\ufeff"))
-	return &Toss{c: c, auth: "Basic " + base64.StdEncoding.EncodeToString([]byte(key+":"))}
+	env := EnvProduction
+	if strings.HasPrefix(key, "test_") {
+		env = EnvSandbox
+	}
+	return &Toss{c: c, auth: "Basic " + base64.StdEncoding.EncodeToString([]byte(key+":")), env: env}
 }
 
 func (t *Toss) Route() Route { return RouteToss }
+func (t *Toss) Env() Env     { return t.env }
 
 // 토스 결제 객체 중 쓰는 칸. 금액은 json.Number로 받아 실수를 거치지 않는다
 type tossPayment struct {
@@ -100,7 +106,7 @@ func (p tossPayment) payment(raw []byte) (Payment, error) {
 		cur = "KRW"
 	}
 	out := Payment{Route: RouteToss, ProviderKey: p.PaymentKey, OrderID: p.OrderID, State: st, ProviderState: p.Status,
-		Currency: cur, Country: strings.ToUpper(p.Country), Raw: raw}
+		Currency: cur, Country: strings.ToUpper(p.Country), Raw: tossScrub(raw)}
 	var err error
 	if out.Amount, err = MinorFrom(p.TotalAmount.String(), cur); err != nil {
 		return Payment{}, err
@@ -143,6 +149,28 @@ func (p tossPayment) payment(raw []byte) (Payment, error) {
 		out.FailCode = p.Failure.Code
 	}
 	return out, nil
+}
+
+// tossScrub은 저장할 원본에서 비밀 값과 결제 수단 식별자를 지운다. 풀 수 없으면 원본을 버린다(저장하지 않는 쪽이 안전하다)
+func tossScrub(raw []byte) []byte {
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	delete(m, "secret")
+	for _, k := range []string{"virtualAccount", "card", "transfer", "mobilePhone"} {
+		if sub, ok := m[k].(map[string]any); ok {
+			for _, f := range []string{"accountNumber", "number", "customerMobilePhone", "refundReceiveAccount"} {
+				delete(sub, f)
+			}
+		}
+	}
+	delete(m, "refundReceiveAccount")
+	out, err := json.Marshal(m)
+	if err != nil {
+		return nil
+	}
+	return out
 }
 
 // tossUnknown은 "다시 부르거나 조회로 확인"할 오류 코드다. 나머지 4xx는 다시 해도 같은 거절이다
