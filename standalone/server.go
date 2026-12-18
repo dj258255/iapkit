@@ -118,6 +118,7 @@ func build(ctx context.Context, db *pgxpool.Pool, cfg config, stores map[iap.Rou
 	mux.HandleFunc("GET /v1/users/{id}/entitlements", entitlements(kit))
 	mux.HandleFunc("GET /v1/users/{id}/units", units(db, kit))
 	mux.HandleFunc("POST /v1/users/{id}/spend", spend(db, kit))
+	mux.HandleFunc("GET /v1/events", events(kit))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "iap": kit.Enabled(), "fake": cfg.Fake})
 	})
@@ -244,6 +245,33 @@ func pathUser(w http.ResponseWriter, r *http.Request) (int64, bool) {
 		return 0, false
 	}
 	return id, true
+}
+
+// events는 GET /v1/events?after=<커서>&limit=<1~500> 이다(spec.md 14.3). 권한이 바뀐 사용자를 차례로 준다.
+// 받는 쪽은 next를 기억했다가 다음 요청의 after로 넘긴다. 커서가 보존 기간을 지났으면 410: 캐시를 모두 버리고 after 없이 다시 읽는다.
+func events(kit *iapkit.Kit) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		limit := 0
+		if v := r.URL.Query().Get("limit"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 || n > 500 {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "limit은 1~500"})
+				return
+			}
+			limit = n
+		}
+		page, err := kit.Events(r.Context(), r.URL.Query().Get("after"), limit)
+		switch {
+		case errors.Is(err, iapkit.ErrBadCursor):
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "iap_bad_cursor"})
+		case errors.Is(err, iapkit.ErrEventsExpired):
+			writeJSON(w, http.StatusGone, map[string]any{"error": "iap_events_expired"})
+		case err != nil:
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "db"})
+		default:
+			writeJSON(w, http.StatusOK, page)
+		}
+	}
 }
 
 // entitlements는 GET /v1/users/{id}/entitlements 이다. 지금 유효한 구독이 주는 권한 이름. 읽기만 하고 사용자를 만들지 않는다

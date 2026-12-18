@@ -108,6 +108,14 @@ class IapRetention {
                 DELETE FROM iap_notifications WHERE id IN (SELECT id FROM iap_notifications
                     WHERE received_at < now() - make_interval(years => ?) AND result <> 'received'
                     ORDER BY id LIMIT ?)""", KEEP_YEARS, BATCH);
+        // 권한 변경 이벤트(015): 기록 보존이 아니라 전달용이라 30일만 둔다(Go판의 EventKeep 기본값과 같다)
+        int ev = 0;
+        for (int i = 0; i < 100; i++) {
+            Integer k = jdbc.queryForObject("SELECT iap_events_purge(interval '30 days', ?)", Integer.class, BATCH);
+            ev += k == null ? 0 : k;
+            if (k == null || k < BATCH) break;
+        }
+        if (ev > 0) log.info("iap purge: events={} (older than 30 days)", ev);
         Purged out = new Purged(p, s, n, f);
         if (out.total() > 0) {
             // 번호는 남기지 않는다. 몇 줄을 지웠는지만 적는다

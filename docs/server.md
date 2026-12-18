@@ -261,6 +261,7 @@ tx.Commit(ctx)
 | `iap_notifications` | 받은 스토어 알림 원문 |
 | `iap_notices` | 보낸 결제 고지(L11) |
 | `iap_withdrawn_purchases`, `iap_withdrawn_subscriptions`, `iap_withdrawn_notices` | 탈퇴한 계정의 기록 보관(007). 주인 없는 줄을 하루에 한 번 여기로 옮기고 5년 뒤 지운다. `user_id` 칸이 없다. 제출(다시 내기 거절), 환불 알림, 월별 집계, 영수증 번호 조회만 읽는다 |
+| `iap_events`, `iap_event_marks` | 권한 변경 이벤트(015, `spec.md` 14장). 구독·한 번 사는 상품 거래·운영자 지급이 바뀌는 쓰기와 같은 트랜잭션에서 트리거가 넣는다. `Kit.Events`로 꺼내 간다. 기본 30일(`Kit.EventKeep`) 뒤 지운다 |
 | `iap_extensions` | 구독 기간 연장 기록(008). 보상 1건과 구독 1건마다 한 줄 |
 | `iap_journal`, `iap_journal_lines`, `iap_periods`, `iap_period_log` | 회계 장부(009). 분개 머리와 줄, 달의 상태(열림·닫힘, 마감 시산표), 마감·다시 열기·검토 기록. 분개·줄·기록은 고치거나 지울 수 없다(트리거). 사용자 번호가 없다 |
 | `iap_recon_reports`, `iap_recon_lines`, `iap_recon_items` | 정산 대사(010). 올린 보고서(원문 gzip), 파싱한 줄, (종류, 달)마다의 대사 결과 |

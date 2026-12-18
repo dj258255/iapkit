@@ -23,7 +23,7 @@
 11. 구현 간 차이
 12. 확인하지 못한 것
 13. 운영 지표
-14. 권한 변경 이벤트(구현 전, 로드맵 2단계)
+14. 권한 변경 이벤트(015)
 15. 계정 삭제(구현 전, 로드맵 2단계)
 
 ## 1. 용어
@@ -558,7 +558,7 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 - 적용 여부는 번호(`version`)만 본다. 이름은 기록용이다
 - 구현이 달라도 같은 DB를 쓸 수 있으려면 이 기록 모양과 락 키를 따른다
 
-현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11), `011_ledger_fees`(장부 계정 `input_vat`, 보관 삭제 보류 칸, 보관 삭제 함수 교체, 5.10). 009~011은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다.
+현재 파일: `001_iap`(원장, 구독, 알림, 상품, 계정 연결 값, 예약), `002_notices`(고지), `003_plans`(요금제 주기), `004_intents`(결제 의도: `keep_until`, 계정 연결 값의 대상 칸을 없앰), `005_order_id`(영수증 번호 칸), `006_subscription_edge_cases`(구독 예외 상황 칸: 결제 재시도, 체험·할인, 가격 인상 동의. 새 칸은 모두 NULL을 받는다), `007_withdrawn_archive`(탈퇴한 계정의 기록 보관), `008_extensions`(구독 기간 연장 기록), `009_ledger`(회계 장부, 5.10), `010_recon`(정산 대사, 5.11), `011_ledger_fees`(장부 계정 `input_vat`, 보관 삭제 보류 칸, 보관 삭제 함수 교체, 5.10), `012_next_product`, `013_service_period`, `014_grants`(운영자 지급), `015_events`(권한 변경 이벤트, 14장. 테이블 둘, 트리거 셋, 함수 다섯). 009~011은 Java판에서도 적용되지만 Java판은 그 테이블을 쓰지 않는다.
 
 근거: `migrate.go`, `users.go`, `migrations/`
 
@@ -846,6 +846,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | 14 | 구독 예외 상황 칸(006, 이슈 #49) | `billing_retry`, `offer_kind`, `price_change`, `price_change_deadline`을 애플·구글 어댑터가 읽어 구독 줄과 거래 줄에 남긴다. 결제 수단 확인 고지(`T16`), 재시도 뒤 만료 고지, 통계 두 값(`priceIncreasePending`, `billingRetrySubscriptions`)을 쓴다 | Go판과 같은 규칙으로 같은 칸을 채운다(`AppleIapStore`, `GoogleIapStore`, `IapNotices`, `IapBacklog`). 시험은 `EdgeCasesTest`, `EdgeAdaptersTest`가 Go `edge_test.go`, `iap/edge_test.go`의 사례를 옮겼다 | 같은 DB를 쓰는 두 구현의 결과가 같다. 다른 점은 두 가지다. 애플의 구독 상태 조회 전체(`subscription()`)는 라이브러리 클라이언트가 필요해 시험하지 못하고, 그 안의 갱신 정보 읽기(`applyRenewal`)만 시험한다. 구글 가격 변경 기한 시각을 읽지 못하면 Go는 zero, Java는 `null`(둘 다 NULL로 저장). 스토어 응답 모양은 Go판과 마찬가지로 실제로 확인하지 못했다(코드의 `확인 필요:` 주석) |
 | 15 | 구독 기간 연장(008) | `POST /admin/iap/extend`, `iap.Extender`(애플 갱신일 연장, 구글 `subscriptionsv2.defer`) | 없음. `iap_extensions` 테이블만 생긴다 | Java판으로는 장애 보상 연장을 스토어 콘솔이나 API로 직접 해야 한다 |
 | 17 | 운영자 지급(014) | `POST /admin/iap/users/{id}/grants`, `POST /admin/iap/grants/{id}/revoke`, `GET /admin/iap/grants`, `/iap/me`의 `grants` | 권한 계산(`entitlements`)만 지급을 함께 센다. 지급 경로와 `grants` 칸은 없다 | Java판으로 돌리는 앱에는 운영자가 SQL로 `iap_grants`에 줄을 넣어야 한다. 넣은 지급은 Java판 권한에도 반영된다 |
+| 18 | 권한 변경 이벤트(015) | 넣기(트리거), `Kit.Events`, `Kit.UserDeleted`, 만료(정기 대조), 정리(`Kit.EventKeep`) | 넣기는 같다(트리거). 만료와 정리는 정기 작업이 같은 DB 함수를 부른다(정리는 30일 고정). 꺼내 가기 API와 `UserDeleted`는 없다 | Java판으로 돌리는 앱도 이벤트가 쌓인다. 꺼내 가려면 `iap_events`를 14.3의 SQL로 직접 읽는다 |
 | 16 | 회계 장부와 정산 대사(009, 010) | 정기 대조의 장부 단계, `/admin/iap/ledger/*`, `/admin/iap/recon/*`, `WithAccounting`, `Kit.AdminName` | 없음. 테이블만 생긴다(마이그레이션을 같이 쓴다) | Java판으로 돌리는 DB에는 분개가 적히지 않는다. 나중에 Go판으로 옮기면 첫 실행이 지금까지의 거래를 모두 채운다 |
 
 ### Java판이 README에서 직접 밝힌 것(위 표와 겹치지 않는 것)
@@ -899,9 +900,10 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 
 시험으로 확인한 것: 제출 성공·실패(사유별)·걸린 시간, 알림 수신 네 가지 결과, 처리 실패와 재시도, 처리 대기 수 gauge, 수집기가 패닉·예외를 내도 지급이 그대로인 것(Go `metrics_test.go`, Java `MetricsTest`), 예제 서버의 `/metrics`(Go `example/app_test.go`). 확인하지 못한 것: 실제 Prometheus·Micrometer 백엔드와 붙였을 때의 화면, 알림이 많이 몰릴 때 받는 쪽이 느린 경우의 대조 지연.
 
-## 14. 권한 변경 이벤트(구현 전, 로드맵 2단계)
+## 14. 권한 변경 이벤트(015)
 
-- 상태: 규격만 있다. 구현은 이슈 #95(테이블과 꺼내 가기), #96(웹훅), #97(Kafka)
+- 상태: 넣기(트리거), 꺼내 가기(Go `Kit.Events`, 단독 서버 `GET /v1/events`), 만료, 보존 정리가 있다(#95). 웹훅(#96)과 Kafka(#97)는 아직이다
+- 근거: `migrations/015_events.sql`, `events.go`, `events_test.go`
 - 목적: 다른 서비스가 권한을 캐시해도 환불·만료·회수를 알게 한다. 받는 쪽이 할 일은 [`msa.md`](msa.md) 4장
 
 ### 14.1 이벤트 한 건
@@ -935,20 +937,29 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 
 - 쓰는 때: 위 상태를 바꾸는 **같은 트랜잭션**에서 쓴다(outbox). 상태가 바뀌지 않은 쓰기(같은 상태로 다시 고침, `already`)는 쓰지 않는다
 - 한 트랜잭션에서 같은 사용자·같은 `reason`은 한 건만 쓴다
-- 주인이 없는 줄(`user_id` 0 또는 NULL)은 쓰지 않는다
+- 주인이 없는 줄(`user_id` NULL)은 쓰지 않는다
+- 쓰는 곳은 DB 트리거다(`iap_subscriptions`, `iap_purchases`, `iap_grants`의 AFTER INSERT·UPDATE). 구현마다 함수에 넣지 않는다
+  - 이유: 권한을 바꾸는 쓰기가 Go판에 9곳, Java판에 8곳 넘게 있고, 트랜잭션 밖에서 도는 곳도 있다. 함수마다 넣으면 한 곳만 빠져도 이벤트를 잃는다. 트리거는 어느 구현이 어느 함수로 쓰든 그 쓰기와 같은 트랜잭션에서 돈다
+  - 줄 하나를 보고 정한다
+    - 구독: 새 줄이 `paid`면 `purchase`. 주인이 바뀌면 옛 주인과 새 주인에게 `transfer`(옛 주인이 없었으면 새 주인에게 `purchase`). 주인이 같으면 `revoked`가 됨 → `refund`, `paid`에서 벗어남 → `expire`, `revoked`에서 `paid` → `purchase`, `inactive`에서 `paid` → `renew`, `paid`인 채 끝(만료·유예 중 늦은 것)이 늘면 `renew`, 줄면 `expire`
+    - 한 번 사는 상품의 거래: "세어짐"(`paid`이고 대상이 있고 상한 넘김이 아님)이 거짓→참이면 `purchase`, 참→거짓이면 `refund`. 구독 거래 줄은 쓰지 않는다
+    - 운영자 지급: 유효한 지급을 넣으면 `grant`, 유효하던 지급을 닫으면 `grant_revoke`
+  - 한 트랜잭션 안에서 바뀌었다가 되돌아간 경우에도 쓸 수 있다(예: 거래를 넣은 뒤 같은 트랜잭션에서 상한 넘김으로 표시하면 `purchase`와 `refund`). 받는 쪽은 다시 읽으므로 결과는 같다
 
 ### 14.2 테이블 `iap_events`
 
 | 칸 | 타입 | 뜻 |
 |---|---|---|
-| `seq` | `BIGSERIAL` PK | 넣은 순서. 커밋 순서가 아니다 |
+| `seq` | `BIGINT` PK, 시퀀스 `iap_events_seq` | 넣은 순서. 커밋 순서가 아니다 |
 | `tx_id` | `BIGINT NOT NULL DEFAULT txid_current()` | 쓴 트랜잭션 ID(epoch가 붙은 64비트). PostgreSQL 11에서도 되도록 `xid8` 대신 이것을 쓴다 |
-| `event_id` | `UUID NOT NULL UNIQUE` | 14.1의 `id` |
+| `event_id` | `UUID NOT NULL UNIQUE` | 14.1의 `id`. v4 모양. PostgreSQL 11에 `gen_random_uuid()`가 없어 DB 함수 `iap_event`가 번호와 무작위 값의 md5로 만든다(번호가 입력에 들어가 두 줄이 같은 값을 받지 않는다) |
 | `user_id` | `TEXT NOT NULL` | 외래 키를 걸지 않는다(사용자 테이블 이름과 타입이 앱마다 다르다). 계정을 지워도 남는다([15.1](#151-지우는-것과-남기는-것)) |
 | `reason` | `TEXT NOT NULL` | 14.1의 표. CHECK를 걸지 않는다(종류를 테이블 변경 없이 더하려고) |
 | `created_at` | `TIMESTAMPTZ NOT NULL DEFAULT now()` | 14.1의 `at` |
 
-- 인덱스: `(tx_id, seq)`(꺼내 가기 순서), `created_at`(보존 기간 정리)
+- 인덱스: `(tx_id, seq)`(꺼내 가기 순서), 유일 `(tx_id, user_id, reason)`(한 트랜잭션에서 같은 사용자·같은 이유는 한 건. 넣기는 `ON CONFLICT DO NOTHING`)
+- 기준선 테이블 `iap_event_marks`: `expire`(만료 이벤트를 어디까지 찾았는지, `at`), `purged`(정리로 어디까지 지웠는지, `tx_id`, `seq`)
+- DB 함수: `iap_event(user, reason)`(한 줄 넣기, 주인이 없으면 아무것도 안 함), `iap_events_expire()`(14.4), `iap_events_purge(keep, limit)`(14.5). Go판과 Java판이 같은 함수를 부른다
 
 ### 14.3 꺼내 가기와 커서
 
@@ -969,14 +980,17 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 ### 14.4 만료 이벤트
 
 - 구독 만료와 지급 기한은 시각이 지나면 생긴다. DB의 줄은 바뀌지 않는다
-- 정기 대조(9.2)가 한 바퀴마다 "만료(유예 끝) 시각이나 지급 기한이 지났는데 아직 `expire`를 쓰지 않은 것"을 찾아 쓴다. 표시는 그 줄에 한다(`expire_event_at` 같은 칸, 마이그레이션에서 정함)
+- 정기 대조(9.2)가 한 바퀴마다 `iap_events_expire()`를 부른다. "지난 기준선과 지금 사이에 끝난(유예 끝 포함) `paid` 구독과 기한이 지난 지급"의 주인에게 `expire`를 쓰고 기준선을 지금으로 옮긴다
+  - 줄마다 표시하지 않는다. 구독 테이블에 칸을 더하면 보관 테이블(`iap_withdrawn_subscriptions`)과 보관 코드도 함께 고쳐야 하기 때문이다
+  - 끝이 지나기 전에 갱신되면 그 줄은 구간에 들지 않는다. 지난 뒤에 갱신되면 `expire` 다음에 `renew`가 온다
+  - 시각이 지난 뒤 스토어 알림으로 상태가 `inactive`가 되면 트리거가 `expire`를 한 번 더 쓴다(같은 이유가 두 번 올 수 있다)
 - 그래서 `expire`는 실제 시각보다 최대 대조 간격(1분)만큼 늦을 수 있다. 바로 알아야 하는 받는 쪽은 권한 조회의 `expiresAt`으로 직접 계산한다
-- 갱신·재구매로 다시 유효해지면 표시를 지운다(`renew` 또는 `purchase`를 쓰는 같은 트랜잭션에서)
 
 ### 14.5 보존과 정리
 
-- 기본 30일. 설정으로 바꾼다(최소 1일)
-- 정기 대조가 하루에 한 번 지난 줄을 지운다. 지울 때도 `(tx_id, seq)` 순서로 앞에서부터 지운다
+- 기본 30일. Go판은 `Kit.EventKeep`으로 바꾼다(최소 1일, DB 함수도 1일보다 짧으면 거절한다). Java판은 30일 고정
+- 정기 대조가 하루에 한 번(보관 기간 삭제와 같은 때) 지난 줄을 지운다. `(tx_id, seq)` 순서로 앞에서부터, 끝난 트랜잭션의 줄만 지우고, 아직 보존할 줄을 처음 만나면 멈춘다. 그래서 지운 범위는 늘 앞쪽 한 덩어리다
+- 지운 끝을 `iap_event_marks`의 `purged`에 적는다. 그보다 앞의 커서는 `410`(Go `ErrEventsExpired`)이다. 커서 확인과 읽기는 한 스냅숏(REPEATABLE READ)에서 한다
 
 ### 14.6 규격 시험에 넣을 것
 

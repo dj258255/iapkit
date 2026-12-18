@@ -72,6 +72,7 @@
 |---|---|
 | `GET /v1/users/{id}/entitlements` | `{"userId":7,"entitlements":["pro"]}`. 읽기만 하고 사용자를 만들지 않는다(모르는 사용자는 빈 목록) |
 | `GET /v1/users/{id}/units` | `{"bought":100,"spent":60,"left":40}`. 산 양은 결제 원장, 쓴 양은 `iapsrv_spends` |
+| `GET /v1/events?after=<커서>&limit=<1~500>` | 권한이 바뀐 사용자를 차례로 준다(`spec.md` 14장). `200 {"events":[{"id","type","userId","reason","at","cursor"}],"next":"…","hasMore":bool}`. `next`를 기억했다가 다음 `after`로 넘긴다. 받으면 그 사용자의 권한을 다시 읽는다. 커서가 보존 기간(30일)을 지났으면 `410 iap_events_expired`: 캐시를 모두 버리고 `after` 없이 다시 읽는다. 모양이 틀리면 `400` |
 | `POST /v1/users/{id}/spend` | 본문 `{"amount":60,"key":"order-123"}`. 200 `{"left":40,"replayed":false}`. 모자라면 409 `{"error":"...","left":n}`. 같은 `key`를 다시 보내면 한 번만 차감하고 `replayed:true`. 같은 `key`에 다른 `amount`면 422. 모르는 사용자는 409 |
 | `GET /iap/me`, `POST /iap/purchases`, `POST /iap/intent` 등 | 키트의 앱 경로 그대로([`spec.md`](spec.md)). 사용자 번호는 `X-Iapkit-User`. 처음 보는 번호면 `users`에 만든다 |
 
