@@ -846,7 +846,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | 14 | 구독 예외 상황 칸(006, 이슈 #49) | `billing_retry`, `offer_kind`, `price_change`, `price_change_deadline`을 애플·구글 어댑터가 읽어 구독 줄과 거래 줄에 남긴다. 결제 수단 확인 고지(`T16`), 재시도 뒤 만료 고지, 통계 두 값(`priceIncreasePending`, `billingRetrySubscriptions`)을 쓴다 | Go판과 같은 규칙으로 같은 칸을 채운다(`AppleIapStore`, `GoogleIapStore`, `IapNotices`, `IapBacklog`). 시험은 `EdgeCasesTest`, `EdgeAdaptersTest`가 Go `edge_test.go`, `iap/edge_test.go`의 사례를 옮겼다 | 같은 DB를 쓰는 두 구현의 결과가 같다. 다른 점은 두 가지다. 애플의 구독 상태 조회 전체(`subscription()`)는 라이브러리 클라이언트가 필요해 시험하지 못하고, 그 안의 갱신 정보 읽기(`applyRenewal`)만 시험한다. 구글 가격 변경 기한 시각을 읽지 못하면 Go는 zero, Java는 `null`(둘 다 NULL로 저장). 스토어 응답 모양은 Go판과 마찬가지로 실제로 확인하지 못했다(코드의 `확인 필요:` 주석) |
 | 15 | 구독 기간 연장(008) | `POST /admin/iap/extend`, `iap.Extender`(애플 갱신일 연장, 구글 `subscriptionsv2.defer`) | 없음. `iap_extensions` 테이블만 생긴다 | Java판으로는 장애 보상 연장을 스토어 콘솔이나 API로 직접 해야 한다 |
 | 17 | 운영자 지급(014) | `POST /admin/iap/users/{id}/grants`, `POST /admin/iap/grants/{id}/revoke`, `GET /admin/iap/grants`, `/iap/me`의 `grants` | 권한 계산(`entitlements`)만 지급을 함께 센다. 지급 경로와 `grants` 칸은 없다 | Java판으로 돌리는 앱에는 운영자가 SQL로 `iap_grants`에 줄을 넣어야 한다. 넣은 지급은 Java판 권한에도 반영된다 |
-| 18 | 권한 변경 이벤트(015, 016) | 넣기(트리거), `Kit.Events`, `Kit.UserDeleted`, 만료(정기 대조), 정리(`Kit.EventKeep`), 웹훅(`Kit.Webhooks`) | 넣기는 같다(트리거). 만료와 정리는 정기 작업이 같은 DB 함수를 부른다(정리는 30일 고정). 꺼내 가기 API, `UserDeleted`, 웹훅은 없다(016 테이블만 생긴다) | Java판으로 돌리는 앱도 이벤트가 쌓인다. 꺼내 가려면 `iap_events`를 14.3의 SQL로 직접 읽는다 |
+| 18 | 권한 변경 이벤트(015, 016) | 넣기(트리거), `Kit.Events`, `Kit.UserDeleted`, 만료(정기 대조), 정리(`Kit.EventKeep`), 웹훅(`Kit.Webhooks`) | 넣기는 같다(트리거). 만료와 정리는 정기 작업이 같은 DB 함수를 부른다(정리는 30일 고정). 꺼내 가기 API, `UserDeleted`, 웹훅, `EventPublisher`는 없다(016 테이블만 생긴다). Kafka로 내려면 중계기 `iapkit-kafka-relay`를 띄운다 | Java판으로 돌리는 앱도 이벤트가 쌓인다. 꺼내 가려면 `iap_events`를 14.3의 SQL로 직접 읽는다 |
 | 16 | 회계 장부와 정산 대사(009, 010) | 정기 대조의 장부 단계, `/admin/iap/ledger/*`, `/admin/iap/recon/*`, `WithAccounting`, `Kit.AdminName` | 없음. 테이블만 생긴다(마이그레이션을 같이 쓴다) | Java판으로 돌리는 DB에는 분개가 적히지 않는다. 나중에 Go판으로 옮기면 첫 실행이 지금까지의 거래를 모두 채운다 |
 
 ### Java판이 README에서 직접 밝힌 것(위 표와 겹치지 않는 것)
@@ -902,7 +902,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 
 ## 14. 권한 변경 이벤트(015)
 
-- 상태: 넣기(트리거), 꺼내 가기(Go `Kit.Events`, 단독 서버 `GET /v1/events`), 만료, 보존 정리(#95), 웹훅(14.7, #96)이 있다. Kafka(#97)는 아직이다
+- 상태: 넣기(트리거), 꺼내 가기(Go `Kit.Events`, 단독 서버 `GET /v1/events`), 만료, 보존 정리(#95), 웹훅(14.7, #96), Kafka 출구(`EventPublisher`, 별도 모듈, [`msa.md` 4.3](msa.md#43-kafka로-낼-때), #97)가 있다
 - 근거: `migrations/015_events.sql`, `events.go`, `events_test.go`
 - 목적: 다른 서비스가 권한을 캐시해도 환불·만료·회수를 알게 한다. 받는 쪽이 할 일은 [`msa.md`](msa.md) 4장
 

@@ -20,6 +20,11 @@
   - Java: 정기 작업이 같은 만료·정리 함수를 부른다. 꺼내 가기 API는 없다
   - 단독 서버: `GET /v1/events`
   - 깨지는 변경: 없음. 다만 마이그레이션 수(15), 키트 테이블 수(22), `user_id` 칸 수를 고정해 둔 시험이 있으면 고친다(`iap_events.user_id`는 일부러 `TEXT`이고 외래 키가 없다)
+- Kafka 출구(#97). DB 변경 없음(커서는 016의 `iap_webhook_state`)
+  - 핵심: `EventPublisher` 인터페이스, `Kit.Publishers`, `Kit.RunPublisher`(스토어 설정 없는 Kit으로도 돈다). 묶음 100건, 실패하면 포기하지 않고 1초~5분 간격으로 다시
+  - 별도 모듈 `github.com/dj258255/iapkit/kafka`(franz-go): `kafka.New(brokers, topic)`. 키는 사용자 번호, 값은 이벤트 JSON, 헤더 `event-id`
+  - 중계기 `kafka/cmd/iapkit-kafka-relay`와 `kafka/Dockerfile`: 단독 서버·Java판 옆에 띄운다
+  - Java 모듈(`iapkit-kafka`)은 아직 없다
 - 웹훅(#96). DB: 016(`iap_webhook_state`, `iap_webhook_failed`). 테이블 둘을 더한다
   - Go: `Kit.Webhooks []Webhook{Name, URL, Secrets}`, `Webhook.Check`, `WebhookSign`, `Kit.ResendWebhook`. `StartWorker`가 받는 곳마다 보낸다. 운영자 경로 `GET /admin/iap/webhooks`, `POST /admin/iap/webhooks/failed/{id}/resend`
   - Standard Webhooks 서명, 약 27시간 다시 보내기, 포기하면 본문째 보관하고 경보. 받는 곳마다 한 서버만 보낸다

@@ -132,40 +132,11 @@ type webhookState struct {
 
 // webhookRound는 한 바퀴다: 잠금을 잡고, 보낼 때가 되었으면 쌓인 이벤트를 차례로 보낸다. 실패하면 다음 시각을 적고 멈춘다.
 func (s *Kit) webhookRound(ctx context.Context, w Webhook) error {
-	conn, err := s.DB.Acquire(ctx)
-	if err != nil {
+	conn, st, page, unlock, err := s.outletBegin(ctx, "webhook", w.Name, webhookBatch)
+	if err != nil || conn == nil {
 		return err
 	}
-	defer conn.Release()
-	var got bool
-	if err = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(hashtextextended('iapkit.webhook:' || current_schema() || ':' || $1, 0))`, w.Name).Scan(&got); err != nil || !got {
-		return err
-	}
-	defer func() {
-		// 요청이 취소돼도 풀어야 한다. 연결이 끊겼으면 DB가 이미 풀었다
-		uctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_, _ = conn.Exec(uctx, `SELECT pg_advisory_unlock(hashtextextended('iapkit.webhook:' || current_schema() || ':' || $1, 0))`, w.Name)
-	}()
-
-	st, err := s.webhookLoad(ctx, conn, w.Name)
-	if err != nil || time.Now().Before(st.nextAt) {
-		return err
-	}
-	page, err := s.Events(ctx, st.cursor, webhookBatch)
-	if errors.Is(err, ErrEventsExpired) {
-		// 보내지 못한 채 보존 기간(EventKeep)이 지났다. 받는 쪽은 그사이 바뀐 것을 모른다: 지금 끝으로 넘기고 경보를 남긴다
-		tail, terr := eventTail(ctx, conn)
-		if terr != nil {
-			return terr
-		}
-		s.alert(fmt.Sprintf("webhook %s fell behind event retention: skipped to now, receivers must reload all users", w.Name))
-		_, err = conn.Exec(ctx, `UPDATE iap_webhook_state SET cursor=$2, attempts=0, next_at=now(), failing_since=NULL, updated_at=now() WHERE name=$1`, w.Name, tail)
-		return err
-	}
-	if err != nil {
-		return err
-	}
+	defer unlock()
 	for _, ev := range page.Events {
 		body, _ := json.Marshal(webhookPayload{Type: ev.Type, Timestamp: ev.At, Data: ev})
 		status, perr := s.webhookPost(ctx, w, ev.ID, body)
