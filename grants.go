@@ -170,8 +170,17 @@ func (s *Kit) iapAdminRevokeGrant(w http.ResponseWriter, r *http.Request) error 
 	}
 	who, _ := s.adminName(r)
 	ctx := r.Context()
-	tag, err := s.DB.Exec(ctx, `UPDATE iap_grants SET revoked_at=now(), revoked_by=$2 WHERE id=$1 AND revoked_at IS NULL`, id, who)
+	// iapBegin으로 연다: 요청 ID를 심어 grant_revoke 이벤트에 싣는다(spec.md 2.6). 한 문장이라도 트랜잭션 밖에서 쓰면 이벤트에 ID가 빠진다
+	tx, err := iapBegin(ctx, s.DB)
 	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `UPDATE iap_grants SET revoked_at=now(), revoked_by=$2 WHERE id=$1 AND revoked_at IS NULL`, id, who)
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
 	grant, err := s.iapGrantRow(ctx, id)

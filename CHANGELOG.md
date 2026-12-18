@@ -20,6 +20,10 @@
   - Java: 정기 작업이 같은 만료·정리 함수를 부른다. 꺼내 가기 API는 없다
   - 단독 서버: `GET /v1/events`
   - 깨지는 변경: 없음. 다만 마이그레이션 수(15), 키트 테이블 수(22), `user_id` 칸 수를 고정해 둔 시험이 있으면 고친다(`iap_events.user_id`는 일부러 `TEXT`이고 외래 키가 없다)
+- MSA compose 시험(#103): `examples/msa`(따로 된 Go 모듈), CI `msa` 작업
+  - 사용자 서비스(앱 요청 프록시, 헤더 덮어쓰기, 계정 삭제 재시도) + 주문 서비스 셋(꺼내 가기, 웹훅, Kafka) + 단독 서버 + 중계기
+  - 구매 → 세 출구의 캐시 무효화 → 주문 서비스를 죽인 채 권한 변경 → 다시 켜면 이어 받음 → 계정 삭제(410, delete 이벤트)
+  - 고침: 운영자 회수(`POST /admin/iap/grants/{id}/revoke`)가 트랜잭션 밖 한 문장이라 `grant_revoke` 이벤트에 요청 ID가 빠졌다. `iapBegin` 트랜잭션으로 옮겼다
 - 요청 ID(#102). **DB 변경: `018_event_request_id`**(`iap_events.request_id`, 트리거 함수 `iap_event` 교체)
   - `X-Request-Id`를 받고(없으면 `traceparent`의 trace-id, 그것도 없으면 새로) 응답 헤더로 돌려준다. 키트 경로와 단독 서버 전체
   - 키트가 여는 트랜잭션에 심어 이벤트 `requestId`로 싣는다. 웹훅 본문, Kafka 헤더 `request-id`에도 간다

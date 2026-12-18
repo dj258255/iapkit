@@ -1,0 +1,148 @@
+# MSA 예제(docs/msa.md 5장): 사용자 서비스(appserver) + 주문 서비스 셋(orders, 출구마다 하나) + 단독 서버(C) + Kafka 중계기.
+# 이 폴더에서:
+#   export IAPKIT_SHARED_SECRET=$(openssl rand -hex 32) IAPKIT_ADMIN_SECRET=$(openssl rand -hex 32) WEBHOOK_SECRET=whsec_$(openssl rand -base64 32)
+#   docker compose up --build -d
+#   MSA_E2E=1 go test -count=1 -v .     # 구매 → 이벤트 → 캐시 무효화 → 내렸다 올려도 이어 받기 → 계정 삭제
+#   docker compose down -v
+# 가짜 스토어(IAPKIT_FAKE=1)로만 돈다. 비밀은 셸 환경으로 준다(이 파일에 쓰지 않는다).
+x-svc: &svc
+  restart: unless-stopped
+
+services:
+  db:
+    <<: *svc
+    image: postgres:14
+    environment:
+      POSTGRES_USER: iapkit
+      POSTGRES_DB: iapkit
+      POSTGRES_PASSWORD: iapkit-local-only
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iapkit -d iapkit"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  kafka:
+    <<: *svc
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null"]
+      interval: 3s
+      timeout: 10s
+      retries: 30
+
+  # 토픽은 미리 만든다(중계기는 자동 생성에 기대지 않는다)
+  kafka-init:
+    image: apache/kafka:3.9.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--create", "--if-not-exists",
+                 "--topic", "iapkit.entitlements", "--partitions", "3", "--replication-factor", "1"]
+    restart: "no"
+
+  server:
+    <<: *svc
+    build:
+      context: ../..
+      dockerfile: standalone/Dockerfile
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://iapkit:iapkit-local-only@db:5432/iapkit?sslmode=disable
+      IAPKIT_FAKE: "1"
+      IAPKIT_SHARED_SECRET: ${IAPKIT_SHARED_SECRET:?IAPKIT_SHARED_SECRET이 필요하다}
+      IAPKIT_ADMIN_SECRET: ${IAPKIT_ADMIN_SECRET:?IAPKIT_ADMIN_SECRET이 필요하다}
+      IAPKIT_CATALOG_FILE: /etc/iapkit/catalog.example.json
+      IAPKIT_WEBHOOK_URL: http://orders-webhook:8080/hooks/iapkit
+      IAPKIT_WEBHOOK_SECRET: ${WEBHOOK_SECRET:?WEBHOOK_SECRET이 필요하다(whsec_…)}
+    ports:
+      - "127.0.0.1:18080:8080"   # 시험이 운영자 경로를 부른다
+
+  relay:
+    <<: *svc
+    build:
+      context: ../..
+      dockerfile: kafka/Dockerfile
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      server:
+        condition: service_started
+    environment:
+      DATABASE_URL: postgres://iapkit:iapkit-local-only@db:5432/iapkit?sslmode=disable
+      IAPKIT_KAFKA_BROKERS: kafka:9092
+      IAPKIT_KAFKA_TOPIC: iapkit.entitlements
+
+  appserver:
+    <<: *svc
+    build:
+      context: .
+      args: {APP: appserver}
+    environment:
+      IAPKIT_URL: http://server:8080
+      IAPKIT_KEY: ${IAPKIT_SHARED_SECRET}
+    ports:
+      - "127.0.0.1:18081:8080"
+
+  orders-pull:
+    <<: *svc
+    build:
+      context: .
+      args: {APP: orders}
+    environment:
+      OUTLET: pull
+      IAPKIT_URL: http://server:8080
+      IAPKIT_KEY: ${IAPKIT_SHARED_SECRET}
+      CURSOR_FILE: /data/cursor
+    volumes:
+      - pullcursor:/data
+    ports:
+      - "127.0.0.1:18082:8080"
+
+  orders-webhook:
+    <<: *svc
+    build:
+      context: .
+      args: {APP: orders}
+    environment:
+      OUTLET: webhook
+      IAPKIT_URL: http://server:8080
+      IAPKIT_KEY: ${IAPKIT_SHARED_SECRET}
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET}
+    ports:
+      - "127.0.0.1:18083:8080"
+
+  orders-kafka:
+    <<: *svc
+    build:
+      context: .
+      args: {APP: orders}
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    environment:
+      OUTLET: kafka
+      IAPKIT_URL: http://server:8080
+      IAPKIT_KEY: ${IAPKIT_SHARED_SECRET}
+      KAFKA_BROKERS: kafka:9092
+      KAFKA_TOPIC: iapkit.entitlements
+      KAFKA_GROUP: orders
+    ports:
+      - "127.0.0.1:18084:8080"
+
+volumes:
+  pullcursor:

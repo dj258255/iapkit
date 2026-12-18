@@ -140,3 +140,55 @@ func TestRequestIDInEvents(t *testing.T) {
 		t.Fatalf("빈 요청 ID가 JSON에 남음 %s", b)
 	}
 }
+
+// 운영자 지급과 회수도 요청 ID를 싣는다. 회수가 트랜잭션 밖 한 문장이라 ID가 빠졌던 것을 MSA compose 시험(#103)이 찾았다
+func TestRequestIDOnGrantAndRevoke(t *testing.T) {
+	e := newIAPEnv(t)
+	const admin = "test-admin-token"
+	t.Setenv("ADMIN_TOKEN", admin)
+	tail := e.eventTail()
+	_, id := e.user()
+	user := strconv.FormatInt(id, 10)
+	send := func(path, rid string, body any) map[string]any {
+		var data []byte
+		if body != nil {
+			data, _ = json.Marshal(body)
+		}
+		req := httptest.NewRequest("POST", path, bytes.NewReader(data))
+		req.Header.Set("X-Admin-Token", admin)
+		req.Header.Set(RequestIDHeader, rid)
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		out := map[string]any{}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		if rec.Code/100 != 2 {
+			t.Fatalf("%s %d %v", path, rec.Code, out)
+		}
+		return out
+	}
+	g := send("/admin/iap/users/"+user+"/grants", "ops-grant", map[string]any{"entitlement": "plus", "reason": "시험"})
+	gid := strconv.FormatFloat(g["grant"].(map[string]any)["id"].(float64), 'f', 0, 64)
+	send("/admin/iap/grants/"+gid+"/revoke", "ops-revoke", nil)
+	got := map[string]string{}
+	eventually(t, "지급·회수 이벤트", func() bool {
+		after := tail
+		for {
+			p, err := e.srv.Events(e.ctx, after, eventPageMax)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, ev := range p.Events {
+				if ev.UserID == user {
+					got[ev.Reason] = ev.RequestID
+				}
+			}
+			after = p.Next
+			if !p.HasMore {
+				return len(got) == 2
+			}
+		}
+	})
+	if got["grant"] != "ops-grant" || got["grant_revoke"] != "ops-revoke" {
+		t.Fatalf("요청 ID %v", got)
+	}
+}

@@ -140,3 +140,32 @@ jobs:
           if ! grep -q "^--- PASS: TestRelaySurvivesRestarts" test.log; then echo "중계기 시험이 돌지 않았다"; exit 1; fi
       - run: docker build -f kafka/Dockerfile -t iapkit-kafka-relay .
         working-directory: .
+
+  # MSA compose 시험(examples/msa, #103): 사용자 서비스 + 주문 서비스 셋(꺼내 가기·웹훅·Kafka) + 단독 서버 + 중계기.
+  # 구매 → 이벤트 → 캐시 무효화 → 주문 서비스를 죽인 채 권한 변경 → 다시 켜면 이어 받기 → 계정 삭제
+  msa:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: examples/msa
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: examples/msa/go.mod
+          cache-dependency-path: examples/msa/go.sum
+      - run: go vet ./...
+      # 비밀은 이 작업 안에서만 만들어 쓴다
+      - run: |
+          {
+            echo "IAPKIT_SHARED_SECRET=$(openssl rand -hex 32)"
+            echo "IAPKIT_ADMIN_SECRET=$(openssl rand -hex 32)"
+            echo "WEBHOOK_SECRET=whsec_$(openssl rand -base64 32)"
+          } >> "$GITHUB_ENV"
+      - run: docker compose up --build -d
+      - run: |
+          MSA_E2E=1 go test -count=1 -v -timeout 15m . > e2e.log 2>&1 || { tail -40 e2e.log; docker compose logs --tail 60; exit 1; }
+          grep -E "^(ok|FAIL|---) " e2e.log
+          if ! grep -q "^--- PASS: TestMSA" e2e.log; then echo "MSA 시험이 돌지 않았다"; exit 1; fi
+      - if: always()
+        run: docker compose down -v
