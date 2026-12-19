@@ -86,7 +86,8 @@ func (s *Kit) iapProviderSubLedger(ctx context.Context, tx pgx.Tx, user userID, 
 	}
 	pur := iap.Purchase{Route: route, TransactionID: txn, OriginalTransactionID: subID, ProductID: productID, State: iap.StatePaid, Env: env,
 		PurchasedAt: at, Currency: currency, PriceMilli: milli, Acknowledged: true, Quantity: 1}
-	if end.After(start) {
+	// DB는 마이크로초까지 둔다. 자른 뒤에도 시작 < 끝일 때만 적는다(iap_purchase_service_period)
+	if start, end = start.Truncate(time.Microsecond), end.Truncate(time.Microsecond); end.After(start) {
 		pur.ServicePeriodStart, pur.ServicePeriodEnd = start, end
 	}
 	inserted, err := iapRecordPurchase(ctx, tx, user, iap.KindSubscription, pur, false)
@@ -149,8 +150,17 @@ func (s *Kit) iapProviderSubApply(ctx context.Context, route iap.Route, ps iap.P
 		if at.IsZero() {
 			at = time.Now()
 		}
+		// 이 인보이스가 산 기간: 공급자 기간 끝에서 한 주기 전부터 기간 끝까지
+		var period string
+		if err = tx.QueryRow(ctx, `SELECT period FROM iap_plans WHERE route=$1 AND product_id=$2 AND plan_id=$3`, string(route), productID, planID).Scan(&period); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		start := ps.PeriodEnd.AddDate(0, -1, 0)
+		if period == "year" {
+			start = ps.PeriodEnd.AddDate(-1, 0, 0)
+		}
 		_, inserted, err := s.iapProviderSubLedger(ctx, tx, before.user, route, iap.Env(env), ps.ID, productID, inv.ID, inv.Amount, inv.Currency,
-			at, expires, ps.PeriodEnd)
+			at, start, ps.PeriodEnd)
 		if err != nil {
 			return err
 		}
