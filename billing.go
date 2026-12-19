@@ -200,6 +200,19 @@ func (s *Kit) iapBillGuard(ctx context.Context, q dbtx, user userID, plan iapBil
 	if s.SalesPaused {
 		return apiError{409, "iap_sales_paused", s.IAPRules.message("iap_sales_paused")}
 	}
+	// 첫 회차를 아직 모르는 웹 구독(자동 갱신 켜짐, 이용 전)이 있으면 새로 열지 않는다. 결제가 끝나기 전에는 권한이 없어 아래 검사를 지나간다
+	var opening bool
+	if err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM iap_subscriptions s
+		JOIN iap_web_subscriptions ws ON ws.route=s.route AND ws.original_id=s.original_id
+		JOIN iap_products p ON p.route=s.route AND p.product_id=s.product_id
+		WHERE s.user_id=$1 AND s.auto_renew AND s.state='inactive' AND ws.cycle=1
+			AND (s.product_id=$2 OR (p.entitlement IS NOT NULL AND p.entitlement=nullif($3,''))))`,
+		user, plan.productID, plan.entitlement).Scan(&opening); err != nil {
+		return err
+	}
+	if opening {
+		return iapWebInProgress
+	}
 	if plan.entitlement == "" {
 		return nil
 	}
@@ -411,9 +424,18 @@ func (s *Kit) iapBillCharge(ctx context.Context, route iap.Route, orig string) (
 	err = tx.QueryRow(ctx, `SELECT s.product_id, s.env, ws.cycle, ws.retry_count, k.customer_ref, k.key_cipher, k.key_id
 		FROM iap_subscriptions s JOIN iap_web_subscriptions ws ON ws.route=s.route AND ws.original_id=s.original_id
 		JOIN iap_billing_keys k ON k.id=ws.billing_key_id AND k.deleted_at IS NULL
-		WHERE s.route=$1 AND s.original_id=$2 FOR UPDATE OF ws`, string(route), orig).Scan(&productID, &env, &cycle, &retries, &customerRef, &sealed, &keyID)
+		WHERE s.route=$1 AND s.original_id=$2 AND s.auto_renew AND ws.next_charge_at <= now()
+		FOR UPDATE OF ws`, string(route), orig).Scan(&productID, &env, &cycle, &retries, &customerRef, &sealed, &keyID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return iapPayOutcome{}, nil // 카드가 지워졌다. 걸지 않는다(만료되면 끝난다)
+		// 걸 때가 아니다(다른 곳이 방금 걸었다, 해지했다, 카드가 지워졌다). 마지막 회차 결제가 있으면 그 결과를 준다
+		last, e := iapScanPay(tx.QueryRow(ctx, `SELECT `+iapPayCols+` FROM iap_payments WHERE route=$1 AND subscription_id=$2 ORDER BY id DESC LIMIT 1`,
+			string(route), orig))
+		if errors.Is(e, pgx.ErrNoRows) {
+			return iapPayOutcome{}, nil
+		} else if e != nil {
+			return iapPayOutcome{}, e
+		}
+		return iapPayOutcome{State: last.State, Row: last}, nil
 	} else if err != nil {
 		return iapPayOutcome{}, err
 	}

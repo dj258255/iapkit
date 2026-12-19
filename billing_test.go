@@ -434,3 +434,31 @@ func TestBillingSeal(t *testing.T) {
 }
 
 func iapFmt(v any) string { return fmt.Sprint(int64(v.(float64))) }
+
+// 회차를 두 곳(확인 응답과 정기 처리)이 함께 걸어도 한 번만 나간다. 첫 회차를 모르는 동안 새 구독을 열지 않는다
+func TestBillingNoDoubleCharge(t *testing.T) {
+	b := newBillEnv(t)
+	token, _ := b.user()
+	_, _, orig := b.subscribe(token)
+	b.due(orig)
+	first, err := b.srv.iapBillCharge(b.ctx, "toss", orig)
+	if err != nil || first.State != "paid" {
+		t.Fatalf("첫 청구 %v %v", first.State, err)
+	}
+	again, err := b.srv.iapBillCharge(b.ctx, "toss", orig) // 목록을 먼저 읽은 다른 쪽이 늦게 부른 경우
+	if err != nil || again.State != "paid" || again.Row.ID != first.Row.ID {
+		t.Fatalf("두 번째 청구 %v %v", again.State, err)
+	}
+	if b.pg.Calls["ChargeBillingKey"] != 2 {
+		t.Fatalf("청구 %d번(첫 회차 + 갱신 한 번)", b.pg.Calls["ChargeBillingKey"])
+	}
+
+	other, _ := b.user()
+	b.pg.Declines = []error{iap.ErrPaymentUnknown}
+	if code, body, _ := b.subscribe(other); code != 202 || body["status"] != "pending" {
+		t.Fatalf("결과 모름 %d %v", code, body)
+	}
+	if code, body := b.call("POST", "/iap/web/billing/start", other, map[string]any{"route": "toss", "productId": b.product}); code != 409 || errCode(body) != "iap_payment_in_progress" {
+		t.Fatalf("첫 회차를 모르는데 새로 열었다 %d %v", code, body)
+	}
+}
