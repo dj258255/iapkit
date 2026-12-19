@@ -125,6 +125,7 @@ final r = await IapWebBilling.instance.handleReturn(uri);
 - 웹 구독은 애플·구글 구독 관리 화면에 보이지 않는다. "구독 관리"에 `list()`(카드와 웹 구독)를 함께 보이고 해지 단추(`cancel(originalId)`, 만료일까지 이용), 해지 취소(`resume`), 카드 삭제(`deleteCard(id)`, 쓰는 중이면 `409 iap_billing_in_use`)를 둔다
 - `IapWebSubscription.inGrace`면 결제가 실패해 유예 중이다. 카드를 바꾸라고 안내한다(새 카드로 `start` → 등록)
 - 법이 따로 정한 고지(무료 체험 → 유료 전환, 가격 인상)나 청약 철회 신청은 `consent(kind:, version:)`로 증적을 남긴다
+- Stripe 구독은 카드 등록 없이 웹 결제 `checkout(route: 'stripe', productId: <구독 상품>)`으로 연다. Stripe가 청구하고, 목록에서 `renewedBy == 'provider'`로 나온다. 해지·해지 취소는 같은 `cancel`·`resume`이고 카드는 Stripe 고객 화면에서 바꾼다([`docs/spec.md` 16.6.1](../docs/spec.md#1661-공급자가-갱신하는-구독stripe-billing-state_owner--provider))
 
 ## 고지와 구매 내역
 

@@ -121,7 +121,8 @@ export class IapWebPay {
   ) {}
 
   /** 서버에 주문을 연다. 실패하면 IapApiError를 던진다(문구는 iapWebErrorText) */
-  async checkout(o: { route: string; productId: string; target?: string; method?: string; currency?: string }): Promise<IapWebCheckout> {
+  /** 구독 상품은 공급자가 갱신하는 곳(Stripe)만 연다. 요금제가 여럿이면 planId로 고른다 */
+  async checkout(o: { route: string; productId: string; target?: string; method?: string; currency?: string; planId?: string }): Promise<IapWebCheckout> {
     const target = o.target ?? this.kit.defaultTarget();
     const res = await this.kit.call('POST', '/iap/web/checkout', {
       route: o.route,
@@ -129,6 +130,7 @@ export class IapWebPay {
       ...(target ? { target } : {}),
       ...(o.method ? { method: o.method } : {}),
       ...(o.currency ? { currency: o.currency } : {}),
+      ...(o.planId ? { planId: o.planId } : {}),
     });
     if (!isRecord(res)) throw new IapApiError(500, 'iap_bad_reply', '');
     const c = isRecord(res.checkout) ? res.checkout : {};

@@ -1118,7 +1118,9 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 - 앱은 삭제 전에 "구독은 따로 해지해야 한다"를 알린다. 삭제를 막지 않는다([`LEGAL.md`](LEGAL.md) L4, T12)
 - 삭제 뒤 오는 갱신·환불 알림은 주인 없는 줄로 처리한다([9.1](#91-알림-한-건-처리)). 같은 스토어 계정으로 다른 앱 계정이 구매 복원을 하면 그 계정에 붙는다([8.3](#83-구독-제출))
 - 삭제한 계정으로 결제가 끝난 거래가 늦게 제출되면 [8.4](#84-한-번-사는-상품-제출)의 "결제한 계정이 탈퇴"대로 주지 않고 환불한다
-- 스토어 밖 결제(로드맵 4·5단계)의 자동 결제(빌링키, Stripe 구독)는 키트가 결제를 일으킨다. 그래서 삭제 트랜잭션에서 다음 결제 예약을 멈추고, 커밋 뒤 PG에 해지를 요청한다. 자세한 규칙은 그 단계의 규격에 적는다
+- 스토어 밖 정기 결제는 다르다. 두면 계속 청구된다
+  - 빌링키(16.6): 빌링키가 계정과 함께 지워져 키트가 더 걸 수 없다
+  - 공급자가 갱신하는 구독(16.6.1): 구독 줄의 주인이 비면 정기 처리가 공급자에 해지를 건다
 
 ### 15.3 단독 서버(C): `DELETE /v1/users/{id}`
 
@@ -1287,6 +1289,30 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 - 계정 삭제: `iap_billing_keys`는 계정과 함께 지워진다(019). 공급자 쪽 빌링키는 남지만 키트에 키가 없어 걸 수 없다
 - 환불: 지금 회차의 결제를 전액 취소하면 구독도 `revoked`, 자동 갱신 끔(16.7). 지난 회차의 환불은 구독을 바꾸지 않는다
 - 갱신 예정 고지: 스토어 구독과 같은 T4(연 구독, `IAP_RENEWAL_NOTICE_DAYS`, 월 구독은 보내지 않음 L9)를 쓰고, 웹 구독이면 증적(kind `recurring_notice`, `channel=server`)에도 남긴다. 무료 체험 → 유료 전환, 가격 인상처럼 법이 따로 정한 고지는 앱이 `POST /iap/web/consents`로 남긴다(16.15)
+
+### 16.6.1 공급자가 갱신하는 구독(Stripe Billing, `state_owner = provider`)
+
+- 켜는 법: 공급자가 `iap.SubscriptionProvider`(`GetSubscription`, `SetAutoRenew`)와 `iap.Preparer`를 구현하면 된다. 지금은 Stripe다. 상품은 `iap_products`의 `kind='subscription'`, 주기는 `iap_plans.period`(`month`·`year`), 금액은 `iap_web_prices`에 둔다(빌링키 정기 결제와 같은 표)
+- 시작: `POST /iap/web/checkout` `{route, productId, planId?}`. 한 번 결제와 같은 길이다. 대상(`target`)은 쓰지 않는다. 같은 권한이 이미 유효하면 `409 iap_already_entitled`(사용자 잠금 안에서 한 번 더 본다)
+  - Stripe: Checkout Session `mode=subscription`, `price_data.recurring.interval`, 구독 metadata에 주문 번호. 결제창이 끝나면 세션의 `subscription`·`invoice`로 구독과 첫 인보이스를 안다
+  - 고른 요금제는 결제 줄에 칸이 없어 공급자 세션 metadata(`plan_id`)에 실어 두고 결제 조회로 돌려받는다(`Payment.PlanID`)
+  - 첫 결제가 끝나면(확인·웹훅·대조 중 먼저 온 쪽) 같은 트랜잭션에서 원장 줄(`transaction_id` = 첫 인보이스 ID), 구독 줄(`original_id` = 공급자 구독 ID, 만료는 그 요금제 주기로 어림), 결제 줄의 `subscription_id`를 쓴다. 공급자 값은 알림·정기 처리가 다시 읽어 맞춘다(트랜잭션 안에서 공급자를 부르지 않는다)
+  - 지급하지 않고 오류로 남기는 경우(대조가 다시 시도하고 운영자가 본다): 구독 상품인데 공급자가 구독 ID를 주지 않음(기간 없는 권한이 되지 않게), 첫 인보이스 ID가 없음, 요금제가 여럿인데 어느 것인지 모름
+  - 결제 중에 계정이 지워졌으면 주인 없는 구독 줄(자동 갱신 켜짐)을 만든다. 아래 계정 삭제 규칙대로 해지된다
+  - 결제창을 둘 열어 둘 다 결제하면 둘 다 넣고 경보를 낸다. 운영자가 공급자 화면에서 하나를 해지·환불한다
+- 갱신 일정(`iap_web_subscriptions`)은 두지 않는다. 키트는 청구하지 않는다
+- 반영: 공급자 알림(Stripe `invoice.*`, `customer.subscription.*`)은 구독 ID만 꺼내 알림 테이블에 넣고(`target_kind=subscription`), 처리할 때 구독을 다시 읽는다. 알림을 놓쳐도 정기 처리가 만료 1시간 전부터 다시 읽는다(같은 구독은 30분에 한 번, 유예가 끝나고 30일까지)
+  - 이용 중(Stripe `active`·`trialing`): `paid`, 만료 = 공급자 기간 끝. 결제된 최근 인보이스마다 원장 줄 하나(인보이스 ID로 한 번만), 결제 완료 고지
+  - 재시도 중(Stripe `past_due`): 만료는 그대로, `grace_until` = 만료 + 3일, `billing_retry`. 결제 실패 고지
+  - 끝(Stripe `canceled`·`unpaid`·`incomplete_expired`)·멈춤: `inactive`, 남은 기간을 지금에서 끊는다
+  - 환불로 회수한(`revoked`) 구독은 되살리지 않는다
+  - API 판: 기간 끝은 구독(옛 모양)과 구독 항목(`items.data[].current_period_end`, 2025-03-31 basil)을 둘 다 읽고, 인보이스의 구독은 `subscription`(옛 모양)과 `parent.subscription_details.subscription`(basil)을 둘 다 읽는다. 해지 예약은 `cancel_at_period_end`와 `cancel_at`을 둘 다 본다
+- 해지·해지 취소: 빌링키와 같은 `POST /iap/web/billing/cancel`·`resume` `{originalId}`. 공급자에 기간 끝 해지를 걸거나 풀고(Stripe `cancel_at_period_end`), 돌아온 구독으로 맞춘다. 공급자를 부르지 못하면 `502 iap_provider_unavailable`. 해지 증적(kind `cancel`)과 해지 접수 고지는 빌링키와 같다
+  - 키트에서 끝난 구독(`paid`가 아니거나 만료·유예가 지남)은 공급자를 부르지 않고 `409 iap_subscription_ended`(회수한 구독의 갱신을 다시 켜지 않게). 공급자가 확정 거절해도(Stripe: 끝난 구독은 고칠 수 없다) 구독을 다시 읽고 409
+- 목록: `GET /iap/web/billing`의 `subscriptions`에 함께 나온다. `renewedBy`가 `provider`다(`kit`은 빌링키). 카드는 공급자 화면(Stripe Customer Portal)에서 바꾼다
+- 계정 삭제: 구독 줄의 주인이 비면(`ON DELETE SET NULL`) 정기 처리가 공급자에 해지를 걸고 `auto_renew`를 끈다. 실패하면 경보를 내고 다음 바퀴에 다시 한다(15.2)
+- 하지 않는 것: 구독 결제의 환불·분쟁 반영(첫 결제 포함), 무료 체험, 요금제 바꾸기, 수량
+  - Stripe 구독 결제창은 PaymentIntent가 없어 키트의 취소(16.7)가 거절된다. 운영자는 Stripe 화면에서 환불하고 구독을 바로 해지한다. 해지가 반영되면 권한이 끝난다. 원장 줄은 `paid`로 남는다(회계 장부와 정산 대사에서 차이로 보인다)
 
 ### 16.7 취소·부분 취소
 

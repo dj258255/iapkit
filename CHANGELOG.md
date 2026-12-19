@@ -100,6 +100,14 @@
   - 깨지는 변경: 없음
 
 
+- 공급자가 갱신하는 웹 구독(#112, Stripe Billing, `spec.md` 16.6.1). **DB 변경 없음**
+  - `iap.SubscriptionProvider`(`GetSubscription`, `SetAutoRenew`), `iap.ProviderSubscription`, `iap.ProviderInvoice`, `CheckoutRequest.Period`, `Payment.SubscriptionID`·`InvoiceID`, `PaymentHint.SubscriptionID`. 시험용 `iap.FakeSubPG`
+  - Stripe: 구독 상품의 Checkout Session(`mode=subscription`), 구독 조회와 기간 끝 해지, 인보이스·구독 웹훅. 2025-03-31(basil) 앞뒤 모양을 둘 다 읽는다
+  - 키트: `POST /iap/web/checkout`이 구독 상품을 받는다(`planId`). 첫 결제에 구독 줄과 첫 인보이스 원장 줄, 알림·정기 처리가 구독을 다시 읽어 갱신·재시도 유예·끝을 반영, `/iap/web/billing/cancel`·`resume`이 공급자에 해지를 건다, 계정을 지우면 정기 처리가 공급자 구독을 해지한다
+  - 고침: 구독 상품을 공급자 구독 없이 한 번 사는 상품으로 지급하지 않는다. 구독 상품의 결제창은 대상(`target`) 필수 규칙을 타지 않는다
+  - SDK: `checkout(planId:)`, `IapWebSubscription.renewedBy`
+  - 깨지는 변경: `GET /iap/web/billing`의 `subscriptions`에 공급자 구독도 나온다(`renewedBy`로 나눈다)
+
 ## v0.12.0 (2026-12-18)
 
 운영자 지급(grants). 운영자가 스토어 결제 없이 권한을 준다(운영진 · 시험 계정 · 보상). 책장한켠에서 "관리자 화면에서 특정 사용자에게 유료 기능을 주자"는 요청에서 나왔다.

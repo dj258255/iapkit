@@ -44,6 +44,8 @@ export interface IapWebSubscription {
   autoRenew: boolean;
   nextChargeAt: Date | null;
   cardId: number | null;
+  /** 'kit'(카드 정기 결제, 키트가 청구) · 'provider'(Stripe Billing처럼 공급자가 청구. 카드 관리는 공급자 화면) */
+  renewedBy: string;
 }
 
 const pendingKey = 'iapkit.web.billing';
@@ -149,6 +151,7 @@ export class IapWebBilling {
         autoRenew: s.autoRenew === true,
         nextChargeAt: parseDate(s.nextChargeAt),
         cardId: int(s.cardId) ?? null,
+        renewedBy: str(s.renewedBy) || 'kit',
       }),
     );
     return { cards, subscriptions };

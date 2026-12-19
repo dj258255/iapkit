@@ -134,7 +134,9 @@ class IapWebPay {
   /// 서버에 주문을 연다. 실패하면 IapApiError(판매 중지 409 iap_sales_paused, 상한 409 iap_cap_full,
   /// 이미 가진 권한 409 iap_already_entitled, 웹 가격 없음 422 iap_unknown_product)를 던진다.
   /// 오류 문구는 iapWebErrorText로 보인다
-  Future<IapWebCheckout> checkout({required String route, required String productId, String? target, String? method, String? currency}) async {
+  /// 구독 상품은 공급자가 갱신하는 곳(Stripe)만 연다. 요금제가 여럿이면 planId로 고른다
+  Future<IapWebCheckout> checkout(
+      {required String route, required String productId, String? target, String? method, String? currency, String? planId}) async {
     final t = target ?? IapKit.defaultTarget();
     final res = await IapKit.call('POST', '/iap/web/checkout', {
       'route': route,
@@ -142,6 +144,7 @@ class IapWebPay {
       if (t.isNotEmpty) 'target': t,
       if (method != null && method.isNotEmpty) 'method': method,
       if (currency != null && currency.isNotEmpty) 'currency': currency,
+      if (planId != null && planId.isNotEmpty) 'planId': planId,
     });
     if (res is! Map) throw const IapApiError(500, 'iap_bad_reply', '');
     final c = IapWebCheckout.from(route, res.cast<String, dynamic>());

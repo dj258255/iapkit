@@ -64,6 +64,7 @@ class IapWebSubscription {
     this.autoRenew = false,
     this.nextChargeAt,
     this.cardId,
+    this.renewedBy = 'kit',
   });
   final String route, originalId, productId;
 
@@ -72,6 +73,9 @@ class IapWebSubscription {
   final DateTime? expiresAt, graceUntil, nextChargeAt;
   final bool autoRenew;
   final int? cardId;
+
+  /// `kit`(카드 정기 결제, 키트가 청구) · `provider`(Stripe Billing처럼 공급자가 청구. 카드 관리는 공급자 화면)
+  final String renewedBy;
 
   /// 결제가 실패해 유예 중이다(카드를 바꾸라고 안내한다)
   bool get inGrace => graceUntil != null;
@@ -177,6 +181,7 @@ class IapWebBilling {
           autoRenew: s['autoRenew'] == true,
           nextChargeAt: _time(s['nextChargeAt']),
           cardId: (s['cardId'] as num?)?.toInt(),
+          renewedBy: s['renewedBy'] as String? ?? 'kit',
         ),
     ];
     return (cards: cards, subscriptions: subs);

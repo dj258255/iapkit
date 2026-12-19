@@ -238,15 +238,17 @@ func (f *FakePG) ParseWebhook(_ http.Header, body []byte) (PaymentHint, error) {
 		PaymentKey string `json:"paymentKey"`
 		OrderID    string `json:"orderId"`
 		Secret     string `json:"secret"`
+		// Subscription이 있으면 공급자 구독의 알림이다(FakeSubPG)
+		Subscription string `json:"subscription"`
 	}
-	if err := json.Unmarshal(body, &m); err != nil || (m.PaymentKey == "" && m.OrderID == "") {
+	if err := json.Unmarshal(body, &m); err != nil || (m.PaymentKey == "" && m.OrderID == "" && m.Subscription == "") {
 		return PaymentHint{}, ErrBadNotice
 	}
 	id := m.ID
 	if id == "" {
 		id = string(body)
 	}
-	return PaymentHint{ProviderKey: m.PaymentKey, OrderID: m.OrderID, DepositSecret: m.Secret, DedupID: id, Kind: "fake"}, nil
+	return PaymentHint{ProviderKey: m.PaymentKey, OrderID: m.OrderID, DepositSecret: m.Secret, SubscriptionID: m.Subscription, DedupID: id, Kind: "fake"}, nil
 }
 
 func clonePayment(p *Payment) Payment {

@@ -246,3 +246,99 @@ func TestStripeWebhook(t *testing.T) {
 		t.Fatal("빈 이벤트")
 	}
 }
+
+var _ SubscriptionProvider = (*Stripe)(nil)
+
+func TestStripeSubscription(t *testing.T) {
+	now := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	end := now.AddDate(0, 1, 0).Unix()
+	// basil(2025-03-31 이후): 기간 끝이 구독 항목에 있다. 해지 예약은 cancel_at
+	basil := `{"id":"sub_1","status":"active","cancel_at_period_end":false,"cancel_at":null,"metadata":{"order_id":"o_abc"},
+		"items":{"data":[{"current_period_end":` + strconv.FormatInt(end, 10) + `}]},
+		"latest_invoice":{"id":"in_1","status":"paid","amount_paid":999,"currency":"usd","status_transitions":{"paid_at":1798700000}}}`
+	// 옛 모양: 기간 끝이 구독에 있다
+	old := `{"id":"sub_1","status":"past_due","cancel_at_period_end":true,"current_period_end":` + strconv.FormatInt(end, 10) + `,
+		"metadata":{"order_id":"o_abc"},"items":{"data":[{}]},"latest_invoice":{"id":"in_2","status":"open","amount_paid":0,"currency":"usd"}}`
+	reply := basil
+	s, f := newFakeStripe(t, now, func(*http.Request, url.Values) (int, string) { return 200, reply })
+
+	got, err := s.GetSubscription(context.Background(), "sub_1")
+	if err != nil || got.OrderID != "o_abc" || !got.Access || got.Retrying || got.Ended || !got.AutoRenew || got.PeriodEnd.Unix() != end ||
+		got.Invoice == nil || got.Invoice.ID != "in_1" || !got.Invoice.Paid || got.Invoice.Amount != 999 || got.Invoice.Currency != "USD" {
+		t.Fatalf("basil %+v %v", got, err)
+	}
+	if r := f.reqs[0]; r.Method != http.MethodGet || r.URL.Path != "/v1/subscriptions/sub_1" || r.URL.Query().Get("expand[]") != "latest_invoice" {
+		t.Fatalf("요청 %s %s", r.Method, r.URL)
+	}
+	reply = old
+	got, err = s.GetSubscription(context.Background(), "sub_1")
+	if err != nil || got.Access || !got.Retrying || got.AutoRenew || got.PeriodEnd.Unix() != end || got.Invoice.Paid {
+		t.Fatalf("옛 모양 %+v %v", got, err)
+	}
+
+	reply = strings.Replace(basil, `"cancel_at_period_end":false`, `"cancel_at_period_end":true`, 1)
+	got, err = s.SetAutoRenew(context.Background(), "sub_1", false)
+	if err != nil || got.AutoRenew {
+		t.Fatalf("해지 예약 %+v %v", got, err)
+	}
+	if form := f.forms[len(f.forms)-1]; form.Get("cancel_at_period_end") != "true" || f.reqs[len(f.reqs)-1].Method != http.MethodPost {
+		t.Fatalf("해지 예약 요청 %v", form)
+	}
+	reply = strings.Replace(basil, `"status":"active"`, `"status":"canceled"`, 1)
+	if got, err = s.GetSubscription(context.Background(), "sub_1"); err != nil || !got.Ended || got.Access || got.AutoRenew {
+		t.Fatalf("끝 %+v %v", got, err)
+	}
+	reply = strings.Replace(basil, `"status":"active"`, `"status":"strange"`, 1)
+	if _, err = s.GetSubscription(context.Background(), "sub_1"); err == nil {
+		t.Fatal("모르는 상태를 받았다")
+	}
+	if _, err = s.GetSubscription(context.Background(), "cs_1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("구독이 아닌 번호 %v", err)
+	}
+}
+
+func TestStripeSubscriptionCheckout(t *testing.T) {
+	now := time.Date(2026, 12, 19, 0, 0, 0, 0, time.UTC)
+	reply := `{"id":"cs_test_2","url":"https://checkout.stripe.com/c/pay/cs_test_2","expires_at":1798680660}`
+	s, f := newFakeStripe(t, now, func(*http.Request, url.Values) (int, string) { return 200, reply })
+	if _, err := s.Prepare(context.Background(), CheckoutRequest{OrderID: "o_sub", Amount: 999, Currency: "USD", OrderName: "Plus",
+		Period: "month", PlanID: "m1", ExpiresAt: now.Add(30 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	form := f.forms[0]
+	if form.Get("mode") != "subscription" || form.Get("line_items[0][price_data][recurring][interval]") != "month" ||
+		form.Get("subscription_data[metadata][order_id]") != "o_sub" || form.Get("payment_intent_data[metadata][order_id]") != "" ||
+		form.Get("metadata[plan_id]") != "m1" || form.Get("subscription_data[metadata][plan_id]") != "m1" {
+		t.Fatalf("구독 결제창 %v", form)
+	}
+	if _, err := s.Prepare(context.Background(), CheckoutRequest{OrderID: "o_sub", Period: "week"}); err == nil {
+		t.Fatal("모르는 주기")
+	}
+	// 결제를 마친 구독 세션: payment_intent 없이 구독과 첫 인보이스가 있다
+	reply = `{"id":"cs_test_2","object":"checkout.session","mode":"subscription","status":"complete","payment_status":"paid",
+		"client_reference_id":"o_sub","amount_total":999,"currency":"usd","payment_intent":null,"subscription":"sub_9","invoice":{"id":"in_9"},
+		"metadata":{"order_id":"o_sub","plan_id":"m1"}}`
+	got, err := s.Get(context.Background(), "cs_test_2")
+	if err != nil || got.State != PayPaid || got.SubscriptionID != "sub_9" || got.InvoiceID != "in_9" || got.OrderID != "o_sub" || got.PlanID != "m1" {
+		t.Fatalf("구독 세션 %+v %v", got, err)
+	}
+}
+
+func TestStripeSubscriptionWebhook(t *testing.T) {
+	open := NewStripe(StripeConfig{})
+	for name, body := range map[string]string{
+		"옛 인보이스":     `{"id":"evt_3","type":"invoice.paid","data":{"object":{"object":"invoice","id":"in_1","subscription":"sub_1"}}}`,
+		"basil 인보이스": `{"id":"evt_4","type":"invoice.paid","data":{"object":{"object":"invoice","id":"in_1","parent":{"subscription_details":{"subscription":"sub_1"}}}}}`,
+		"구독 변경":      `{"id":"evt_5","type":"customer.subscription.updated","data":{"object":{"object":"subscription","id":"sub_1"}}}`,
+	} {
+		hint, err := open.ParseWebhook(http.Header{}, []byte(body))
+		if err != nil || hint.SubscriptionID != "sub_1" || hint.ProviderKey != "" {
+			t.Fatalf("%s %+v %v", name, hint, err)
+		}
+	}
+	// 구독과 상관없는 인보이스는 넘긴다
+	hint, err := open.ParseWebhook(http.Header{}, []byte(`{"id":"evt_6","type":"invoice.paid","data":{"object":{"object":"invoice","id":"in_2"}}}`))
+	if err != nil || hint.SubscriptionID != "" {
+		t.Fatalf("단건 인보이스 %+v %v", hint, err)
+	}
+}
