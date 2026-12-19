@@ -195,8 +195,17 @@ func (s *Kit) iapExternalToken(w http.ResponseWriter, r *http.Request) error {
 	} else if !ok {
 		return iapTooMany
 	}
+	// 세기와 넣기를 사용자마다 한 줄로 세운다(동시 요청이 상한을 넘지 않게)
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('iapkit.external:' || $1, 0))`, user.String()); err != nil {
+		return err
+	}
 	var idle int
-	if err = s.DB.QueryRow(ctx, `SELECT count(*) FROM iap_external_tokens t WHERE t.user_id=$1 AND t.report_state='open' AND t.external_purchase_id<>$2
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM iap_external_tokens t WHERE t.user_id=$1 AND t.report_state='open' AND t.external_purchase_id<>$2
 		AND NOT EXISTS (SELECT 1 FROM iap_payments p WHERE p.external_purchase_id=t.external_purchase_id)`, user, t.ExternalPurchaseID).Scan(&idle); err != nil {
 		return err
 	}
@@ -204,13 +213,16 @@ func (s *Kit) iapExternalToken(w http.ResponseWriter, r *http.Request) error {
 		return apiError{429, "iap_external_too_many", "외부 구매 토큰이 너무 많아요. 잠시 뒤 다시 해 주세요"}
 	}
 	var owner userID
-	err = s.DB.QueryRow(ctx, `INSERT INTO iap_external_tokens(external_purchase_id, user_id, env, token_type, token_created_at, token_expires_at, source)
+	err = tx.QueryRow(ctx, `INSERT INTO iap_external_tokens(external_purchase_id, user_id, env, token_type, token_created_at, token_expires_at, source)
 		VALUES($1,$2,$3,nullif($4,''),$5,$6,'app')
 		ON CONFLICT (external_purchase_id) DO UPDATE SET user_id=coalesce(iap_external_tokens.user_id, EXCLUDED.user_id),
 			-- 알림으로 먼저 안 토큰을 앱이 가져가면 앱 토큰이다(거래가 없으면 NO_LINE_ITEM으로 보고한다)
 			source=CASE WHEN iap_external_tokens.user_id IS NULL THEN 'app' ELSE iap_external_tokens.source END, updated_at=now()
 		RETURNING user_id`, t.ExternalPurchaseID, user, string(t.Env()), t.TokenType, t.CreatedAt, iapNullTime(t.ExpiresAt)).Scan(&owner)
 	if err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
 		return err
 	}
 	if owner != user {
