@@ -74,6 +74,7 @@ kit.Auth = func(w http.ResponseWriter, r *http.Request) (int64, bool) {
 kit.Admin = myAdminCheck                // 없으면 운영자 경로는 404
 // 스토어 밖 결제(PG)를 쓰면(ModuleWebPayments를 켠 DB): 공급자를 채운다. 경로 이름은 스토어와 겹치지 않게
 //   kit.Payments = iapkit.PaymentsFromEnv()   // IAP_TOSS_*, IAP_PORTONE_*, IAP_STRIPE_*, IAP_PAYPAL_*. 웹 가격은 iap_web_prices에 넣는다
+//   kit.BillingKeys, kit.BillingKeyID, err = iapkit.BillingKeysFromEnv() // IAP_BILLING_KEYS. 정기 결제(빌링키)를 쓸 때만
 
 mux := http.NewServeMux()
 kit.Routes(mux)                         // 결제가 꺼져 있으면 아무것도 붙지 않는다
@@ -162,6 +163,7 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `IAP_NICEPAY_CLIENT_KEY`, `IAP_NICEPAY_SECRET_KEY` | 나이스페이먼츠 Start API 키. 경로 `nicepay`. 원화만 |
 | `IAP_NICEPAY_SANDBOX` | `true`면 샌드박스(`sandbox-api.nicepay.co.kr`, 키가 운영과 다르다) |
 | `IAP_NICEPAY_RETURN_URL` | 결제창 인증 결과가 POST될 주소. 그 페이지가 `tid`를 `providerKey`로, `authToken`·`signature`·`authResultCode`를 `params`로 confirm에 넘긴다 |
+| `IAP_BILLING_KEYS` | 정기 결제(빌링키)를 잠그는 AES-256 키. `키ID:base64(32바이트)`를 쉼표로 잇고 앞이 지금 잠그는 키다(`BillingKeysFromEnv` → `Kit.BillingKeys`, `Kit.BillingKeyID`). 키를 바꿀 때는 새 키를 앞에 두고 옛 키를 뒤에 남긴다. 비우면 정기 결제가 꺼진다(`404 iap_billing_off`). 키를 잃으면 저장한 빌링키를 못 쓰니 비밀 저장소에 따로 둔다 |
 | `IAP_RENEWAL_NOTICE_DAYS` | 연 구독 갱신 예정 고지를 며칠 전에 쓸지(2~60, 기본 14) |
 
 키 값은 저장소·이슈·PR에 적지 않는다. 배포 환경에만 둔다.
@@ -191,6 +193,12 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `POST /admin/iap/recon/pg/{route}/sync` | PG 정산 대사(운영자). `{period, timezone?}`. 공급자 정산 API에서 그 달 내역을 받아 맞춘다. 토스·Stripe·PayPal만([`spec.md` 16.9](spec.md#169-대조와-결과-모르는-호출-닫기)) |
 | `GET /admin/iap/recon/pg/{route}` | PG 정산 대사 결과(운영자). `?period&status`. 처리 표시는 `POST /admin/iap/recon/items/{id}/resolve` |
 | `POST /iap/web/confirm` | 결제창에서 돌아온 결제의 승인. 요청 `{route, orderId, providerKey?, amount?, params?}`(`params`는 결제창이 돌려준 그 밖의 값, 저장하지 않음), 응답은 `/iap/purchases`와 같은 모양(`status: granted\|already`) 또는 202(`pending`, `waiting_deposit`). 오류 `402 iap_payment_failed`, `409 iap_amount_mismatch`·`iap_order_closed`·`iap_payment_in_progress` |
+| `POST /iap/web/billing/start` | 정기 결제 카드 등록 창 정보(web 모듈, `IAP_BILLING_KEYS`). `{route, productId, planId?}` → `{customerRef, params, period, amount, currency}`. 이미 같은 권한이 있으면 `409 iap_already_entitled` |
+| `POST /iap/web/billing/confirm` | 카드 등록(또는 등록한 카드 `billingKeyId`)과 첫 회차 결제. `{route, productId, planId?, customerRef, params, termsVersion}`. 응답은 `/iap/web/confirm`과 같다([`spec.md` 16.6](spec.md#166-정기-결제빌링키-state_owner--library)) |
+| `GET /iap/web/billing` | 등록한 카드(끝 4자리, 발급사, 쓰는 중인지)와 웹 구독(만료, 유예, 자동 갱신, 다음 결제) |
+| `POST /iap/web/billing/cancel`, `/resume` | 웹 구독 해지(자동 갱신 끄기, 만료일까지 이용)와 해지 취소. `{originalId}` |
+| `DELETE /iap/web/billing/cards/{id}` | 카드 삭제. 자동 갱신 중인 구독이 쓰면 `409 iap_billing_in_use` |
+| `POST /iap/web/consents` | 앱이 보인 동의·고지 증적. `{kind, version, ref?, channel?}`(kind `terms`·`recurring_notice`·`cancel`·`withdrawal`) |
 | `POST /iap/notifications/{pg}` | PG 웹훅 수신(예: `toss`). 본문은 다시 조회하라는 신호로만 쓴다 |
 | `GET /admin/iap/stats` | 운영자 통계(`Kit.Admin`) |
 | `GET /admin/iap/users/{id}` | 운영자용. 한 사용자의 거래·구독·받은 알림·보낸 고지(문의 응대). 구매 토큰과 거래 ID는 내보내지 않고 줄 번호로 가리킨다 |

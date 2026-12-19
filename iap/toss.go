@@ -27,7 +27,7 @@ type TossConfig struct {
 	// WebhookKeys는 웹훅 서명(tosspayments-webhook-signature)을 확인할 키다. 바꾸는 동안 둘을 준다.
 	// 비면 서명을 보지 않는다: 키트는 알림 본문을 믿지 않고 조회 API로 다시 읽으므로 서명이 없어도 위조 본문으로 지급할 수 없다
 	WebhookKeys [][]byte
-	Client      *http.Client // 비면 제한 시간 30초
+	Client      *http.Client // 비면 제한 시간 65초
 	Now         func() time.Time
 }
 
@@ -44,7 +44,8 @@ func NewToss(c TossConfig) *Toss {
 	}
 	c.BaseURL = strings.TrimRight(c.BaseURL, "/")
 	if c.Client == nil {
-		c.Client = &http.Client{Timeout: 30 * time.Second}
+		// 자동결제 승인 · 정산 조회는 60초까지 걸릴 수 있다(토스 문서). 끊기면 결과 모름으로 두고 멱등 키 · 조회로 닫는다
+		c.Client = &http.Client{Timeout: 65 * time.Second}
 	}
 	if c.Now == nil {
 		c.Now = time.Now
@@ -208,8 +209,12 @@ func (t *Toss) call(ctx context.Context, method, path string, body any, idem str
 	}
 	res, err := t.c.Client.Do(req)
 	if err != nil {
-		// 보냈는지 모른다(연결 끊김, 시간 초과)
-		return nil, fmt.Errorf("%w: toss %s %s: %v", ErrPaymentUnknown, method, path, err)
+		// 보냈는지 모른다(연결 끊김, 시간 초과). 주소에 빌링키가 들어갈 수 있어 오류 문장에 주소를 싣지 않는다
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return nil, fmt.Errorf("%w: toss %s %s: %v", ErrPaymentUnknown, method, tossLogPath(path), err)
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
@@ -231,6 +236,14 @@ func (t *Toss) call(ctx context.Context, method, path string, body any, idem str
 		return nil, fmt.Errorf("%w: toss %d %s: %s", ErrPaymentUnknown, res.StatusCode, e.Code, e.Message)
 	}
 	return nil, &PaymentError{Status: res.StatusCode, Code: e.Code, Message: e.Message, Final: true}
+}
+
+// tossLogPath는 로그·오류 문장에 쓸 경로다. 빌링키가 든 경로(/v1/billing/{billingKey})는 키를 지운다
+func tossLogPath(path string) string {
+	if rest, ok := strings.CutPrefix(path, "/v1/billing/"); ok && !strings.HasPrefix(rest, "authorizations/") {
+		return "/v1/billing/{billingKey}"
+	}
+	return path
 }
 
 func (t *Toss) decode(data []byte) (Payment, error) {

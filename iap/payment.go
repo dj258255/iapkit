@@ -178,6 +178,8 @@ type PaymentError struct {
 	Code    string // 공급자 오류 코드
 	Message string
 	Final   bool
+	// Permanent는 다시 걸어도 소용없는 정기 결제 거절이다(카드 정지 · 분실 · 만료 등). 갱신을 더 걸지 않는다
+	Permanent bool
 }
 
 func (e *PaymentError) Error() string {

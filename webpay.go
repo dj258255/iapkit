@@ -129,6 +129,7 @@ func (s *Kit) routeWebPay(m *http.ServeMux) {
 	m.HandleFunc("POST /iap/web/checkout", s.wrap(s.needs(ModuleWebPayments, s.iapWebCheckout)))
 	m.HandleFunc("POST /iap/web/confirm", s.wrap(s.needs(ModuleWebPayments, s.iapWebConfirm)))
 	s.routeWebPayAdmin(m)
+	s.routeBilling(m)
 	for route := range s.Payments {
 		if s.IAP[route] != nil {
 			continue // 스토어와 같은 경로 이름은 쓰지 않는다(New가 경보를 낸다)
@@ -155,16 +156,18 @@ type iapPayRow struct {
 	ExpiresAt   *time.Time
 	DepositDue  *time.Time
 	CreatedAt   time.Time
+	// SubscriptionID는 정기 결제 회차면 구독 번호(iap_subscriptions.original_id)다
+	SubscriptionID string
 }
 
 const iapPayCols = `id, route, order_id, user_id, product_id, coalesce(target,''), units, env, amount, currency, state,
-	coalesce(provider_key,''), purchase_id, expires_at, deposit_due, created_at`
+	coalesce(provider_key,''), purchase_id, expires_at, deposit_due, created_at, coalesce(subscription_id,'')`
 
 func iapScanPay(row pgx.Row) (iapPayRow, error) {
 	var p iapPayRow
 	var route, env string
 	err := row.Scan(&p.ID, &route, &p.OrderID, &p.User, &p.ProductID, &p.Target, &p.Units, &env, &p.Amount, &p.Currency, &p.State,
-		&p.ProviderKey, &p.PurchaseID, &p.ExpiresAt, &p.DepositDue, &p.CreatedAt)
+		&p.ProviderKey, &p.PurchaseID, &p.ExpiresAt, &p.DepositDue, &p.CreatedAt, &p.SubscriptionID)
 	p.Route, p.Env = iap.Route(route), iap.Env(env)
 	return p, err
 }
@@ -606,7 +609,11 @@ func (s *Kit) iapPayApply(ctx context.Context, id int64, p iap.Payment) (iapPayO
 
 	purchaseID := row.PurchaseID
 	gives := next == "paid" || next == "partial_canceled"
-	if gives && purchaseID == nil {
+	if gives && purchaseID == nil && row.SubscriptionID != "" {
+		if purchaseID, err = s.iapPaySubGrant(ctx, tx, row, p); err != nil {
+			return out, err
+		}
+	} else if gives && purchaseID == nil {
 		if purchaseID, err = s.iapPayGrant(ctx, tx, row, p, &out); err != nil {
 			return out, err
 		}
@@ -618,6 +625,11 @@ func (s *Kit) iapPayApply(ctx context.Context, id int64, p iap.Payment) (iapPayO
 		}
 		if _, err = iapRevokePurchase(ctx, tx, row.Route, row.ProviderKey, at); err != nil {
 			return out, err
+		}
+		if row.SubscriptionID != "" {
+			if err = s.iapPaySubRefunded(ctx, tx, row); err != nil {
+				return out, err
+			}
 		}
 	}
 
@@ -1095,7 +1107,7 @@ func (s *Kit) iapWebRefundDue(ctx context.Context, routes []string) ([]iapPayRow
 }
 
 const iapPayColsQualified = `p.id, p.route, p.order_id, p.user_id, p.product_id, coalesce(p.target,''), p.units, p.env, p.amount, p.currency, p.state,
-	coalesce(p.provider_key,''), p.purchase_id, p.expires_at, p.deposit_due, p.created_at`
+	coalesce(p.provider_key,''), p.purchase_id, p.expires_at, p.deposit_due, p.created_at, coalesce(p.subscription_id,'')`
 
 func pgCodeIs(err error, code string) bool {
 	var pe *pgconn.PgError

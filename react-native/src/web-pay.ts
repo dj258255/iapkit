@@ -5,7 +5,7 @@
 // 결제 키를 받기 전에 앱이 꺼진 주문은 다시 내지 않는다(서버의 대조 · 웹훅이 닫는다).
 import type { EntitlementStore } from './entitlements';
 import { IapApiError, type IapKit } from './kit';
-import { isRecord, parseDate, str, int, type Json } from './util';
+import { isRecord, parseDate, queryOf, str, int, type Json } from './util';
 
 export type IapWebStatus = 'granted' | 'already' | 'pending' | 'waitingDeposit' | 'failed' | 'rejected' | 'retryLater';
 
@@ -44,26 +44,6 @@ export interface IapWebReturn {
 const orderNames = ['orderId', 'order_id', 'o', 'paymentId'];
 const keyNames = ['providerKey', 'key', 'paymentKey', 'session_id', 's', 'token', 'tid'];
 
-/** 주소의 쿼리를 읽는다. React Native의 URLSearchParams는 판에 따라 get이 없어 직접 읽는다 */
-function queryOf(url: string): Map<string, string> {
-  const out = new Map<string, string>();
-  const i = url.indexOf('?');
-  if (i < 0) return out;
-  for (const part of (url.slice(i + 1).split('#')[0] ?? '').split('&')) {
-    if (!part) continue;
-    const eq = part.indexOf('=');
-    const dec = (v: string) => {
-      try {
-        return decodeURIComponent(v.replace(/\+/g, ' '));
-      } catch {
-        return v;
-      }
-    };
-    const k = dec(eq < 0 ? part : part.slice(0, eq));
-    if (!out.has(k)) out.set(k, eq < 0 ? '' : dec(part.slice(eq + 1)));
-  }
-  return out;
-}
 
 /** 결제창이 돌아온 주소를 읽는다. 주문 번호가 없으면 null(이 키트의 주소가 아니다) */
 export function iapParseWebReturn(url: string): IapWebReturn | null {

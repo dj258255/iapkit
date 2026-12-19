@@ -428,6 +428,10 @@ func (s *Kit) iapSweep(jobCtx context.Context) (iapSweepResult, error) {
 		n, err := s.iapWebReconcile(ctx, over)
 		res.Payments += n
 		keep(err)
+		// 정기 결제: 거절을 세고, 때가 된 회차를 걸고, 유예가 끝난 구독을 끝낸다
+		n, err = s.iapBillingSweep(ctx, over)
+		res.Payments += n
+		keep(err)
 	}
 	cancel()
 

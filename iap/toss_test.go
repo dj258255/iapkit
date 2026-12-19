@@ -289,3 +289,20 @@ func TestTossPrepareAndOrderLookup(t *testing.T) {
 }
 
 var _ PaymentProvider = (*FakePG)(nil)
+
+// 연결이 끊긴 청구의 오류 문장에 빌링키가 들어가지 않는다(주소에 키가 있다)
+func TestTossBillingKeyNotInErrors(t *testing.T) {
+	tc := NewToss(TossConfig{SecretKey: "test_sk_x", BaseURL: "http://127.0.0.1:1"})
+	_, err := tc.ChargeBillingKey(context.Background(), BillingChargeRequest{Key: "bk_SECRET_VALUE", CustomerRef: "ck_aaaaaaaaaaaaaaaaaaaaaa",
+		OrderID: "b_1", OrderName: "x", Amount: 1000, Currency: "KRW", IdempotencyKey: "renew:a:1:1"})
+	if !errors.Is(err, ErrPaymentUnknown) || strings.Contains(err.Error(), "bk_SECRET_VALUE") {
+		t.Fatalf("오류 %v", err)
+	}
+	err = tc.DeleteBillingKey(context.Background(), "bk_SECRET_VALUE", "ck_aaaaaaaaaaaaaaaaaaaaaa")
+	if err == nil || strings.Contains(err.Error(), "bk_SECRET_VALUE") {
+		t.Fatalf("삭제 오류 %v", err)
+	}
+	if tossLogPath("/v1/billing/authorizations/issue") != "/v1/billing/authorizations/issue" {
+		t.Fatal("발급 경로까지 지웠다")
+	}
+}

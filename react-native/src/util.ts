@@ -41,3 +41,24 @@ export abstract class Observable<S> {
     for (const l of [...this.listeners]) l();
   }
 }
+
+/** 주소의 쿼리를 읽는다. React Native의 URLSearchParams는 판에 따라 get이 없어 직접 읽는다 */
+export function queryOf(url: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const i = url.indexOf('?');
+  if (i < 0) return out;
+  for (const part of (url.slice(i + 1).split('#')[0] ?? '').split('&')) {
+    if (!part) continue;
+    const eq = part.indexOf('=');
+    const dec = (v: string) => {
+      try {
+        return decodeURIComponent(v.replace(/\+/g, ' '));
+      } catch {
+        return v;
+      }
+    };
+    const k = dec(eq < 0 ? part : part.slice(0, eq));
+    if (!out.has(k)) out.set(k, eq < 0 ? '' : dec(part.slice(eq + 1)));
+  }
+  return out;
+}

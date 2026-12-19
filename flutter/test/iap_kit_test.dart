@@ -693,5 +693,77 @@ void main() {
       expect((iapWebStatusOf(e), iapWebErrorText(e)), (IapWebStatus.rejected, IapKit.text('already_entitled')));
       expect(iapWebStatusOf(const IapApiError(409, 'iap_payment_in_progress', '')), IapWebStatus.retryLater);
     });
+
+    test('정기 결제: 등록 창 값을 받고, 돌아오면 카드 등록과 첫 결제를 낸다', () async {
+      reply = (p, b) => switch (p) {
+            '/iap/web/billing/start' => {
+                'customerRef': 'ck_abcdefghijklmnopqrstuv',
+                'params': {'customerKey': 'ck_abcdefghijklmnopqrstuv', 'method': 'CARD'},
+                'productId': 'plus.month',
+                'planId': '',
+                'period': 'month',
+                'amount': 9900,
+                'currency': 'KRW'
+              },
+            _ => {'status': 'granted', 'orderId': 'b_1', 'entitlements': ['plus']},
+          };
+      final s = await IapWebBilling.instance.start(route: 'toss', productId: 'plus.month', termsVersion: '2026-12');
+      expect((s.customerRef, s.params['method'], s.period, s.amount), ('ck_abcdefghijklmnopqrstuv', 'CARD', 'month', 9900));
+      // 남이 연 등록(다른 customerKey)이나 상관없는 주소는 받지 않는다
+      expect(await IapWebBilling.instance.handleReturn(Uri.parse('app://bill/ok?customerKey=ck_other_xxxxxxxxxxxxxxxxx&authKey=a')), isNull);
+      expect(await IapWebBilling.instance.handleReturn(Uri.parse('app://book/1')), isNull);
+      final r = await IapWebBilling.instance.handleReturn(Uri.parse('app://bill/ok?customerKey=ck_abcdefghijklmnopqrstuv&authKey=auth_1'));
+      expect(r!.status, IapWebStatus.granted);
+      expect(EntitlementStore.instance.has('plus'), isTrue);
+      expect(calls.last.$3, {
+        'route': 'toss',
+        'productId': 'plus.month',
+        'customerRef': 'ck_abcdefghijklmnopqrstuv',
+        'params': {'authKey': 'auth_1', 'customerKey': 'ck_abcdefghijklmnopqrstuv'},
+        'termsVersion': '2026-12',
+      });
+      // 한 번 처리한 등록은 다시 받지 않는다
+      expect(await IapWebBilling.instance.handleReturn(Uri.parse('app://bill/ok?customerKey=ck_abcdefghijklmnopqrstuv&authKey=auth_1')), isNull);
+    });
+
+    test('정기 결제: 등록을 취소하면 서버에 내지 않고, 첫 결제 거절은 실패다', () async {
+      reply = (p, b) => p == '/iap/web/billing/start'
+          ? {'customerRef': 'ck_abcdefghijklmnopqrstuv', 'params': <String, String>{}}
+          : throw const IapApiError(402, 'iap_payment_failed', '');
+      await IapWebBilling.instance.start(route: 'toss', productId: 'plus.month', termsVersion: '1');
+      final n = calls.length;
+      final c = await IapWebBilling.instance.handleReturn(Uri.parse('app://bill/fail?code=USER_CANCEL&message=x'));
+      expect((c!.status, calls.length), (IapWebStatus.failed, n));
+      await IapWebBilling.instance.start(route: 'toss', productId: 'plus.month', termsVersion: '1');
+      final f = await IapWebBilling.instance.handleReturn(Uri.parse('app://bill/ok?customerKey=ck_abcdefghijklmnopqrstuv&authKey=a'));
+      expect((f!.status, f.message), (IapWebStatus.failed, IapKit.text('not_paid')));
+    });
+
+    test('정기 결제: 카드 · 구독 목록, 해지 · 해지 취소 · 카드 삭제', () async {
+      reply = (p, b) => switch (p) {
+            '/iap/web/billing' => {
+                'cards': [
+                  {'id': 7, 'route': 'toss', 'cardLast4': '1234', 'cardIssuer': '61', 'inUse': true, 'createdAt': '2026-12-19T01:00:00Z'}
+                ],
+                'subscriptions': [
+                  {'route': 'toss', 'originalId': 'ws_1', 'productId': 'plus.month', 'state': 'paid', 'expiresAt': '2027-01-19T01:00:00Z',
+                    'graceUntil': null, 'autoRenew': true, 'nextChargeAt': '2027-01-18T01:00:00Z', 'cardId': 7}
+                ],
+              },
+            '/iap/web/billing/cancel' => {'originalId': 'ws_1', 'autoRenew': false, 'expiresAt': '2027-01-19T01:00:00Z'},
+            _ => null,
+          };
+      final l = await IapWebBilling.instance.list();
+      expect((l.cards.single.id, l.cards.single.last4, l.cards.single.inUse), (7, '1234', true));
+      final sub = l.subscriptions.single;
+      expect((sub.originalId, sub.autoRenew, sub.inGrace, sub.cardId), ('ws_1', true, false, 7));
+      expect(await IapWebBilling.instance.cancel('ws_1'), DateTime.utc(2027, 1, 19, 1));
+      expect(calls.last.$3, {'originalId': 'ws_1'});
+      await IapWebBilling.instance.deleteCard(7);
+      expect((calls.last.$1, calls.last.$2), ('DELETE', '/iap/web/billing/cards/7'));
+      final w = await IapWebBilling.instance.subscribeWithCard(route: 'toss', productId: 'plus.month', cardId: 7, termsVersion: '1');
+      expect(w.status, IapWebStatus.pending); // 202(본문 없음): 결과를 아직 모른다
+      expect(calls.last.$3, {'route': 'toss', 'productId': 'plus.month', 'billingKeyId': 7, 'termsVersion': '1'});
+    });
   });
 }

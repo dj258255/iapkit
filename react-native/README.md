@@ -137,6 +137,17 @@ await iap.webPay.resume();
 - 결과 `status`: `granted`, `already`, `pending`, `waitingDeposit`, `failed`, `rejected`, `retryLater`. 문구는 `message`
 - 주소 쿼리는 직접 읽는다(React Native의 `URLSearchParams`는 판에 따라 `get`이 없다)
 
+정기 결제(빌링키)는 `iap.webBilling`이다. Flutter판의 "정기 결제" 절과 같다.
+
+```ts
+const s = await iap.webBilling.start({ route: 'toss', productId: 'plus.month', termsVersion: '2026-12' });
+// s.params로 토스 카드 등록 창을 연다. 돌아오면
+const r = await iap.webBilling.handleReturn(url);
+// 구독 관리 화면
+const { cards, subscriptions } = await iap.webBilling.list();
+await iap.webBilling.cancel(subscriptions[0]!.originalId);
+```
+
 ### 고지와 구매 내역
 
 - `iap.fetchNotices()`: 로그인 안 함·예전 서버(404)는 null, 그 밖의 실패는 `IapNoticesUnavailable`

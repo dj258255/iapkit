@@ -27,6 +27,10 @@ type Kit struct {
 	// Payments는 스토어 밖 결제 공급자(PG)다(spec.md 16장, PaymentsFromEnv). 경로 이름이 스토어와 겹치면 안 된다.
 	// 쓰려면 Migrate에 ModuleWebPayments를 켠다. New 뒤, Routes·StartWorker 전에 채운다
 	Payments map[iap.Route]iap.PaymentProvider
+	// BillingKeys는 빌링키를 잠그는 AES-256 키(키 ID → 32바이트), BillingKeyID는 지금 잠그는 키다(BillingKeysFromEnv).
+	// 비어 있으면 정기 결제(/iap/web/billing/*)를 열지 않는다. 키를 바꾸는 동안 옛 키를 남겨 둔다
+	BillingKeys  map[string][]byte
+	BillingKeyID string
 	// SalesPaused는 새 판매만 막는 스위치다(IAP_SALES_PAUSED). 켜면 GET /iap/me가 sales:false를 주고 결제 의도를 409 iap_sales_paused로 거절한다.
 	// 이미 스토어에서 결제한 거래의 제출, 알림, 갱신, 환불, 정기 대조는 그대로 한다(제출을 거절하면 돈만 내고 못 받는 사람이 생긴다)
 	SalesPaused bool

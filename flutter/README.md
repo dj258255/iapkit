@@ -108,6 +108,24 @@ await IapWebPay.instance.resume();
 - 같은 권한을 앱 안 결제와 웹 결제로 두 번 사지 않게: 서버가 `409 iap_already_entitled`로 막으면 `already_entitled` 문구를 보인다. 결제 화면에서 `EntitlementStore.instance.has(...)`로 미리 감추는 것도 앱이 한다
 - 로그아웃·계정 전환 때 `IapWebPay.instance.clear()`
 
+### 정기 결제(빌링키)
+
+서버에 `IAP_BILLING_KEYS`와 빌링키를 다루는 PG(지금은 토스)가 있을 때 쓴다([`docs/spec.md` 16.6](../docs/spec.md#166-정기-결제빌링키-state_owner--library)). 카드 등록 창을 여는 일은 앱이 한다(토스 SDK `requestBillingAuth`).
+
+```dart
+// 1. 약관(금액, 주기, 자동 갱신, 해지하는 곳)을 보인 뒤
+final s = await IapWebBilling.instance.start(route: 'toss', productId: 'shelf.plus.month', termsVersion: '2026-12');
+// 2. 카드 등록 창을 s.params(customerKey, method)로 연다. successUrl · failUrl은 앱의 돌아올 주소
+// 3. 돌아온 주소(customerKey · authKey, 실패면 code)를 넘긴다. 카드를 등록하고 첫 회차를 결제한다
+final r = await IapWebBilling.instance.handleReturn(uri);
+// 등록한 카드로 다시 구독: subscribeWithCard(route:, productId:, cardId:, termsVersion:)
+```
+
+- 결과는 웹 결제와 같은 `IapWebResult`다. 첫 회차가 거절되면 `failed`이고 구독은 열리지 않는다
+- 웹 구독은 애플·구글 구독 관리 화면에 보이지 않는다. "구독 관리"에 `list()`(카드와 웹 구독)를 함께 보이고 해지 단추(`cancel(originalId)`, 만료일까지 이용), 해지 취소(`resume`), 카드 삭제(`deleteCard(id)`, 쓰는 중이면 `409 iap_billing_in_use`)를 둔다
+- `IapWebSubscription.inGrace`면 결제가 실패해 유예 중이다. 카드를 바꾸라고 안내한다(새 카드로 `start` → 등록)
+- 법이 따로 정한 고지(무료 체험 → 유료 전환, 가격 인상)나 청약 철회 신청은 `consent(kind:, version:)`로 증적을 남긴다
+
 ## 고지와 구매 내역
 
 거래 고지(L7, L11), 구매 내역(L17), 갱신 전 고지(L9)는 법이 요구한다. 앱마다 다시 짜다 빠뜨리지 않게 데이터와 판단은 키트가 맡는다.
