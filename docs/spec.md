@@ -1279,7 +1279,11 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 
 ### 16.7 취소·부분 취소
 
-- 운영자: `POST /admin/iap/web/payments/{id}/cancel` `{amount?, reason}`. 금액이 없으면 남은 전액. 멱등 키 `cancel:<payment_id>:<요청 번호>`
+- 운영자: `POST /admin/iap/web/payments/{id}/cancel` `{amount?, reason}`. `amount`는 최소 단위 정수, 없으면 남은 전액. 사유는 200자까지 필수
+  - 멱등 키 `cancel:<payment_id>:<지금까지 취소한 금액>:<이번 금액>`. 같은 단추를 두 번 눌러도(앞 요청의 결과를 몰라도) 같은 키라 한 번만 나간다. 앞 취소가 반영된 뒤의 새 부분 취소는 새 키다
+  - `paid`·`partial_canceled`만 취소한다(`409 iap_not_cancelable`). 남은 금액보다 많으면 `400 iap_cancel_over_balance`. 공급자가 거절하면 `422 iap_cancel_rejected`, 결과를 모르면 `502 iap_provider_unavailable`(다시 눌러도 된다)
+  - 취소 기록(`iap_payment_cancels`)의 `requested_by`는 `admin` 또는 `admin:<이름>`, `reason`은 운영자가 적은 사유다
+  - 목록 `GET /admin/iap/web/payments`(`?user&state&route&order&before`, 최근 것부터 100건, `next`), 한 건 `GET /admin/iap/web/payments/{id}`(취소 기록 포함)
 - 공급자 쪽에서 취소된 것(공급자 관리 화면, 가상 계좌 환불)은 웹훅·대조가 다시 조회해 반영한다
 - 권한
   - 전액 취소(`canceled_amount = amount`): 원장 줄 `state='revoked'`(5.5). 이벤트 `refund`. 구독 회차면 그 구독도 스토어 환불과 같이 회수(9장)

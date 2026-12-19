@@ -185,6 +185,9 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `POST /iap/notifications/apple` | 애플 알림 수신(스토어가 부른다) |
 | `POST /iap/notifications/google` | 구글 알림 수신(Pub/Sub 푸시) |
 | `POST /iap/web/checkout` | 스토어 밖 결제창 열기(web 모듈). 요청 `{route, productId, target?, currency?, method?}`, 응답 `{orderId, amount, currency, orderName, expiresAt, checkout?}`. `checkout`은 공급자가 서버에서 결제창을 준비할 때(`iap.Preparer`)의 `{providerKey?, url?, params?}`다. `method`(`card` 등)를 주면 그 수단으로 바로 연다. 금액은 서버의 웹 가격표(`iap_web_prices`)에서 정한다. 앱은 이 값으로 공급자 결제창을 띄운다([`spec.md` 16.5](spec.md#165-한-번-결제-흐름)) |
+| `GET /admin/iap/web/payments` | 스토어 밖 결제 목록(운영자). `?user&state&route&order&before`, 최근 것부터 100건 |
+| `GET /admin/iap/web/payments/{id}` | 결제 한 건과 취소 기록(운영자) |
+| `POST /admin/iap/web/payments/{id}/cancel` | 취소·부분 취소(운영자). `{amount?, reason}`. 전액이면 원장 줄을 회수한다. 결과를 모르면 502이고 다시 눌러도 한 번만 나간다([`spec.md` 16.7](spec.md#167-취소부분-취소)) |
 | `POST /iap/web/confirm` | 결제창에서 돌아온 결제의 승인. 요청 `{route, orderId, providerKey?, amount?, params?}`(`params`는 결제창이 돌려준 그 밖의 값, 저장하지 않음), 응답은 `/iap/purchases`와 같은 모양(`status: granted\|already`) 또는 202(`pending`, `waiting_deposit`). 오류 `402 iap_payment_failed`, `409 iap_amount_mismatch`·`iap_order_closed`·`iap_payment_in_progress` |
 | `POST /iap/notifications/{pg}` | PG 웹훅 수신(예: `toss`). 본문은 다시 조회하라는 신호로만 쓴다 |
 | `GET /admin/iap/stats` | 운영자 통계(`Kit.Admin`) |
