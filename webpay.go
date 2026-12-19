@@ -128,6 +128,7 @@ func (s *Kit) routeWebPay(m *http.ServeMux) {
 	}
 	m.HandleFunc("POST /iap/web/checkout", s.wrap(s.needs(ModuleWebPayments, s.iapWebCheckout)))
 	m.HandleFunc("POST /iap/web/confirm", s.wrap(s.needs(ModuleWebPayments, s.iapWebConfirm)))
+	s.routeWebPayAdmin(m)
 	for route := range s.Payments {
 		if s.IAP[route] != nil {
 			continue // 스토어와 같은 경로 이름은 쓰지 않는다(New가 경보를 낸다)

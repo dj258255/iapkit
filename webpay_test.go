@@ -756,3 +756,68 @@ func TestWebPayWebhookAckBody(t *testing.T) {
 		}
 	}
 }
+
+func TestWebPayAdminCancel(t *testing.T) {
+	w := newWebEnv(t)
+	t.Setenv("ADMIN_TOKEN", "pay-admin")
+	token, _ := w.user()
+	order, key := w.open(token, 2026)
+	if code, body := w.confirm(token, order, key, 4900); code != 200 {
+		t.Fatalf("confirm %d %v", code, body)
+	}
+	var id int64
+	if err := w.db.QueryRow(w.ctx, `SELECT id FROM iap_payments WHERE order_id=$1`, order).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/admin/iap/web/payments/%d", id)
+	if code, _ := w.grantCall("POST", path+"/cancel", "", map[string]any{"reason": "x"}); code != 404 {
+		t.Fatalf("운영자 아님 %d", code)
+	}
+	if code, _ := w.grantCall("POST", path+"/cancel", "pay-admin", map[string]any{"amount": 1000}); code != 400 {
+		t.Fatalf("사유 없음 %d", code)
+	}
+	if code, _ := w.grantCall("POST", path+"/cancel", "pay-admin", map[string]any{"amount": 5000, "reason": "x"}); code != 400 {
+		t.Fatalf("남은 금액 넘김 %d", code)
+	}
+	// 부분 취소: 금액만 줄고 권한·수량은 그대로
+	code, body := w.grantCall("POST", path+"/cancel", "pay-admin", map[string]any{"amount": 1000, "reason": "배송 지연 보상"})
+	if code != 200 {
+		t.Fatalf("부분 취소 %d %v", code, body)
+	}
+	if st, _, canceled := w.payState(order); st != "partial_canceled" || canceled != 1000 {
+		t.Fatalf("부분 취소 뒤 %s %d", st, canceled)
+	}
+	cancels := body["cancels"].([]any)
+	if len(cancels) != 1 || cancels[0].(map[string]any)["requested_by"] != "admin" || cancels[0].(map[string]any)["reason"] != "배송 지연 보상" {
+		t.Fatalf("취소 기록 %v", cancels)
+	}
+	var ledger string
+	if err := w.db.QueryRow(w.ctx, `SELECT state FROM iap_purchases WHERE route='toss' AND transaction_id=$1`, key).Scan(&ledger); err != nil || ledger != "paid" {
+		t.Fatalf("부분 취소 뒤 원장 %s %v", ledger, err)
+	}
+	// 남은 전액: 원장 회수
+	if code, body := w.grantCall("POST", path+"/cancel", "pay-admin", map[string]any{"reason": "고객 요청"}); code != 200 {
+		t.Fatalf("전액 취소 %d %v", code, body)
+	}
+	if st, _, canceled := w.payState(order); st != "canceled" || canceled != 4900 {
+		t.Fatalf("전액 취소 뒤 %s %d", st, canceled)
+	}
+	if err := w.db.QueryRow(w.ctx, `SELECT state FROM iap_purchases WHERE route='toss' AND transaction_id=$1`, key).Scan(&ledger); err != nil || ledger != "revoked" {
+		t.Fatalf("전액 취소 뒤 원장 %s %v", ledger, err)
+	}
+	if code, _ := w.grantCall("POST", path+"/cancel", "pay-admin", map[string]any{"reason": "또"}); code != 409 {
+		t.Fatalf("다 취소된 결제 %d", code)
+	}
+	// 목록과 한 건
+	code, list := w.grantCall("GET", "/admin/iap/web/payments?order="+order, "pay-admin", nil)
+	if code != 200 || len(list["payments"].([]any)) != 1 {
+		t.Fatalf("목록 %d %v", code, list)
+	}
+	code, one := w.grantCall("GET", path, "pay-admin", nil)
+	if code != 200 || len(one["cancels"].([]any)) != 2 || one["payment"].(map[string]any)["state"] != "canceled" {
+		t.Fatalf("한 건 %d %v", code, one)
+	}
+	if code, _ := w.grantCall("GET", "/admin/iap/web/payments/999999999", "pay-admin", nil); code != 404 {
+		t.Fatalf("없는 결제 %d", code)
+	}
+}
