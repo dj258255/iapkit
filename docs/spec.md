@@ -1421,6 +1421,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | Stripe `stripe` | Checkout Session ID(`cs_…`) | 세션 만들기, `url`로 보냄 | 조회(`payment_status=paid`) | `Idempotency-Key` | `Stripe-Signature`(선택) | 최소 단위 정수(3자리 통화는 끝자리 0) |
 | PayPal `paypal` | PayPal 주문 ID | 주문 만들기, 승인 `url`로 보냄 | 승인된 주문만 capture(`NeedsConfirm`) | `PayPal-Request-Id` | 검증 API(선택, 실패하면 401로 다시 받음) | 10진 글자. KRW 없음 |
 | 나이스페이 `nicepay` | `tid`(인증 뒤 생김) | 부르지 않음. SDK 값(`clientId`, `orderId`, `amount`, `method`, `returnUrl`) | 인증 서명 확인 뒤 `POST /v1/payments/{tid}`. 다시 부르면 조회만. 키 없는 결과 모름은 주문 번호(오늘·어제 KST)로 조회 | 없음. 취소는 요청마다 고유한 `orderId` | 본문 `signature`(필수), 답은 `OK` | KRW |
+| KG이니시스 `inicis` | `tid`(승인 뒤에야 생김, 확인 요청의 `providerKey`는 비움) | 부르지 않음. 서명한 결제창 값(`mid`, `oid`, `price`, `timestamp`, `signature`, `verification`, `mKey` 등)과 스크립트 주소 `stdjsUrl` | 인증 결과(`resultCode`, `authToken`, `authUrl`, `netCancelUrl`, `idc_name`)로 `authUrl`에 승인. 주소는 `{fc,ks,stg}stdpay.inicis.com`(https, `idc_name`과 같은 센터)만 받는다. 결과 모름과 금액·주문 불일치는 망취소(`netCancelUrl`), 키 없는 결과 모름은 INIAPI 조회(`oid`) | 없음. 취소는 먼저 조회해 남은 금액을 보고, 결과를 모르면 다시 조회해 줄었는지로 판단 | 가상 계좌 입금 통보는 서명이 없다(본문을 믿지 않고 조회, 보낸 IP는 앞단에서 확인). 답은 `OK` | KRW |
 
 - 웹훅이 우리 결제 키가 아닌 번호를 가리키면(Stripe 환불·분쟁의 PaymentIntent, PayPal capture) 그 번호로 공급자에 물어 주문을 찾는다
 - 키 오류(401·403)는 결과 모름으로 둔다. 우리 설정 실수라 고칠 때까지 같은 답이고, 실패로 닫으면 결제된 돈을 놓친다

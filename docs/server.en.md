@@ -166,6 +166,10 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `IAP_NICEPAY_CLIENT_KEY`, `IAP_NICEPAY_SECRET_KEY` | NICE Payments Start API keys. Route `nicepay`. KRW only |
 | `IAP_NICEPAY_SANDBOX` | When `true`, sandbox (`sandbox-api.nicepay.co.kr`, the keys differ from production) |
 | `IAP_NICEPAY_RETURN_URL` | The URL the checkout authentication result is POSTed to. That page passes `tid` as `providerKey` and `authToken`, `signature`, `authResultCode` as `params` to confirm |
+| `IAP_INICIS_MID`, `IAP_INICIS_SIGN_KEY` | KG INICIS standard payment (INIStdPay) merchant ID and web payment Sign Key (merchant admin > contract info > KEY info). Route `inicis`. KRW only |
+| `IAP_INICIS_API_KEY`, `IAP_INICIS_CLIENT_IP` | INIAPI key and this server's IP (as registered with INICIS). Cancel and lookup (reconciliation) need them |
+| `IAP_INICIS_SANDBOX` | When `true`, only the staging payment center (`stgstdpay.inicis.com`) is accepted. Otherwise only the production centers (`fcstdpay`, `ksstdpay`) |
+| `IAP_INICIS_RETURN_URL`, `IAP_INICIS_CLOSE_URL` | The URL the checkout authentication result (`resultCode`, `authToken`, `authUrl`, `netCancelUrl`, `idc_name`) is POSTed to, and the close URL (optional). That page leaves `providerKey` empty and passes these values as `params` to confirm. Register the virtual account deposit notice URL in the INICIS merchant admin and accept only the sender IPs (`203.238.37.15`, `183.109.71.153`) at the edge |
 | `IAP_BILLING_KEYS` | The AES-256 keys that encrypt recurring payments (billing keys). `keyID:base64(32 bytes)` joined by commas, and the first one is the key currently used to encrypt (`BillingKeysFromEnv` → `Kit.BillingKeys`, `Kit.BillingKeyID`). When rotating keys, put the new key first and leave the old key behind it. If empty, recurring payments are off (`404 iap_billing_off`). If the key is lost, the stored billing keys cannot be used, so keep it separately in a secret store |
 | `IAP_RENEWAL_NOTICE_DAYS` | How many days ahead to write the upcoming-renewal notice for annual subscriptions (2 to 60, default 14) |
 
