@@ -96,6 +96,8 @@ export interface RnIapModule {
   deepLinkToSubscriptions?: (args?: { skuAndroid?: string | null; packageNameAndroid?: string | null } | null) => Promise<unknown>;
   /** 열거형. UserCancelled의 값은 'user-cancelled' */
   ErrorCode?: { UserCancelled?: string; AlreadyOwned?: string };
+  /** 스토어 계정의 나라(있는 판만). 없으면 키트는 나라를 모르는 채로 둔다 */
+  getStorefront?(): Promise<string | null | undefined>;
 }
 
 export interface ReactNativeIapOptions {
@@ -253,6 +255,10 @@ export function createReactNativeIapAdapter(iap: RnIapModule, options: ReactNati
       // 애플: showManageSubscriptionsIOS(iOS 15 이상). 구글: deepLinkToSubscriptions({skuAndroid}). 실기기에서 확인 필요
       if (apple) await iap.showManageSubscriptionsIOS?.();
       else await iap.deepLinkToSubscriptions?.({ skuAndroid: productId, ...(options.androidPackageName ? { packageNameAndroid: options.androidPackageName } : {}) });
+    },
+
+    async countryCode() {
+      return (await iap.getStorefront?.()) ?? '';
     },
   };
 }

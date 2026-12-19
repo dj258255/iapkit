@@ -1,4 +1,5 @@
 // 결제 키트 시험: 특정 앱 없이, 대상이 없는 앱(계정 전체에 붙는 상품)으로 돈다.
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:iap_kit/iap_kit.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
@@ -778,6 +779,64 @@ void main() {
       final w = await IapWebBilling.instance.subscribeWithCard(route: 'toss', productId: 'plus.month', cardId: 7, termsVersion: '1');
       expect(w.status, IapWebStatus.pending); // 202(본문 없음): 결과를 아직 모른다
       expect(calls.last.$3, {'route': 'toss', 'productId': 'plus.month', 'billingKeyId': 7, 'termsVersion': '1'});
+    });
+  });
+
+  group('결제 경로 훅', () {
+    setUp(() {
+      EntitlementStore.instance.apply({
+        'routes': ['apple', 'google'],
+        'web': [
+          {'route': 'stripe', 'productId': 'plus.year', 'currency': 'EUR', 'amount': 4999},
+          {'route': 'toss', 'productId': 'plus.year', 'currency': 'KRW', 'amount': 49000},
+        ],
+      }, save: false);
+      IapPayments.instance.storefront = () async => 'deu';
+    });
+    tearDown(() {
+      IapPayments.instance.chooser = null;
+      debugDefaultTargetPlatformOverride = null;
+    });
+
+    test('판단 함수가 없으면 늘 앱 안 결제', () async {
+      expect((await IapPayments.instance.choose('plus.year')).isStore, isTrue);
+    });
+
+    test('판단 함수에 플랫폼 · 나라 · 웹 금액을 넘기고, 고른 PG의 금액을 붙여 돌려준다', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      IapPaymentContext? seen;
+      IapPayments.instance.chooser = (c) {
+        seen = c;
+        return c.storefront == 'DEU' ? const IapPaymentChoice.appleExternal('stripe') : const IapPaymentChoice.store();
+      };
+      final got = await IapPayments.instance.choose('plus.year');
+      expect((seen!.platform, seen!.storefront, seen!.webOffers.length), ('ios', 'DEU', 2));
+      expect((got.path, got.route, got.offer!.amount, got.offer!.currency), (IapPaymentPath.appleExternal, 'stripe', 4999, 'EUR'));
+    });
+
+    test('고를 수 없는 답은 앱 안 결제로 돌린다', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      IapPayments.instance.chooser = (c) => const IapPaymentChoice.appleExternal('stripe'); // Android에서 애플 외부 구매
+      expect((await IapPayments.instance.choose('plus.year')).isStore, isTrue);
+      IapPayments.instance.chooser = (c) => const IapPaymentChoice.googleExternal('paypal'); // 웹으로 팔지 않는 PG
+      expect((await IapPayments.instance.choose('plus.year')).isStore, isTrue);
+      IapPayments.instance.chooser = (c) => const IapPaymentChoice.web('toss');
+      expect((await IapPayments.instance.choose('other.item')).isStore, isTrue); // 웹으로 팔지 않는 상품
+      final ok = await IapPayments.instance.choose('plus.year');
+      expect((ok.path, ok.offer!.amount), (IapPaymentPath.web, 49000));
+    });
+
+    test('스토어 나라를 못 읽어도 묻는다. /iap/me에 web이 없으면 웹 금액을 비운다', () async {
+      IapPayments.instance.storefront = () async => throw Exception('offline');
+      String? country;
+      IapPayments.instance.chooser = (c) {
+        country = c.storefront;
+        return const IapPaymentChoice.store();
+      };
+      await IapPayments.instance.choose('plus.year');
+      expect(country, '');
+      EntitlementStore.instance.apply({'routes': ['apple']}, save: false);
+      expect(EntitlementStore.instance.webOffers, isEmpty);
     });
   });
 }
