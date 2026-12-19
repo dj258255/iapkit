@@ -337,10 +337,11 @@ func TestEventsReverseCommit(t *testing.T) {
 	if err := t1.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "경우 1의 T1이 보임", func() bool {
+	// 둘 다 기다린다: 같은 DB를 쓰는 다른 트랜잭션(CI의 다른 패키지 시험)이 T1과 T2 사이 번호로 열려 있으면 T2는 그것이 끝난 뒤에 보인다
+	eventually(t, "경우 1의 T1·T2가 보임", func() bool {
 		more, next := e.pullAll(cur)
 		got, cur = append(got, more...), next
-		return seen(got, "rc1-a-"+stamp)
+		return seen(got, "rc1-a-"+stamp) && seen(got, "rc1-b-"+stamp)
 	})
 	if !seen(got, "rc1-b-"+stamp) {
 		t.Fatalf("경우 1에서 빠짐: %v", got)
@@ -363,10 +364,10 @@ func TestEventsReverseCommit(t *testing.T) {
 	if err := t1.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "경우 2의 T1이 보임", func() bool {
+	eventually(t, "경우 2의 T1·T2가 보임", func() bool {
 		more, next := e.pullAll(cur)
 		got, cur = append(got, more...), next
-		return seen(got, "rc2-a-"+stamp)
+		return seen(got, "rc2-a-"+stamp) && seen(got, "rc2-b-"+stamp)
 	})
 	if !seen(got, "rc2-b-"+stamp) {
 		t.Fatalf("경우 2에서 빠짐: %v", got)

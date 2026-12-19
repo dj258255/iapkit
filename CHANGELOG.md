@@ -47,6 +47,13 @@
   - 확인·웹훅·대조가 같은 전이 함수를 쓴다. 결과 모름은 대조가 같은 멱등 키로 승인을 다시 부른다. 상한 넘김·결제 중 탈퇴는 주지 않고 자동 취소
   - `Kit.Enabled()`는 PG만 켜도 true다
   - 깨지는 변경: 없음
+- 여러 PG를 받는 흐름. **DB 변경 없음**
+  - `iap.Preparer`(checkout 때 세션·주문·결제창 서명을 만드는 공급자), `iap.OrderLookup`(주문 번호 조회), `iap.CheckoutRequest`, `iap.Checkout`, `ConfirmRequest.Params`, `Payment.NeedsConfirm`, 수단 상수(`MethodCard` 등), `ErrUnsupportedMethod`
+  - checkout: `method`(카드 바로 열기 등), 응답 `checkout {providerKey?, url?, params?}`. 실패하면 줄을 닫고 결과 모름이면 `502 iap_provider_unavailable`
+  - confirm: `providerKey`·`amount`가 선택이 되고 `params`를 받는다(저장하지 않음)
+  - 버린 세션은 원래 기한 뒤 대조가 한 번 더 묻는다(옛 창에서 결제가 끝났으면 준다). 결제자가 승인만 해 둔 결제는 웹훅·대조가 승인을 부른다. 키 없는 결과 모름은 주문 번호로 묻는다
+  - 토스: `Prepare`(수단 → SDK `method`), `GetByOrder`. 빈 결제 키 승인은 거절
+  - 깨지는 변경: 없음(`PaymentProvider` 인터페이스는 그대로다. 새 기능은 따로 된 인터페이스다)
 - 요청 ID(#102). **DB 변경: `018_event_request_id`**(`iap_events.request_id`, 트리거 함수 `iap_event` 교체)
   - `X-Request-Id`를 받고(없으면 `traceparent`의 trace-id, 그것도 없으면 새로) 응답 헤더로 돌려준다. 키트 경로와 단독 서버 전체
   - 키트가 여는 트랜잭션에 심어 이벤트 `requestId`로 싣는다. 웹훅 본문, Kafka 헤더 `request-id`에도 간다

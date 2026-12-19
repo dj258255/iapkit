@@ -1243,20 +1243,26 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 
 ### 16.5 한 번 결제 흐름
 
-1. `POST /iap/web/checkout` `{route, productId, target?, currency?}`(로그인 필요)
+1. `POST /iap/web/checkout` `{route, productId, target?, currency?, method?}`(로그인 필요)
    - 서버가 웹 가격표(`iap_web_prices`, `(route, product_id, currency)` → 금액)에서 금액을 정하고 `iap_payments`에 `pending` 줄을 넣는다. 수량은 상품의 `units`다. 가격의 통화가 여럿이면 `currency`가 있어야 한다
-   - 응답 `{orderId, amount, currency, orderName, expiresAt}`. `orderName`의 기본은 상품 ID다(결제창에 보일 이름은 앱이 바꿔도 된다. 승인에서 대조하지 않는다). 공급자가 결제창을 서버에서 만들어야 하면(Stripe, PayPal) 그 정보를 `checkout`에 더 싣는다
-   - 같은 상품·대상에 승인 전(결제 키 없음) 결제가 있으면 그 줄을 `expired`로 닫고 새로 연다(돈은 승인 전이라 나가지 않았다). 승인을 불렀으면(`unknown`) `409 iap_payment_in_progress`
+   - 응답 `{orderId, amount, currency, orderName, expiresAt, checkout?}`. `orderName`의 기본은 상품 ID다(결제창에 보일 이름은 앱이 바꿔도 된다. 승인에서 대조하지 않는다)
+   - 공급자가 `iap.Preparer`면(Stripe Checkout Session, PayPal 주문, PortOne, 이니시스 결제창 서명 등) 줄을 넣고 커밋한 뒤 `Prepare`를 부른다. 응답의 `checkout`은 `{providerKey?, url?, params?, expiresAt?}`다. 세션 키를 받으면 줄의 `provider_key`에 적는다. 공급자의 세션 기한은 우리 기한(`expiresAt`)에 맞춘다. `Prepare`가 실패하면 그 줄을 `expired`로 닫는다(결제 키가 없어 돈이 나갈 길이 없다). 결과 모름이면 `502 iap_provider_unavailable`
+   - `method`는 결제창에서 바로 열 수단이다(`card`, `transfer`, `virtual_account`, `easy_pay`, `mobile`). 비우면 공급자 화면에서 고른다. 그 공급자가 열 수 없는 수단이면 400. 카드 번호는 서버로 받지 않는다(16.17)
+   - 같은 상품·대상에 승인 전 결제(`pending`)가 있으면 그 줄을 `expired`로 닫고 새로 연다. 결제 키가 없으면 돈이 나갈 길이 없다. `Prepare`가 만든 세션 키가 있으면 옛 결제창에서 결제가 끝날 수 있으므로 원래 기한 5분 뒤에 대조가 한 번 더 묻는다(끝나 있으면 늦은 결제로 준다, 16.9). 승인을 불렀으면(`unknown`) `409 iap_payment_in_progress`
    - 오류: 상품이 없거나 웹 가격이 없으면 `422 iap_unknown_product`, 상한이 차면 `409 iap_cap_full`, 판매 중지면 `409 iap_sales_paused`, 제출 횟수 제한(2.4). 구독 상품은 정기 결제(16.6)에서 연다. 이미 가진 권한 확인(`409 iap_already_entitled`, 16.10)은 구독과 함께 넣는다
-2. 앱이 결제창을 띄운다. 결제가 끝나면 공급자가 앱의 돌아올 주소로 보낸다(토스: `paymentKey`, `orderId`, `amount`)
-3. `POST /iap/web/confirm` `{route, orderId, providerKey, amount}`(로그인 필요)
+2. 앱이 결제창을 띄운다. 결제가 끝나면 공급자가 앱의 돌아올 주소로 보낸다(토스: `paymentKey`, `orderId`, `amount`). 돌아올 주소는 공급자 설정에 둔다. 앱이 보낸 주소로 보내지 않는다
+3. `POST /iap/web/confirm` `{route, orderId, providerKey?, amount?, params?}`(로그인 필요)
    - 주문 번호의 주인이 이 사용자가 아니면 `404`
-   - `amount`는 공급자가 돌려준 값 그대로다(원 정수, 소수 통화는 `"10.50"`도 된다). 저장한 금액과 다르면 승인을 부르지 않고 `conflicted`, `409 iap_amount_mismatch`
+   - `providerKey`: 결제창이 준 결제 키. `Prepare`가 만든 키가 있으면 비워도 된다. 승인 뒤에야 키가 생기는 PG(이니시스 `tid`, KCP `tno`)도 비운다
+   - `amount`: 공급자가 돌려준 값 그대로다(원 정수, 소수 통화는 `"10.50"`도 된다). 보내면 저장한 금액과 먼저 맞춰 보고, 다르면 승인을 부르지 않고 `conflicted`, `409 iap_amount_mismatch`. 보내지 않아도 승인 뒤 공급자가 준 금액을 다시 맞춘다(16.4 불일치)
+   - `params`: 결제창이 돌려준 그 밖의 값(이니시스 `authToken`·`authUrl`, KCP `enc_data`·`enc_info`, PortOne `paymentToken` 등). 16개, 값 4096자까지. 저장하지 않는다. 어댑터는 쓰는 키만 꺼내고, 주소 값은 그 PG의 도메인인지 확인한다(SSRF)
    - 부르기 전에 줄을 `unknown`으로 바꾸고 결제 키를 적는다(호출 도중 서버가 죽어도 대조가 닫는다). 다른 주문에 쓴 결제 키면 400
    - 승인을 부른다. 멱등 키는 `confirm:<order_id>`(16.13). 거절이면 공급자에 한 번 더 물어 확정한다(앞 호출이 승인됐는데 이번 답만 거절인 경우)
    - 결과: `paid`면 지급하고 `/iap/purchases`와 같은 모양으로 응답한다(`status: granted`). `waiting_deposit`이면 `202 {status: "waiting_deposit", depositDue}`. 시간 초과면 `unknown`으로 두고 `202 {status: "pending"}`(앱은 `/iap/me`를 다시 읽는다). 거절이면 `failed`, `402 iap_payment_failed`
    - 이미 `paid`인 주문을 다시 confirm하면 승인을 부르지 않고 같은 응답(`status: already`)
 4. 웹훅과 대조 작업도 같은 결제를 볼 수 있다. 누가 먼저 오든 한 번만 지급한다(16.4 전이, 5.5 유일 키)
+   - 결제자가 결제창에서 승인만 하고 돈은 우리 승인에서 나가는 PG(PayPal: 승인 뒤 capture)는 조회 결과에 `NeedsConfirm`을 싣는다. 앱이 돌아오지 못했어도 웹훅·대조가 이것을 보면 승인을 부른다
+   - 결제창 안에서 결제가 끝나는 PG(Stripe Checkout, PortOne 자동 승인)는 `Confirm`이 조회만 한다. 아직 결제 전이면 `unknown`으로 두고 대조가 이어서 본다
 
 ### 16.6 정기 결제(빌링키, `state_owner = library`)
 
@@ -1289,9 +1295,10 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 
 ### 16.9 대조와 결과 모르는 호출 닫기
 
-- 정기 작업(9장 정기 대조와 같은 잠금)이 `check_after`가 지난 `pending`·`unknown`·`waiting_deposit` 결제를 `id` 순으로 100건씩 공급자에 다시 묻는다. `unknown`은 조회 대신 같은 멱등 키로 승인을 다시 부른다(처리됐으면 같은 답, 안 됐으면 지금 처리). 결제 키가 없는 `pending`(승인을 부른 적 없음)은 공급자를 부르지 않고 기한이 지나면 `expired`로 닫는다. 간격: 결과 모름은 1분에서 시작해 최대 1시간, 입금 대기는 1시간(입금 기한이 더 이르면 기한 5분 뒤). 결과 모름은 24시간 안에 닫히지 않으면 경보를 내고 `expired`로 둔다. 어댑터가 수단마다 `check_after` 간격을 정한다(카드 승인 결과 모름 1분, 가상 계좌 1시간 등)
+- 정기 작업(9장 정기 대조와 같은 잠금)이 `check_after`가 지난 `pending`·`unknown`·`waiting_deposit` 결제를 `id` 순으로 100건씩 공급자에 다시 묻는다. `unknown`은 조회 대신 같은 멱등 키로 승인을 다시 부른다(처리됐으면 같은 답, 안 됐으면 지금 처리). 결제창 값(`params`)은 저장하지 않았으므로 다시 부를 때는 없이 부른다. 결제 키도 없는 `unknown`(승인 뒤에야 키가 생기는 PG)은 공급자가 `iap.OrderLookup`이면 주문 번호로 묻고, 아니면 24시간 뒤 경보와 함께 닫는다. 결제 키가 없는 `pending`(승인을 부른 적 없음)은 공급자를 부르지 않고 기한이 지나면 `expired`로 닫는다. 간격: 결과 모름은 1분에서 시작해 최대 1시간, 입금 대기는 1시간(입금 기한이 더 이르면 기한 5분 뒤). 결과 모름은 24시간 안에 닫히지 않으면 경보를 내고 `expired`로 둔다. 어댑터가 수단마다 `check_after` 간격을 정한다(카드 승인 결과 모름 1분, 가상 계좌 1시간 등)
 - 묻는 결과로 16.4 전이를 한다. `expires_at`이 지나도록 정해지지 않으면 `expired`(입금 기한, 결제창 방치)
 - `expired`·`failed`인데 공급자가 나중에 `DONE`을 알리면 지급한다(돈을 받았으면 권한을 준다). 운영 경보를 함께 낸다
+- 버린 세션(세션 키가 있는 `expired`, 16.5)은 `check_after`가 오면 한 번 조회한다. 결제가 끝나 있으면 위처럼 늦은 결제로 주고, 아니면 `check_after`를 비워 더 묻지 않는다
 - 정산 대사(#108): 공급자 정산 파일·목록을 임시 테이블로 올려 원장과 맞춘다. 결과는 우리만 있음, 공급자만 있음, 금액·상태가 다름 세 가지. 자동으로 고치지 않는다. 금액이 다르면 단위 혼동을 먼저 의심한다
 
 ### 16.10 앱 사용자 잇기와 두 경로로 산 경우
