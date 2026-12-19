@@ -90,6 +90,14 @@
 - 단독 서버 계정 삭제(#98): `DELETE /v1/users/{id}`(언제나 204), 삭제 표시 `iapsrv_deleted_users`, 지운 번호는 `410 iap_user_deleted`. 쓴 기록과 삭제 표시는 5년 뒤 지운다
   - 단독 서버 DB 변경: `iapsrv_spends.user_id`를 `NULL` 허용, 외래 키를 `ON DELETE SET NULL`로. 켤 때 한 번 고친다(키트 마이그레이션 번호는 쓰지 않는다)
 - 규격: 14장 권한 변경 이벤트(구현에 맞춤), 15장 계정 삭제(구현에 맞춤)
+- 정기 결제(빌링키, #107). 토스페이먼츠 자동결제로 웹 구독을 판다. DB: 없음(019의 테이블을 쓰기 시작한다)
+  - `iap.Biller`(카드 등록 창 값, 빌링키 발급·청구·삭제), 토스 구현, `iap.FakeBiller`, `PaymentError.Permanent`(카드 정지·분실 같은 다시 걸면 안 되는 거절). 토스 기본 호출 시간 제한 65초(자동결제 승인이 60초까지 걸린다)
+  - 경로: `POST /iap/web/billing/start`·`confirm`·`cancel`·`resume`, `GET /iap/web/billing`, `DELETE /iap/web/billing/cards/{id}`, `POST /iap/web/consents`
+  - 갱신은 정기 처리(스토어 밖 결제 단계)가 건다: 만료 하루 전, 거절이면 유예 3일 동안 하루 간격으로 두 번 더, 결과 모름이면 대조가 닫는다. 구독 상태·고지·이벤트는 스토어 구독과 같은 `iap_subscriptions` 한 줄과 같은 함수를 쓴다
+  - 빌링키는 AES-256-GCM으로 잠근다. `Kit.BillingKeys`·`Kit.BillingKeyID`, `BillingKeysFromEnv`(`IAP_BILLING_KEYS`). 키가 없으면 정기 결제 경로가 `404 iap_billing_off`
+  - 결제 줄 `iapPayRow`에 구독 번호가 생겼고, 전이 함수가 구독 회차면 구독을 늘리고(지급) 지금 회차의 전액 취소면 구독을 회수한다
+  - 깨지는 변경: 없음
+
 
 ## v0.12.0 (2026-12-18)
 

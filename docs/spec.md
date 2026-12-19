@@ -1249,7 +1249,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
    - 공급자가 `iap.Preparer`면(Stripe Checkout Session, PayPal 주문, PortOne, 이니시스 결제창 서명 등) 줄을 넣고 커밋한 뒤 `Prepare`를 부른다. 응답의 `checkout`은 `{providerKey?, url?, params?, expiresAt?}`다. 세션 키를 받으면 줄의 `provider_key`에 적는다. 공급자의 세션 기한은 우리 기한(`expiresAt`)에 맞춘다. `Prepare`가 실패하면 그 줄을 `expired`로 닫는다(결제 키가 없어 돈이 나갈 길이 없다). 결과 모름이면 `502 iap_provider_unavailable`
    - `method`는 결제창에서 바로 열 수단이다(`card`, `transfer`, `virtual_account`, `easy_pay`, `mobile`). 비우면 공급자 화면에서 고른다. 그 공급자가 열 수 없는 수단이면 400. 카드 번호는 서버로 받지 않는다(16.17)
    - 같은 상품·대상에 승인 전 결제(`pending`)가 있으면 그 줄을 `expired`로 닫고 새로 연다. 결제 키가 없으면 돈이 나갈 길이 없다. `Prepare`가 만든 세션 키가 있으면 옛 결제창에서 결제가 끝날 수 있으므로 원래 기한 5분 뒤에 대조가 한 번 더 묻는다(끝나 있으면 늦은 결제로 준다, 16.9). 승인을 불렀으면(`unknown`) `409 iap_payment_in_progress`
-   - 오류: 상품이 없거나 웹 가격이 없으면 `422 iap_unknown_product`, 상한이 차면 `409 iap_cap_full`, 판매 중지면 `409 iap_sales_paused`, 제출 횟수 제한(2.4). 구독 상품은 정기 결제(16.6)에서 연다. 이미 가진 권한 확인(`409 iap_already_entitled`, 16.10)은 구독과 함께 넣는다
+   - 오류: 상품이 없거나 웹 가격이 없으면 `422 iap_unknown_product`, 상한이 차면 `409 iap_cap_full`, 판매 중지면 `409 iap_sales_paused`, 제출 횟수 제한(2.4). 구독 상품은 정기 결제(16.6)에서 연다. 이미 가진 권한 확인(`409 iap_already_entitled`)은 정기 결제에 있다
 2. 앱이 결제창을 띄운다. 결제가 끝나면 공급자가 앱의 돌아올 주소로 보낸다(토스: `paymentKey`, `orderId`, `amount`). 돌아올 주소는 공급자 설정에 둔다. 앱이 보낸 주소로 보내지 않는다
 3. `POST /iap/web/confirm` `{route, orderId, providerKey?, amount?, params?}`(로그인 필요)
    - 주문 번호의 주인이 이 사용자가 아니면 `404`
@@ -1266,16 +1266,27 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 
 ### 16.6 정기 결제(빌링키, `state_owner = library`)
 
-- 등록: `POST /iap/web/billing/start` `{route, productId}` → 공급자의 빌링키 발급 창 정보. 돌아온 값으로 `POST /iap/web/billing/confirm` → 서버가 빌링키를 발급받아 저장하고 첫 회차를 결제한다
-  - 빌링키는 `iap_billing_keys`(사용자, 공급자, 고객 참조, 암호화한 빌링키, 키 ID, 카드 표시용 끝 4자리·발급사, 만든·지운 시각)에 둔다. AES-GCM으로 잠그고 키는 앱이 환경 변수로 준다. 키 ID를 함께 적어 키를 바꾸는 동안 옛 키로 잠근 줄도 읽는다. 로그와 응답에 빌링키를 싣지 않는다
-- 고객 참조(토스 `customerKey`)는 서버가 만든 값이다. 사용자 번호를 그대로 쓰지 않는다
-- 구독 줄: `iap_subscriptions`에 `route=<공급자>`, `original_id=<서버가 만든 구독 번호>`. 회차마다 `iap_payments`와 원장 줄이 하나씩 생긴다
-- 갱신: 정기 작업이 `expires_at - 갱신 앞당김`(기본 1일)이 지난 `paid`·`auto_renew` 구독에 결제를 건다. 멱등 키 `renew:<original_id>:<회차>`
-  - 성공: 원장 줄, `expires_at`을 한 주기 늘림, 이벤트 `renew`
-  - 실패: `billing_retry=true`, 유예(`grace_until`, 기본 3일) 동안 권한 유지, 정해진 간격(기본 1일, 3일)으로 다시. 유예가 끝나면 `inactive`(이벤트 `expire`). 카드 정지·도난 같은 되돌릴 수 없는 거절은 다시 걸지 않는다
-  - 결과 모름: 회차 결제를 `unknown`으로 두고 대조가 `orderId`로 다시 묻는다. 자동 결제는 웹훅이 오지 않는다(토스)
-- 해지: `POST /iap/web/billing/cancel` → `auto_renew=false`. 만료일까지 권한이 있다. 해지 경로를 숨기지 않는다([`LEGAL.md`](LEGAL.md))
-- 정기 결제 사전 고지(전자상거래법): 갱신 7일 전 고지를 알림함(10장)에 남기고 증적(16.14)에 적는다. 문구는 앱이 정한다
+- 켜는 법: `Kit.BillingKeys`·`Kit.BillingKeyID`(`BillingKeysFromEnv`, `IAP_BILLING_KEYS`)와 `iap.Biller`를 구현한 공급자(지금은 토스페이먼츠). 둘 중 하나라도 없으면 아래 경로가 `404 iap_billing_off`다
+- 등록: `POST /iap/web/billing/start` `{route, productId, planId?}` → `{customerRef, params, productId, planId, period, amount, currency}`. 앱은 `params`로 공급자의 카드 등록 창을 띄운다(토스 `requestBillingAuth`)
+  - 돌아온 값으로 `POST /iap/web/billing/confirm` `{route, productId, planId?, customerRef, params, termsVersion}` → 서버가 빌링키를 발급받아 저장하고 첫 회차를 바로 결제한다. 응답은 한 번 결제의 confirm과 같다(200 `granted`, 202 `pending`, 402 `iap_payment_failed`)
+  - 등록한 카드로 다시 구독하면 `customerRef`·`params` 대신 `billingKeyId`를 준다
+  - 빌링키는 `iap_billing_keys`(사용자, 공급자, 고객 참조, 암호화한 빌링키, 키 ID, 카드 표시용 끝 4자리·발급사, 만든·지운 시각)에 둔다. AES-256-GCM으로 잠그고 덧붙인 데이터(AAD)에 경로와 고객 참조를 넣는다(다른 줄로 옮긴 암호문은 풀리지 않는다). 키 ID를 함께 적어 키를 바꾸는 동안 옛 키로 잠근 줄도 읽는다. 로그와 응답에 빌링키를 싣지 않는다
+  - 약관 동의는 `termsVersion`으로 받아 증적(`iap_consents`, kind `terms`)에 남긴다. 없으면 400
+- 고객 참조(토스 `customerKey`)는 지금 암호화 키로 만든 HMAC(경로 + 사용자)다. 사용자 번호를 그대로 쓰지 않는다. `confirm`의 `customerRef`가 이 값과 다르면 `400 iap_billing_customer`(남의 고객 참조로 등록한 카드를 붙이지 않는다)
+- 같은 권한이 이미 유효하면(어느 경로든, 앱 안 결제 포함) `409 iap_already_entitled`. 사용자 잠금 안에서 한 번 더 본다
+- 구독 줄: `iap_subscriptions`에 `route=<공급자>`, `original_id=ws_<무작위>`. 갱신 일정은 `iap_web_subscriptions`(주기, 회차, 다음 결제 시각, 센 거절 수). 회차마다 `iap_payments`(주문 번호 `b_…`, `subscription_id`, `attempt`)와 원장 줄이 하나씩 생긴다. 회차 결제도 한 번 결제와 같은 전이 함수를 탄다
+- 첫 회차가 거절되면 구독을 열지 않는다(`auto_renew=false`, 다시 걸지 않는다). 카드는 남는다
+- 갱신: 정기 작업이 `next_charge_at`(만료 - 1일)이 지난 `auto_renew` 구독에 결제를 건다. 진행 중인 회차 결제가 있으면 걸지 않는다. 멱등 키 `renew:<original_id>:<회차>:<시도>`
+  - 성공: 원장 줄, `expires_at`을 한 주기 늘림(이미 지났으면 결제 시각부터), 유예·재시도 표시를 지움, 결제 완료 고지(T3), 이벤트 `renew`(트리거)
+  - 거절: 다음 바퀴가 센다. 유예(`grace_until` = 만료 + 3일) 동안 권한을 두고 결제 실패 고지(T7)를 한 번 쓴다. 하루 간격으로 두 번 더 건다(모두 세 번). 유예가 끝나면 `inactive`, 만료 고지(T8), 이벤트 `expire`
+  - 카드 정지·분실·도난 같은 거절(`PaymentError.Permanent`, 결제 기록 `provider_state`가 `permanent:<코드>`)은 다시 걸지 않는다. 사용자가 해지 취소(`resume`)하면 다시 건다
+  - 결과 모름: 회차 결제를 `unknown`으로 두고 대조(16.9)가 `orderId`로 다시 묻는다. 자동 결제는 웹훅이 오지 않는다(토스). 24시간 안에 닫지 못하면 `expired`로 두고 경보만 낸다. 그 회차는 다시 걸지 않는다(실제로는 결제됐을 수 있어 사람이 본다)
+- 해지: `POST /iap/web/billing/cancel` `{originalId}` → `auto_renew=false`, 다음 결제 없음. 만료일까지 권한이 있다. 증적(kind `cancel`)과 해지 접수 고지(T10). 해지 경로를 숨기지 않는다([`LEGAL.md`](LEGAL.md))
+  - 해지 취소: `POST /iap/web/billing/resume` `{originalId}`. 만료 전 `paid`만(`409 iap_subscription_ended`)
+- 카드: `GET /iap/web/billing` → `{cards: [{id, route, cardLast4, cardIssuer, createdAt, inUse}], subscriptions: [...]}`. `DELETE /iap/web/billing/cards/{id}`는 자동 갱신 중인 구독이 쓰면 `409 iap_billing_in_use`. 공급자 쪽 빌링키를 먼저 지우고(실패하면 502) 암호문을 비운 뒤 `deleted_at`을 적는다
+- 계정 삭제: `iap_billing_keys`는 계정과 함께 지워진다(019). 공급자 쪽 빌링키는 남지만 키트에 키가 없어 걸 수 없다
+- 환불: 지금 회차의 결제를 전액 취소하면 구독도 `revoked`, 자동 갱신 끔(16.7). 지난 회차의 환불은 구독을 바꾸지 않는다
+- 갱신 예정 고지: 스토어 구독과 같은 T4(연 구독, `IAP_RENEWAL_NOTICE_DAYS`, 월 구독은 보내지 않음 L9)를 쓰고, 웹 구독이면 증적(kind `recurring_notice`, `channel=server`)에도 남긴다. 무료 체험 → 유료 전환, 가격 인상처럼 법이 따로 정한 고지는 앱이 `POST /iap/web/consents`로 남긴다(16.15)
 
 ### 16.7 취소·부분 취소
 
@@ -1337,7 +1348,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 
 ### 16.13 멱등 키
 
-- 공급자 호출의 멱등 키는 안정적인 값으로 만든다: `confirm:<order_id>`, `renew:<original_id>:<회차>`, `cancel:<payment_id>:<요청 번호>`. 시각, 사용자 번호, 이메일을 넣지 않는다
+- 공급자 호출의 멱등 키는 안정적인 값으로 만든다: `confirm:<order_id>`, `renew:<original_id>:<회차>:<시도>`, `cancel:<payment_id>:<지금까지 취소한 금액>:<이번 금액>`. 시각, 사용자 번호, 이메일을 넣지 않는다
 - 공급자마다 키 수명이 다르다(토스 15일, Stripe 24시간). 다시 부르는 작업은 짧은 쪽(24시간) 안에 끝낸다. 그 뒤에는 조회로 확인한 다음 새로 부른다
 - 토스 `409 IDEMPOTENT_REQUEST_PROCESSING`은 "같은 키로 나중에 다시"로 다룬다(결과 모름, `unknown`)
 - 웹 결제 경로(`/iap/web/*`)의 앱 요청 멱등은 주문 번호가 맡는다(같은 주문을 다시 confirm해도 한 번만 지급)
@@ -1358,7 +1369,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 
 - `iap_consents`: 사용자, 종류(`terms`, `recurring_notice`, `cancel`, `withdrawal`), 문구 판, 채널(앱, 웹), 시각, 결제·구독 참조. 줄을 지우지 않는다(5.9 보관 기간을 따른다)
 - 키트는 적기만 한다. 어떤 문구를 언제 보일지, 청약 철회 기간과 환불액 계산은 앱과 [`LEGAL.md`](LEGAL.md)가 정한다
-- `POST /iap/web/consents` `{kind, version, ref?}`로 앱이 남긴다. 해지(`/iap/web/billing/cancel`)와 정기 결제 사전 고지(16.6)는 키트가 스스로 남긴다
+- `POST /iap/web/consents` `{kind, version, ref?, channel?}`(채널 `app`·`web`, 기본 `app`) → `201 {id}`로 앱이 남긴다. 약관 동의(`/iap/web/billing/confirm`의 `termsVersion`), 해지(`/iap/web/billing/cancel`)와 정기 결제 사전 고지(16.6)는 키트가 스스로 남긴다
 
 ### 16.16 이벤트(14장)에 더하는 것
 

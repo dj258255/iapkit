@@ -27,7 +27,7 @@ type TossConfig struct {
 	// WebhookKeys는 웹훅 서명(tosspayments-webhook-signature)을 확인할 키다. 바꾸는 동안 둘을 준다.
 	// 비면 서명을 보지 않는다: 키트는 알림 본문을 믿지 않고 조회 API로 다시 읽으므로 서명이 없어도 위조 본문으로 지급할 수 없다
 	WebhookKeys [][]byte
-	Client      *http.Client // 비면 제한 시간 30초
+	Client      *http.Client // 비면 제한 시간 65초
 	Now         func() time.Time
 }
 
@@ -44,7 +44,8 @@ func NewToss(c TossConfig) *Toss {
 	}
 	c.BaseURL = strings.TrimRight(c.BaseURL, "/")
 	if c.Client == nil {
-		c.Client = &http.Client{Timeout: 30 * time.Second}
+		// 자동결제 승인 · 정산 조회는 60초까지 걸릴 수 있다(토스 문서). 끊기면 결과 모름으로 두고 멱등 키 · 조회로 닫는다
+		c.Client = &http.Client{Timeout: 65 * time.Second}
 	}
 	if c.Now == nil {
 		c.Now = time.Now
