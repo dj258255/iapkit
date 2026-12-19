@@ -615,4 +615,83 @@ void main() {
       expect((iap.lastResult, iap.lastMessage), (null, null));
     });
   });
+
+  group('웹 결제', () {
+    late List<(String, String, Object?)> calls;
+    late Object? Function(String path, Map body) reply;
+    final mem = <String, String>{};
+    setUp(() async {
+      calls = [];
+      mem.clear();
+      IapKit.configure(
+        enabled: true,
+        api: (m, p, [b]) async {
+          calls.add((m, p, b));
+          return reply(p, (b as Map?) ?? const {});
+        },
+        storage: IapStorage(get: (k) async => mem[k], set: (k, v) async => mem[k] = v, remove: (k) async => mem.remove(k)),
+      );
+    });
+
+    test('돌아온 주소 읽기: 토스 성공 · 토스 실패 · Stripe · PortOne · 남의 주소', () {
+      final ok = iapParseWebReturn(Uri.parse('app://pay/done?paymentKey=pk1&orderId=o_1&amount=4900&paymentType=NORMAL'))!;
+      expect((ok.orderId, ok.providerKey, ok.amount, ok.failed), ('o_1', 'pk1', '4900', false));
+      expect(ok.params, {'paymentType': 'NORMAL'});
+      final fail = iapParseWebReturn(Uri.parse('app://pay/fail?code=PAY_PROCESS_CANCELED&message=x&orderId=o_1'))!;
+      expect((fail.failed, fail.code), (true, 'PAY_PROCESS_CANCELED'));
+      final st = iapParseWebReturn(Uri.parse('app://pay/done?o=o_2&s=cs_123'))!;
+      expect((st.orderId, st.providerKey), ('o_2', 'cs_123'));
+      final po = iapParseWebReturn(Uri.parse('app://pay/done?paymentId=o_3&txId=t'))!;
+      expect((po.orderId, po.providerKey), ('o_3', ''));
+      expect(iapParseWebReturn(Uri.parse('app://book/12')), isNull);
+    });
+
+    test('결제창 안에서 끝나는 공급자: 키를 저장했다가 돌아오면 확인하고, 지급되면 권한을 넣고 지운다', () async {
+      reply = (p, b) => p == '/iap/web/checkout'
+          ? {'orderId': 'o_9', 'amount': 1050, 'currency': 'USD', 'checkout': {'providerKey': 'cs_9', 'url': 'https://pay.example/cs_9'}}
+          : {'status': 'granted', 'orderId': 'o_9', 'entitlements': ['plus']};
+      final c = await IapWebPay.instance.checkout(route: 'stripe', productId: 'plus.year');
+      expect((c.url.toString(), c.providerKey, c.amount), ('https://pay.example/cs_9', 'cs_9', 1050));
+      expect(await IapWebPay.instance.openCount(), 1);
+      final r = await IapWebPay.instance.handleReturn(Uri.parse('app://pay/done?o=o_9&s=cs_9'));
+      expect(r!.status, IapWebStatus.granted);
+      expect(EntitlementStore.instance.has('plus'), isTrue);
+      expect(await IapWebPay.instance.openCount(), 0);
+      expect(calls.last.$3, {'route': 'stripe', 'orderId': 'o_9', 'providerKey': 'cs_9'});
+    });
+
+    test('결과 모름 · 통신 실패는 남겨 두고 resume이 다시 낸다. 실패는 지운다', () async {
+      var answer = 0;
+      reply = (p, b) {
+        if (answer == 0) return {'status': 'pending', 'orderId': 'o_5'};
+        if (answer == 1) throw Exception('offline');
+        return {'status': 'already', 'orderId': 'o_5', 'entitlements': ['plus']};
+      };
+      final r = await IapWebPay.instance.handleReturn(Uri.parse('app://pay/done?paymentKey=pk5&orderId=o_5&amount=4900'), route: 'toss');
+      expect(r!.status, IapWebStatus.pending);
+      answer = 1;
+      expect(await IapWebPay.instance.resume(), isEmpty);
+      expect(await IapWebPay.instance.openCount(), 1);
+      answer = 2;
+      final done = await IapWebPay.instance.resume();
+      expect(done.single.status, IapWebStatus.already);
+      expect(calls.last.$3, {'route': 'toss', 'orderId': 'o_5', 'providerKey': 'pk5', 'amount': '4900'});
+      expect(await IapWebPay.instance.openCount(), 0);
+
+      reply = (p, b) => throw const IapApiError(402, 'iap_payment_failed', '');
+      final f = await IapWebPay.instance.handleReturn(Uri.parse('app://pay/done?paymentKey=pk6&orderId=o_6&amount=4900'), route: 'toss');
+      expect((f!.status, f.message), (IapWebStatus.failed, IapKit.text('not_paid')));
+      expect(await IapWebPay.instance.openCount(), 0);
+    });
+
+    test('취소로 돌아오면 서버에 내지 않는다. 이미 가진 권한은 두 번 사지 않게 안내한다', () async {
+      reply = (p, b) => throw StateError('부르면 안 됨');
+      final r = await IapWebPay.instance.handleReturn(Uri.parse('app://pay/fail?code=USER_CANCEL&orderId=o_7'), route: 'toss');
+      expect(r!.status, IapWebStatus.failed);
+      expect(calls, isEmpty);
+      final e = const IapApiError(409, 'iap_already_entitled', '');
+      expect((iapWebStatusOf(e), iapWebErrorText(e)), (IapWebStatus.rejected, IapKit.text('already_entitled')));
+      expect(iapWebStatusOf(const IapApiError(409, 'iap_payment_in_progress', '')), IapWebStatus.retryLater);
+    });
+  });
 }

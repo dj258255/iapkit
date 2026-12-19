@@ -87,6 +87,27 @@ await IapService.instance.buy(product, target: '2026');
 - 한 번 사는 상품은 서버에서 그 대상의 계정 연결 값을 받아 스토어에 넘긴다. 앱이 결제 중 꺼지거나 스토어 알림으로 와도 서버가 대상을 잃지 않는다
 - 상한에 닿았거나(`iap_cap_full`) 다른 기기가 결제 중이면(`iap_target_busy`) 결제 창을 띄우지 않는다. 문구는 서버 규칙의 문구를 그대로 보인다
 
+## 웹 결제(스토어 밖 결제)
+
+서버에 `web_payments` 모듈과 PG(토스, PortOne, Stripe, PayPal, 나이스)가 있을 때 쓴다([`docs/spec.md` 16장](../docs/spec.md#16-스토어-밖-결제)). 키트는 브라우저를 열지 않는다. 결제창을 여는 일(외부 브라우저, 인앱 브라우저, 앱이 둔 결제 페이지)과 돌아올 주소(딥 링크)를 받는 일은 앱이 한다.
+
+```dart
+// 1. 주문을 연다. 카드로 바로 열려면 method: 'card'
+final c = await IapWebPay.instance.checkout(route: 'toss', productId: 'shelf.plus', target: '2026', method: 'card');
+// 2. 결제창을 연다. url이 있으면 그 주소(Stripe, PayPal), 없으면 c.params와 c.orderId · c.amount를 결제창 SDK에 넣는 페이지
+await launchUrl(c.url ?? myCheckoutPage(c));
+// 3. 돌아온 주소를 넘긴다(app_links 등으로 받은 Uri). 권한은 응답으로 바로 반영된다
+final r = await IapWebPay.instance.handleReturn(uri, route: 'toss');
+// 4. 앱을 켤 때 · 앞으로 올 때
+await IapWebPay.instance.resume();
+```
+
+- 결과는 `IapWebResult.status`: `granted`, `already`(이미 지급), `pending`(결과 모름, 서버가 이어서 확인), `waitingDeposit`(가상 계좌), `failed`, `rejected`, `retryLater`. 보일 문구는 `message`
+- 돌아온 주소에서 `orderId`·`o`, 결제 키 `paymentKey`(토스)·`session_id`·`s`(Stripe)·`token`(PayPal)·`tid`(나이스), `amount`를 읽는다. 나머지 쿼리는 `params`로 서버에 넘긴다(PortOne `paymentToken` 등). 실패 주소(`code`만 있고 결제 키 없음, `cancel=1`)는 서버에 내지 않는다
+- 결제 키를 받은 주문만 기기에 남기고(`IapStorage`), 확인이 끝나지 않았으면 `resume`이 다시 낸다(이틀까지). 같은 주문은 서버가 한 번만 지급한다. 결제 키를 받기 전에 앱이 꺼진 주문은 서버의 대조·웹훅이 닫는다
+- 같은 권한을 앱 안 결제와 웹 결제로 두 번 사지 않게: 서버가 `409 iap_already_entitled`로 막으면 `already_entitled` 문구를 보인다. 결제 화면에서 `EntitlementStore.instance.has(...)`로 미리 감추는 것도 앱이 한다
+- 로그아웃·계정 전환 때 `IapWebPay.instance.clear()`
+
 ## 고지와 구매 내역
 
 거래 고지(L7, L11), 구매 내역(L17), 갱신 전 고지(L9)는 법이 요구한다. 앱마다 다시 짜다 빠뜨리지 않게 데이터와 판단은 키트가 맡는다.

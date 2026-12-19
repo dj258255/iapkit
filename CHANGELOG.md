@@ -63,6 +63,8 @@
   - 멱등 키를 지금까지 취소한 금액에서 만들어 같은 단추를 두 번 눌러도 한 번만 나간다. 취소 기록에 운영자와 사유를 적는다
 - PG 정산 대사(#108, spec.md 16.9). `iap.Settler`(토스·Stripe·PayPal)로 한 달 정산 내역을 받아 주문마다 원장과 맞추고, 맞은 결제에 수수료·정산액을 적는다. `POST /admin/iap/recon/pg/{route}/sync`, `GET /admin/iap/recon/pg/{route}`. **DB 변경 없음**
   - PortOne V2·나이스는 건별 정산 API가 없어 지원하지 않는다. 실제 계정으로는 시험하지 않았다(가짜 서버 시험만)
+- 앱 SDK 웹 결제(#109). Flutter `IapWebPay`, React Native `iap.webPay`: `checkout`(주문 열기, 결제창 주소·SDK 값), `handleReturn`(돌아온 주소를 읽어 확인, 권한 바로 반영), `resume`(결제 키를 받았는데 확인을 못 끝낸 주문을 다시 냄). 키트는 브라우저를 열지 않는다
+  - 새 문구 키: `waiting_deposit`, `already_entitled`(앱 안 결제와 웹 결제로 두 번 사지 않게), `amount_mismatch`
 - 요청 ID(#102). **DB 변경: `018_event_request_id`**(`iap_events.request_id`, 트리거 함수 `iap_event` 교체)
   - `X-Request-Id`를 받고(없으면 `traceparent`의 trace-id, 그것도 없으면 새로) 응답 헤더로 돌려준다. 키트 경로와 단독 서버 전체
   - 키트가 여는 트랜잭션에 심어 이벤트 `requestId`로 싣는다. 웹훅 본문, Kafka 헤더 `request-id`에도 간다
