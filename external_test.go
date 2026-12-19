@@ -197,7 +197,10 @@ func TestExternalReportFlow(t *testing.T) {
 	if code, body := e.grantCall("POST", fmt.Sprintf("/admin/iap/web/payments/%d/cancel", id), "pay-admin", map[string]any{"amount": 980, "reason": "부분 환불"}); code != 200 {
 		t.Fatalf("부분 취소 %d %v", code, body)
 	}
+	// 탈퇴한 사용자의 원장 줄이 보관 정리로 먼저 옮겨져도 취소는 BUY 줄을 찾는다(#146)
+	restore := takePurchase(t, e.iapEnv, order)
 	e.sweep()
+	restore()
 	rep = e.apple.last()
 	if len(rep.LineItems) != 1 {
 		t.Fatalf("환불 보고 %+v", rep)
@@ -389,5 +392,67 @@ func TestIapTrimRune(t *testing.T) {
 	}
 	if got := iapTrim("abc", 5); got != "abc" {
 		t.Fatalf("%q", got)
+	}
+}
+
+// takePurchase는 결제의 원장 줄을 지워(보관 정리 흉내) 두고, 되돌리는 함수를 준다
+func takePurchase(t *testing.T, e *iapEnv, order string) func() {
+	t.Helper()
+	var kept []byte
+	if err := e.db.QueryRow(e.ctx, `WITH d AS (DELETE FROM iap_purchases WHERE id=(SELECT purchase_id FROM iap_payments WHERE order_id=$1) RETURNING *)
+		SELECT to_jsonb(d) FROM d`, order).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		if _, err := e.db.Exec(e.ctx, `INSERT INTO iap_purchases SELECT * FROM jsonb_populate_record(NULL::iap_purchases, $1::jsonb)`, kept); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// 구독 시작 줄을 만든 원장 줄이 보관 정리로 옮겨진 뒤에 온 갱신도 시작 줄을 가리킨다(#146)
+func TestExternalRenewalAfterRetention(t *testing.T) {
+	p := newProvSubEnv(t)
+	f := &fakeAppleReports{got: map[string]iap.ExternalReport{}}
+	srv := httptest.NewServer(f)
+	t.Cleanup(srv.Close)
+	p.srv.AppleExternal = iap.NewAppleExternal(iap.AppleExternalConfig{KeyP8: testP8(t), KeyID: "K1", IssuerID: "issuer", BundleID: "com.example.app",
+		BaseURL: srv.URL, SandboxURL: srv.URL})
+	p.srv.ExternalTax = func(_ context.Context, in ExternalTaxInput) (ExternalTax, error) {
+		return ExternalTax{TaxCountry: "USA", TaxMilli: 0}, nil
+	}
+	p.h = p.srv.Handler()
+	token, _ := p.user()
+	if code, body := p.call("POST", "/iap/web/apple/tokens", token, map[string]any{"token": externalToken("ext_s1", "com.example.app", time.Now(), nil)}); code != 200 {
+		t.Fatalf("토큰 %d %v", code, body)
+	}
+	code, body := p.call("POST", "/iap/web/checkout", token, map[string]any{"route": "stripe", "productId": p.product, "externalPurchaseId": "ext_s1"})
+	if code != 200 {
+		t.Fatalf("결제창 %d %v", code, body)
+	}
+	order := body["orderId"].(string)
+	key, subID := p.pg.PaySubscription(order)
+	if code, body := p.call("POST", "/iap/web/confirm", token, map[string]any{"route": "stripe", "orderId": order, "providerKey": key}); code != 200 {
+		t.Fatalf("확인 %d %v", code, body)
+	}
+	if _, err := p.srv.iapSweep(p.ctx); err != nil {
+		t.Fatal(err)
+	}
+	start := f.last()
+	if len(start.LineItems) != 1 || start.LineItems[0].SubscriptionEvent != "SUBSCRIPTION_START" {
+		t.Fatalf("구독 시작 보고 %+v", start)
+	}
+	takePurchase(t, p.iapEnv, order) // 되돌리지 않는다
+	p.pg.Renew(subID, true)
+	p.sync(subID)
+	if _, err := p.srv.iapSweep(p.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if f.count() != 2 {
+		t.Fatalf("보고 %d", f.count())
+	}
+	renew := f.last().LineItems[0]
+	if renew.SubscriptionEvent != "RENEWAL" || renew.ReferenceLineItemID != start.LineItems[0].LineItemID {
+		t.Fatalf("갱신 줄 %+v", renew)
 	}
 }

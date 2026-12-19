@@ -599,7 +599,7 @@ Source: `migrate.go`, `users.go`, `migrations/`
 |---|---|---|---|
 | `ledger` | 009, 010, 011 | 7 | Accounting ledger (5.10), settlement reconciliation (5.11), `/admin/iap/ledger/*`, `/admin/iap/recon/*` |
 | `events` | 015, 016, 018 | 4 | Entitlement change events (section 14), webhooks, `EventPublisher`, `/admin/iap/webhooks` |
-| `web` | 019, 020, 021 | 12 | Payments outside the store (section 16), Apple external purchase reporting (16.20), Google external transaction reporting (16.21) |
+| `web` | 019, 020, 021, 022 | 12 | Payments outside the store (section 16), Apple external purchase reporting (16.20), Google external transaction reporting (16.21) |
 
 - How to turn them on: Go `Migrate(ctx, db, WithModules(ModuleEvents, ...))`, Java `iapkit.modules=events,...`, standalone server `IAPKIT_MODULES=events,...` (`events` if empty)
 - Files to apply: the core files not yet applied, plus the files of the enabled modules and of the **already installed modules** (a module with at least one of its numbers in the history). An installed module keeps receiving new files even if it is removed from the configuration. There is no way to turn a module off
@@ -1449,6 +1449,7 @@ Verified by tests: submission success, failure (by reason), and duration; the fo
   - REFUND: one for each cancel record of a payment that has a BUY row. The amount and tax are split from the original row by the cancel ratio, and `netAmountTaxExclusive` is the original tax-exclusive amount minus what has been refunded so far (including this one)
   - Amount: milli-units of the reporting currency (1 = 1/1000). Tax-inclusive = ledger amount, tax = the value `ExternalTax` gives, exclusive = inclusive minus tax. If the payment currency is in Apple's reporting currency list, that currency is used (no exchange rate); if not, EUR or USD with an exchange rate. On violation, no row is created and an alert is raised
   - One row is created only once (unique per ledger row and cancel record)
+  - A BUY row records the ledger row number and the subscription (route, original transaction ID) without foreign keys (022, #146). A cancellation or renewal that arrives after account deletion has moved the ledger row to the archive still finds the BUY row and the subscription start row. BUY rows whose ledger row was already moved before 022 cannot be restored
 - Reports (`iap_external_reports`): the body is written first, and the attempt count is committed before sending. From the second attempt, it first looks up the same `requestIdentifier`; if received, done, and if not, it sends again. So even if it goes down right after sending, an already received report is not sent again and does not hit a duplicate 400
   - If the result is unknown (401, 429, 5xx, connection dropped), it waits (growing from 1 minute to 6 hours) and tries again
   - 400 means Apple accepted none of it. It looks up once more, and if absent, sets it to `rejected` and raises an alert
