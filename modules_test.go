@@ -20,7 +20,7 @@ func TestMigrationModulesFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[int]Module{9: ModuleLedger, 10: ModuleLedger, 11: ModuleLedger, 15: ModuleEvents, 16: ModuleEvents, 18: ModuleEvents, 19: ModuleWebPayments}
+	want := map[int]Module{9: ModuleLedger, 10: ModuleLedger, 11: ModuleLedger, 15: ModuleEvents, 16: ModuleEvents, 18: ModuleEvents, 19: ModuleWebPayments, 20: ModuleWebPayments}
 	if len(got) != len(want) {
 		t.Fatalf("modules.txt: %v", got)
 	}

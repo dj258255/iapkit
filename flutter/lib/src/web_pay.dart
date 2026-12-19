@@ -135,8 +135,15 @@ class IapWebPay {
   /// 이미 가진 권한 409 iap_already_entitled, 웹 가격 없음 422 iap_unknown_product)를 던진다.
   /// 오류 문구는 iapWebErrorText로 보인다
   /// 구독 상품은 공급자가 갱신하는 곳(Stripe)만 연다. 요금제가 여럿이면 planId로 고른다
+  /// 애플 외부 구매 안내로 연 결제면 sendAppleExternalToken이 준 externalPurchaseId를 넘긴다(서버가 애플에 보고)
   Future<IapWebCheckout> checkout(
-      {required String route, required String productId, String? target, String? method, String? currency, String? planId}) async {
+      {required String route,
+      required String productId,
+      String? target,
+      String? method,
+      String? currency,
+      String? planId,
+      String? externalPurchaseId}) async {
     final t = target ?? IapKit.defaultTarget();
     final res = await IapKit.call('POST', '/iap/web/checkout', {
       'route': route,
@@ -145,6 +152,7 @@ class IapWebPay {
       if (method != null && method.isNotEmpty) 'method': method,
       if (currency != null && currency.isNotEmpty) 'currency': currency,
       if (planId != null && planId.isNotEmpty) 'planId': planId,
+      if (externalPurchaseId != null && externalPurchaseId.isNotEmpty) 'externalPurchaseId': externalPurchaseId,
     });
     if (res is! Map) throw const IapApiError(500, 'iap_bad_reply', '');
     final c = IapWebCheckout.from(route, res.cast<String, dynamic>());
@@ -153,6 +161,15 @@ class IapWebPay {
       await _remember(route, c.orderId, c.providerKey, null, const {});
     }
     return c;
+  }
+
+  /// 애플 외부 구매 토큰(StoreKit ExternalPurchase · ExternalPurchaseCustomLink가 준 문자열)을 서버에 등록하고
+  /// externalPurchaseId를 돌려준다. 토큰은 네이티브 코드에서 받아 넘긴다. 결제를 하지 않았어도 보낸다(서버가 거래 없음을 보고)
+  /// 다른 계정의 토큰이면 409 iap_external_token_taken, 서버에서 꺼져 있으면 404
+  Future<String> sendAppleExternalToken(String token) async {
+    final res = await IapKit.call('POST', '/iap/web/apple/tokens', {'token': token});
+    if (res is! Map) throw const IapApiError(500, 'iap_bad_reply', '');
+    return '${res['externalPurchaseId'] ?? ''}';
   }
 
   /// 결제창이 돌아온 주소를 처리한다. 이 키트의 주소가 아니면 null

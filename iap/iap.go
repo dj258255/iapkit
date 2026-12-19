@@ -185,6 +185,8 @@ type Notice struct {
 	OriginalID string    // 구독 1건. Subscription에 넘길 값. 구독 알림이 아니면 빈 값
 	OrderID    string    // 구글 환불 알림의 주문 ID
 	Voided     bool      // 구글의 환불·취소 알림
+	// ExternalToken은 애플 EXTERNAL_PURCHASE_TOKEN 알림의 외부 구매 토큰이다(보고하지 않은 토큰, 커스텀 링크 토큰 알림)
+	ExternalToken *ExternalPurchaseToken
 }
 
 // Country는 스토어가 준 나라 코드를 ISO 3166-1 두 글자로 맞춘다.

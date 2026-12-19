@@ -398,6 +398,25 @@ func (a *Apple) ParseNotice(body []byte) (Notice, error) {
 	if bundle == "" { // 묶음 알림(갱신일 일괄 연장 등)은 data 대신 summary에 있다
 		bundle, environment = payload.Summary.BundleID, payload.Summary.Environment
 	}
+	if payload.NotificationType == appstore.NotificationTypeV2ExternalPurchaseToken {
+		// data가 없고 토큰에 번들 ID가 있다. 환경은 토큰 ID 머리(SANDBOX)로 안다
+		// go-iap의 페이로드에는 externalPurchaseToken 칸이 없다. 서명을 확인한 같은 JWS의 본문을 다시 풀어 꺼낸다
+		var ext struct {
+			ExternalPurchaseToken json.RawMessage `json:"externalPurchaseToken"`
+		}
+		if err := jwsBody(envelope.SignedPayload, &ext); err != nil {
+			return Notice{}, fmt.Errorf("apple 알림 %s 외부 구매 토큰: %w", n.ID, err)
+		}
+		t, err := decodeExternalToken(ext.ExternalPurchaseToken)
+		if err != nil {
+			return Notice{}, fmt.Errorf("apple 알림 %s: %w", n.ID, err)
+		}
+		if t.BundleID != a.bundleID {
+			return Notice{}, fmt.Errorf("apple 알림 %s: %w", n.ID, ErrWrongApp)
+		}
+		n.ExternalToken, n.Env = &t, t.Env()
+		return n, nil
+	}
 	if bundle != a.bundleID {
 		return Notice{}, fmt.Errorf("apple 알림 %s: %w", n.ID, ErrWrongApp)
 	}
