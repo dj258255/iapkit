@@ -46,9 +46,6 @@ type Biller interface {
 	DeleteBillingKey(ctx context.Context, key, customerRef string) error
 }
 
-// ErrBillingDeclinedPermanently는 Permanent 거절을 errors.Is로 가릴 때 쓴다
-var ErrBillingDeclinedPermanently = errors.New("iap: billing declined permanently")
-
 // tossCustomerKey는 토스 customerKey 규칙이다(영숫자와 - _ = . @, 22~255자)
 var tossCustomerKey = regexp.MustCompile(`^[A-Za-z0-9\-_=.@]{22,255}$`)
 
@@ -120,8 +117,9 @@ func (t *Toss) ChargeBillingKey(ctx context.Context, r BillingChargeRequest) (Pa
 // DeleteBillingKey는 DELETE /v1/billing/{billingKey}다. 응답 본문은 비어 있거나 {billingKey}다(문서가 둘 다 보인다)
 func (t *Toss) DeleteBillingKey(ctx context.Context, key, _ string) error {
 	_, err := t.call(ctx, http.MethodDelete, "/v1/billing/"+url.PathEscape(key), nil, "")
-	if errors.Is(err, ErrNotFound) {
-		return nil
+	var pe *PaymentError
+	if errors.Is(err, ErrNotFound) || (errors.As(err, &pe) && pe.Status == http.StatusNotFound) {
+		return nil // 이미 없다(코드 이름이 문서마다 달라 상태로 본다)
 	}
 	return err
 }

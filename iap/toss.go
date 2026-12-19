@@ -209,8 +209,12 @@ func (t *Toss) call(ctx context.Context, method, path string, body any, idem str
 	}
 	res, err := t.c.Client.Do(req)
 	if err != nil {
-		// 보냈는지 모른다(연결 끊김, 시간 초과)
-		return nil, fmt.Errorf("%w: toss %s %s: %v", ErrPaymentUnknown, method, path, err)
+		// 보냈는지 모른다(연결 끊김, 시간 초과). 주소에 빌링키가 들어갈 수 있어 오류 문장에 주소를 싣지 않는다
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return nil, fmt.Errorf("%w: toss %s %s: %v", ErrPaymentUnknown, method, tossLogPath(path), err)
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
@@ -232,6 +236,14 @@ func (t *Toss) call(ctx context.Context, method, path string, body any, idem str
 		return nil, fmt.Errorf("%w: toss %d %s: %s", ErrPaymentUnknown, res.StatusCode, e.Code, e.Message)
 	}
 	return nil, &PaymentError{Status: res.StatusCode, Code: e.Code, Message: e.Message, Final: true}
+}
+
+// tossLogPath는 로그·오류 문장에 쓸 경로다. 빌링키가 든 경로(/v1/billing/{billingKey})는 키를 지운다
+func tossLogPath(path string) string {
+	if rest, ok := strings.CutPrefix(path, "/v1/billing/"); ok && !strings.HasPrefix(rest, "authorizations/") {
+		return "/v1/billing/{billingKey}"
+	}
+	return path
 }
 
 func (t *Toss) decode(data []byte) (Payment, error) {
