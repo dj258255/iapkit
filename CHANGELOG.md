@@ -61,6 +61,8 @@
   - `iap.WebhookAcker`: 웹훅 답 본문을 정하는 공급자(나이스 `OK`). 키트 웹훅이 받은 뒤 이 본문으로 답한다
 - 운영자 취소·부분 취소(spec.md 16.7). `GET /admin/iap/web/payments`, `GET /admin/iap/web/payments/{id}`, `POST /admin/iap/web/payments/{id}/cancel`. **DB 변경 없음**
   - 멱등 키를 지금까지 취소한 금액에서 만들어 같은 단추를 두 번 눌러도 한 번만 나간다. 취소 기록에 운영자와 사유를 적는다
+- PG 정산 대사(#108, spec.md 16.9). `iap.Settler`(토스·Stripe·PayPal)로 한 달 정산 내역을 받아 주문마다 원장과 맞추고, 맞은 결제에 수수료·정산액을 적는다. `POST /admin/iap/recon/pg/{route}/sync`, `GET /admin/iap/recon/pg/{route}`. **DB 변경 없음**
+  - PortOne V2·나이스는 건별 정산 API가 없어 지원하지 않는다. 실제 계정으로는 시험하지 않았다(가짜 서버 시험만)
 - 요청 ID(#102). **DB 변경: `018_event_request_id`**(`iap_events.request_id`, 트리거 함수 `iap_event` 교체)
   - `X-Request-Id`를 받고(없으면 `traceparent`의 trace-id, 그것도 없으면 새로) 응답 헤더로 돌려준다. 키트 경로와 단독 서버 전체
   - 키트가 여는 트랜잭션에 심어 이벤트 `requestId`로 싣는다. 웹훅 본문, Kafka 헤더 `request-id`에도 간다

@@ -32,6 +32,8 @@ type FakePG struct {
 	SessionTTL time.Duration
 	// Alias는 다른 번호 → 결제 키다. Get이 다른 번호로도 찾는다(Stripe PaymentIntent, PayPal capture)
 	Alias map[string]string
+	// Settled는 Settlements가 줄 정산 내역이다
+	Settled []SettlementLine
 }
 
 func (f *FakePG) Prepare(_ context.Context, r CheckoutRequest) (Checkout, error) {

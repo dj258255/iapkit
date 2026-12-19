@@ -1303,7 +1303,13 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 - 묻는 결과로 16.4 전이를 한다. `expires_at`이 지나도록 정해지지 않으면 `expired`(입금 기한, 결제창 방치)
 - `expired`·`failed`인데 공급자가 나중에 `DONE`을 알리면 지급한다(돈을 받았으면 권한을 준다). 운영 경보를 함께 낸다
 - 버린 세션(세션 키가 있는 `expired`, 16.5)은 `check_after`가 오면 한 번 조회한다. 결제가 끝나 있으면 위처럼 늦은 결제로 주고, 아니면 `check_after`를 비워 더 묻지 않는다
-- 정산 대사(#108): 공급자 정산 파일·목록을 임시 테이블로 올려 원장과 맞춘다. 결과는 우리만 있음, 공급자만 있음, 금액·상태가 다름 세 가지. 자동으로 고치지 않는다. 금액이 다르면 단위 혼동을 먼저 의심한다
+- 정산 대사(#108, `ledger`와 `web_payments` 모듈이 둘 다 있어야 한다): 공급자 정산 API(`iap.Settler`)에서 한 달 내역을 받아 원장과 맞춘다. 받은 내역은 보관하지 않는다. 결과는 스토어 대사와 같은 `iap_recon_items`에 `kind = "pg:<route>"`로 남고, 처리 표시도 같은 경로(`POST /admin/iap/recon/items/{id}/resolve`)다
+  - `POST /admin/iap/recon/pg/{route}/sync {period: "YYYY-MM", timezone?}`(기본 `Asia/Seoul`), `GET /admin/iap/recon/pg/{route}?period&status[&limit&before]`
+  - 주문 번호마다 한 줄. 보고서 쪽은 그 달 정산 내역의 결제 합·취소 합·수수료·정산액, 원장 쪽은 그 달에 승인됐으면 결제 금액과 그 달에 생긴 취소 기록의 합
+  - 상태: `matched`, `mismatch`(`amount`, `refund`, `currency`, `dispute`, `period` = 금액은 맞는데 승인 시각이 달 경계 너머), `only_store`(주문 번호를 못 찾은 줄은 `?<공급자 번호>` 키), `only_ledger`, `pending`(원장에만 있고 3일이 안 됨. 정산 내역은 다음 날부터 보인다)
+  - 결제 줄이 있는 주문은 `fee_amount`, `settled_amount`, `settled_currency`, `settled_at`(지급일을 알면)을 적는다. 원장·장부의 다른 값은 고치지 않는다. 금액이 다르면 단위 혼동을 먼저 의심한다
+  - 건별 정산 API가 있는 곳만 된다: 토스(`/v1/settlements`, 정산 매출일), Stripe(`/v1/balance_transactions`, 거래 시각), PayPal(`/v1/reporting/transactions`, 31일씩 나눠 부름). PortOne V2는 건별 수수료 API가 없고(콘솔 엑셀) 나이스 Start는 정산 API 문서가 "개발 중"이라 `422 recon_pg_unsupported`다
+  - 실제 응답으로 확인하지 못한 것: 토스 취소 건 금액의 부호(절댓값으로 받는다), PayPal 환불 줄에 `custom_field`가 오는지(없으면 같은 응답의 원 거래에서 이어받는다), Stripe 결제 줄의 `metadata`(없으면 PaymentIntent로 Checkout Session을 찾는다). 토스 정산 API는 한 번에 60초까지 걸린다고 해서 `TossConfig.Client`의 시간 제한을 그보다 길게 두어야 한다
 
 ### 16.10 앱 사용자 잇기와 두 경로로 산 경우
 
