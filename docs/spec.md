@@ -1476,3 +1476,14 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
   - 운영자: `GET /admin/iap/web/google/reports?state=rejected`, `POST /admin/iap/web/google/reports/{id}/requeue`(`{rebuild?}`. `rebuild`면 지워서 지금의 `ExternalTax`로 다시 만든다. 갱신 거래나 환불이 가리키는 거래는 409)
 - 하지 않는 것: 외부 혜택의 앱 설치 정보(`externalOfferDetails`), 외부 콘텐츠 링크(`externalContentLinkDetails`), 수동 보고에서 옮기기(`migratedTransactionProgram`), 선불 구독(`PREPAID`)·여러 번 나눠 내는 상품(`otherRecurringProduct`), 파트너 프로그램 코드, 수수료 계산, 빌링키 카드 등록 경로의 토큰 연결
 - 근거(2026-12-19 확인): developers.google.com의 `externaltransactions` 참조(만들기·조회·환불, 칸, ID 규칙), developer.android.com의 "outside-gpb-backend"(24시간 기한, 구독 회차, 환불)
+
+### 16.22 앱 SDK: 지역별 결제 경로 훅(#115)
+
+- 앱 안 결제와 스토어 밖 결제 중 무엇을 보일지는 앱이 정한다. 나라마다 스토어 규칙(애플 외부 구매 권한, 구글 대체 결제·외부 혜택)과 법이 다르고 자주 바뀌어서 키트에 지역 표를 두지 않는다
+- 경로: `store`(앱 안 결제), `web`(웹 결제), `appleExternal`(iOS, 16.20), `googleExternal`(Android, 16.21). 스토어 밖 경로는 어느 PG(`route`)로 팔지도 고른다
+- 앱은 판단 함수를 넣는다(Flutter `IapPayments.instance.chooser`, RN `iap.payments.chooser`). `choose(productId)`가 이 함수에 다음을 넘긴다
+  - `platform`: `ios`, `android`, `other`
+  - `storefront`: 스토어 계정의 나라(대문자). iOS는 세 글자(KOR), Android는 두 글자(KR), 모르면 빈 값. Flutter는 `InAppPurchase.countryCode()`, RN은 `react-native-iap`의 `getStorefront`(있는 판만)
+  - `webOffers`: 이 상품을 웹으로 파는 PG와 금액(`/iap/me`의 `web`)
+- 키트는 고를 수 없는 답을 앱 안 결제로 돌린다: 웹으로 팔지 않는 상품·PG, iOS가 아닌 기기의 `appleExternal`, Android가 아닌 기기의 `googleExternal`. 판단 함수가 없으면 늘 앱 안 결제다
+- 화면은 앱이 만든다. 이 훅으로 사용자의 선택을 미리 정하거나 거절한 사람에게 같은 안내를 다시 띄우지 않는다(각 스토어의 안내 화면 규칙, 전자상거래법 다크패턴 규제). 스토어 나라는 사용자가 있는 곳과 다를 수 있어 법이 요구하는 지역 판단의 증거로는 모자랄 수 있다

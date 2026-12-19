@@ -5,6 +5,7 @@ library;
 export 'src/entitlements.dart';
 export 'src/kit.dart';
 export 'src/notices.dart';
+export 'src/payment_path.dart';
 export 'src/plan.dart';
 export 'src/service.dart';
 export 'src/web_billing.dart';

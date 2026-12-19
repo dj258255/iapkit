@@ -8,7 +8,7 @@
 import type { EntitlementStore } from './entitlements';
 import { IapApiError, iapShouldFinish, type IapKit } from './kit';
 import { iapPlansOf, type IapPlan } from './plan';
-import { StoreUnfinishedExistsError, type StoreAdapter, type StoreEvent, type StoreProduct, type StoreTransaction } from './store';
+import { StoreUnfinishedExistsError, type StoreAdapter, type StoreEvent, type StoreProduct, type StoreRoute, type StoreTransaction } from './store';
 import { Observable, isRecord, sleep, type Json } from './util';
 import type { IapProduct } from './entitlements';
 
@@ -107,6 +107,19 @@ export class IapService extends Observable<IapServiceSnapshot> {
   }
 
   // 스토어 어댑터는 실제로 쓸 때 처음 만든다(결제가 꺼진 빌드와 시험에서는 만들지 않는다)
+  /** 스토어의 경로와 계정 나라(모르면 빈 값). 결제가 꺼진 빌드면 스토어를 만들지 않고 null */
+  async storefront(): Promise<{ route: StoreRoute; country: string } | null> {
+    if (!this.kit.enabled) return null;
+    const s = this.store;
+    let country = '';
+    try {
+      country = (await s.countryCode?.()) ?? '';
+    } catch {
+      // 스토어에 닿지 못하면 나라를 모른다
+    }
+    return { route: s.route, country: country.trim().toUpperCase() };
+  }
+
   private get store(): StoreAdapter {
     return (this._store ??= this.kit.createStore());
   }

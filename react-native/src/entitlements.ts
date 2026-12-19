@@ -109,6 +109,8 @@ export interface EntitlementSnapshot {
   accountToken: string;
   products: readonly IapProduct[];
   routes: readonly string[];
+  /** 스토어 밖 결제(PG)로 파는 상품과 금액(/iap/me의 web). PG가 꺼져 있으면 비어 있다 */
+  webOffers: readonly IapWebOffer[];
   sales: boolean;
   seller: Readonly<Record<string, string>>;
   unreadNotices: number;
@@ -132,6 +134,7 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
   accountToken = '';
   products: IapProduct[] = [];
   routes: string[] = [];
+  webOffers: IapWebOffer[] = [];
   /** 서버가 지금 새 구매를 받는지(/iap/me의 sales). false면 buy가 결제를 시작하지 않는다. 기기에 저장하지 않는다 */
   sales = true;
   /** 사업자 정보(서버 설정에서 온다). 키: name, owner, address, phone, email, bizNo, saleNo */
@@ -177,6 +180,7 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
       accountToken: this.accountToken,
       products: [...this.products],
       routes: [...this.routes],
+      webOffers: [...this.webOffers],
       sales: this.sales,
       seller: { ...this.seller },
       unreadNotices: this.unreadNotices,
@@ -230,6 +234,8 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
     }
     if (typeof j.unreadNotices === 'number') this.unreadNotices = Math.trunc(j.unreadNotices);
     if (Array.isArray(j.routes)) this.routes = j.routes.map(str);
+    if (Array.isArray(j.web)) this.webOffers = j.web.map(parseWebOffer).filter((o): o is IapWebOffer => o !== null);
+    else if ('routes' in j) this.webOffers = []; // /iap/me인데 web이 없으면 PG가 꺼졌다
     if (typeof j.sales === 'boolean') this.sales = j.sales;
     this.loaded = true;
     if (save) {
@@ -267,4 +273,20 @@ export class EntitlementStore extends Observable<EntitlementSnapshot> {
     await this.kit.storage.remove(cacheKey).catch(() => {});
     this.notify();
   }
+}
+
+/** 스토어 밖 결제로 파는 상품과 금액(서버 /iap/me의 web 한 줄). amount는 통화의 최소 단위 정수(KRW 4900, USD 999 = 9.99) */
+export interface IapWebOffer {
+  route: string;
+  productId: string;
+  currency: string;
+  amount: number;
+}
+
+function parseWebOffer(v: unknown): IapWebOffer | null {
+  if (!isRecord(v) || typeof v.amount !== 'number') return null;
+  const route = str(v.route),
+    productId = str(v.productId);
+  if (!route || !productId) return null;
+  return { route, productId, currency: str(v.currency), amount: Math.trunc(v.amount) };
 }

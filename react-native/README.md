@@ -138,6 +138,7 @@ await iap.webPay.resume();
 - 주소 쿼리는 직접 읽는다(React Native의 `URLSearchParams`는 판에 따라 `get`이 없다)
 - 애플 외부 구매 토큰: `iap.webPay.sendAppleExternalToken(token)` → `checkout({ ..., externalPurchaseId })`. Flutter판과 같다
 - 구글 대체 결제·외부 혜택: `checkout({ ..., googleExternalToken })`
+- 결제 경로 훅: `iap.payments.chooser = (c) => ({ path: 'store' })`, `await iap.payments.choose(productId)`. Flutter판과 같다. 스토어 나라는 어댑터가 `react-native-iap`의 `getStorefront`로 읽는다(없는 판이면 빈 값)
 
 정기 결제(빌링키)는 `iap.webBilling`이다. Flutter판의 "정기 결제" 절과 같다.
 

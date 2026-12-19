@@ -122,6 +122,8 @@
   - SDK: Flutter·RN `checkout(googleExternalToken)`
   - 깨지는 변경: 없음. 마이그레이션 수(21), 키트 테이블 수(37)를 고정한 시험이 있으면 고친다
 
+- 앱 SDK: 지역별 결제 경로 훅(#115, `spec.md` 16.22). Flutter `IapPayments`(`chooser`, `choose`), `IapPaymentChoice`, `IapPaymentContext`, `IapWebOffer`, `EntitlementStore.webOffers`. RN `iap.payments`, `StoreAdapter.countryCode`(선택), `IapService.storefront`. 판단은 앱이 하고, 고를 수 없는 답은 앱 안 결제로 돌린다
+
 ## v0.12.0 (2026-12-18)
 
 운영자 지급(grants). 운영자가 스토어 결제 없이 권한을 준다(운영진 · 시험 계정 · 보상). 책장한켠에서 "관리자 화면에서 특정 사용자에게 유료 기능을 주자"는 요청에서 나왔다.

@@ -83,4 +83,6 @@ export interface StoreAdapter {
   restore(accountToken: string): Promise<void>;
   /** 스토어의 구독 관리 화면 열기 */
   openManageSubscriptions(productId?: string): Promise<void>;
+  /** 스토어 계정의 나라. 애플은 ISO 3166-1 세 글자(KOR), 구글은 두 글자(KR). 못 읽으면 빈 값 */
+  countryCode?(): Promise<string>;
 }

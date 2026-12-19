@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'kit.dart';
+import 'payment_path.dart';
 
 const _cacheKey = 'iap-status:v2';
 
@@ -181,6 +182,9 @@ class EntitlementStore extends ChangeNotifier {
   /// 서버가 받는 결제 경로(apple, google)
   List<String> routes = const [];
 
+  /// 스토어 밖 결제(PG)로 파는 상품과 금액(/iap/me의 web). PG가 꺼져 있으면 비어 있다
+  List<IapWebOffer> webOffers = const [];
+
   /// 서버가 지금 새 구매를 받는지(/iap/me의 sales). false면 buy가 결제를 시작하지 않는다. 가진 것과 복원은 그대로다.
   /// 기기에 저장하지 않는다: 앱을 켤 때마다 서버에 다시 묻는다(옛 서버는 이 칸을 주지 않아 늘 true다)
   bool sales = true;
@@ -232,6 +236,11 @@ class EntitlementStore extends ChangeNotifier {
     if (j['seller'] is Map) seller = {for (final e in (j['seller'] as Map).entries) if ('${e.value}'.trim().isNotEmpty) '${e.key}': '${e.value}'.trim()};
     if (j['unreadNotices'] is num) unreadNotices = (j['unreadNotices'] as num).toInt();
     if (j['routes'] is List) routes = [for (final r in j['routes'] as List) '$r'];
+    if (j['web'] is List) {
+      webOffers = [for (final o in j['web'] as List) ?IapWebOffer.from(o)];
+    } else if (j.containsKey('routes')) {
+      webOffers = const []; // /iap/me인데 web이 없으면 PG가 꺼졌다
+    }
     if (j['sales'] is bool) sales = j['sales'] as bool;
     loaded = true;
     if (save) {
