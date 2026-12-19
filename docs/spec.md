@@ -1363,6 +1363,18 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 - 가상 계좌의 환불 계좌 받기, 입금 부족·초과 처리(상태와 기한만)
 - 지역별 결제 화면 판단, 세금 계산, 환율 환산
 
+### 16.19 공급자별 차이
+
+| 공급자(`route`) | 결제 키 | 결제창 준비(`Prepare`) | 승인(`Confirm`) | 멱등 | 웹훅 확인 | 통화 |
+|---|---|---|---|---|---|---|
+| 토스 `toss` | `paymentKey`(결제창이 줌) | 부르지 않음. 수단만 SDK `method`로 | `POST /v1/payments/confirm` | `Idempotency-Key` | HMAC(선택), 입금 알림은 `secret` 비교 | KRW |
+| PortOne V2 `portone` | 결제 번호 = 주문 번호 | 부르지 않음. SDK 값(`storeId`, `channelKey`, `paymentId`, `payMethod`) | 조회. 수동 승인 채널이면 `params.paymentToken`으로 `/confirm` | 없음. 같은 결제 번호는 한 번만 성공, 취소는 `currentCancellableAmount` | Standard Webhooks(선택) | 최소 단위 정수 |
+| Stripe `stripe` | Checkout Session ID(`cs_…`) | 세션 만들기, `url`로 보냄 | 조회(`payment_status=paid`) | `Idempotency-Key` | `Stripe-Signature`(선택) | 최소 단위 정수(3자리 통화는 끝자리 0) |
+| PayPal `paypal` | PayPal 주문 ID | 주문 만들기, 승인 `url`로 보냄 | 승인된 주문만 capture(`NeedsConfirm`) | `PayPal-Request-Id` | 검증 API(선택, 실패하면 401로 다시 받음) | 10진 글자. KRW 없음 |
+
+- 웹훅이 우리 결제 키가 아닌 번호를 가리키면(Stripe 환불·분쟁의 PaymentIntent, PayPal capture) 그 번호로 공급자에 물어 주문을 찾는다
+- 키 오류(401·403)는 결과 모름으로 둔다. 우리 설정 실수라 고칠 때까지 같은 답이고, 실패로 닫으면 결제된 돈을 놓친다
+
 ### 16.18 정한 것(2026-12-18)
 
 - 웹 가격표는 키트 테이블(`iap_web_prices`)에 둔다. 운영자 화면에서 바꾸고 Go판·Java판이 같은 값을 읽는다

@@ -73,7 +73,7 @@ kit.Auth = func(w http.ResponseWriter, r *http.Request) (int64, bool) {
 // 번호의 종류가 사용자 테이블과 다르면(UUID 테이블에 int64 등) 그 요청은 500이다. 조용히 변환하지 않는다
 kit.Admin = myAdminCheck                // 없으면 운영자 경로는 404
 // 스토어 밖 결제(PG)를 쓰면(ModuleWebPayments를 켠 DB): 공급자를 채운다. 경로 이름은 스토어와 겹치지 않게
-//   kit.Payments = iapkit.PaymentsFromEnv()   // IAP_TOSS_SECRET_KEY 등. 웹 가격은 iap_web_prices에 넣는다
+//   kit.Payments = iapkit.PaymentsFromEnv()   // IAP_TOSS_*, IAP_PORTONE_*, IAP_STRIPE_*, IAP_PAYPAL_*. 웹 가격은 iap_web_prices에 넣는다
 
 mux := http.NewServeMux()
 kit.Routes(mux)                         // 결제가 꺼져 있으면 아무것도 붙지 않는다
@@ -146,6 +146,19 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `IAP_SELLER_JSON` | 앱에 보일 사업자 정보 JSON(`name, owner, address, phone, email, bizNo, saleNo, host`). 공개 저장소에 적지 않는다 |
 | `IAP_TOSS_SECRET_KEY` | 토스페이먼츠 시크릿 키(`PaymentsFromEnv`). `test_`로 시작하면 샌드박스로 적는다. web 모듈이 필요하다 |
 | `IAP_TOSS_WEBHOOK_KEYS` | 토스 웹훅 서명 키(쉼표로 둘까지, 선택). 비면 서명을 보지 않는다. 본문을 믿지 않고 조회 API로 다시 읽으므로 위조 본문으로는 지급되지 않는다 |
+| `IAP_PORTONE_API_SECRET` | PortOne V2 API Secret(채널의 PG 시크릿이 아니다). 경로 `portone`. 결제 번호 = 우리 주문 번호 |
+| `IAP_PORTONE_STORE_ID`, `IAP_PORTONE_CHANNEL_KEY` | 결제창 SDK에 넘길 상점 ID·채널 키. checkout 응답 `checkout.params`에 실린다 |
+| `IAP_PORTONE_TEST` | `true`면 테스트 채널(샌드박스로 적는다). 시크릿으로는 구분되지 않는다 |
+| `IAP_PORTONE_WEBHOOK_SECRETS` | 웹훅 시크릿(`whsec_…`, 쉼표로 둘까지, 선택). Standard Webhooks 서명 |
+| `IAP_STRIPE_SECRET_KEY` | Stripe 시크릿 키(`sk_test_…`면 샌드박스). 경로 `stripe`. 제한 키(`rk_…`)를 권한다 |
+| `IAP_STRIPE_SUCCESS_URL`, `IAP_STRIPE_CANCEL_URL` | 결제창이 돌아올 주소(필수). `{ORDER_ID}`는 주문 번호, `{CHECKOUT_SESSION_ID}`는 Stripe가 바꾼다 |
+| `IAP_STRIPE_WEBHOOK_SECRETS` | 엔드포인트 서명 시크릿(`whsec_…`, 쉼표로 둘까지, 선택) |
+| `IAP_STRIPE_API_VERSION` | `Stripe-Version` 헤더(선택. 비면 계정 기본) |
+| `IAP_PAYPAL_CLIENT_ID`, `IAP_PAYPAL_CLIENT_SECRET` | PayPal REST 앱 자격. 경로 `paypal`. 원화는 받지 않는다(USD·EUR·GBP·JPY) |
+| `IAP_PAYPAL_SANDBOX` | `true`면 샌드박스(`api-m.sandbox.paypal.com`) |
+| `IAP_PAYPAL_RETURN_URL`, `IAP_PAYPAL_CANCEL_URL` | 승인 화면이 돌아올 주소(필수). `{ORDER_ID}`는 주문 번호 |
+| `IAP_PAYPAL_WEBHOOK_ID` | 등록한 웹훅 ID(선택). 있으면 PayPal 검증 API로 서명을 확인하고, 확인하지 못하면 401로 답해 다시 받는다 |
+| `IAP_PAYPAL_BRAND` | 승인 화면에 보일 이름(선택) |
 | `IAP_RENEWAL_NOTICE_DAYS` | 연 구독 갱신 예정 고지를 며칠 전에 쓸지(2~60, 기본 14) |
 
 키 값은 저장소·이슈·PR에 적지 않는다. 배포 환경에만 둔다.

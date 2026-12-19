@@ -44,19 +44,44 @@ const (
 	iapWebMaxParamValue = 4096
 )
 
-// PaymentsFromEnv는 환경 변수로 켠 결제 공급자를 준다. 없으면 빈 맵이다.
-//   - IAP_TOSS_SECRET_KEY: 토스페이먼츠 시크릿 키(test_sk…면 샌드박스)
-//   - IAP_TOSS_WEBHOOK_KEYS: 웹훅 서명 키(쉼표로 둘까지, 선택). 비면 서명을 보지 않는다(본문을 믿지 않고 조회하므로 지급은 안전하다)
+// PaymentsFromEnv는 환경 변수로 켠 결제 공급자를 준다. 없으면 빈 맵이다. 웹훅 키·시크릿은 비면 서명을 보지 않는다
+// (본문을 믿지 않고 조회하므로 지급은 안전하다). 쉼표로 둘까지 받는 값은 키를 바꾸는 동안 옛 키와 새 키를 함께 둔다.
+//   - 토스: IAP_TOSS_SECRET_KEY(test_sk…면 샌드박스), IAP_TOSS_WEBHOOK_KEYS
+//   - PortOne V2: IAP_PORTONE_API_SECRET, IAP_PORTONE_STORE_ID, IAP_PORTONE_CHANNEL_KEY, IAP_PORTONE_TEST(true면 테스트 채널), IAP_PORTONE_WEBHOOK_SECRETS
+//   - Stripe: IAP_STRIPE_SECRET_KEY(sk_test_…면 샌드박스), IAP_STRIPE_SUCCESS_URL, IAP_STRIPE_CANCEL_URL, IAP_STRIPE_WEBHOOK_SECRETS, IAP_STRIPE_API_VERSION
+//   - PayPal: IAP_PAYPAL_CLIENT_ID, IAP_PAYPAL_CLIENT_SECRET, IAP_PAYPAL_SANDBOX, IAP_PAYPAL_RETURN_URL, IAP_PAYPAL_CANCEL_URL, IAP_PAYPAL_WEBHOOK_ID, IAP_PAYPAL_BRAND
+//
+// 돌아올 주소의 {ORDER_ID}는 주문 번호로 바뀐다
 func PaymentsFromEnv() map[iap.Route]iap.PaymentProvider {
 	out := map[iap.Route]iap.PaymentProvider{}
-	if key := strings.TrimSpace(os.Getenv("IAP_TOSS_SECRET_KEY")); key != "" {
-		var hooks [][]byte
-		for _, k := range strings.Split(os.Getenv("IAP_TOSS_WEBHOOK_KEYS"), ",") {
-			if k = strings.TrimSpace(k); k != "" {
-				hooks = append(hooks, []byte(k))
+	env := func(k string) string { return strings.TrimSpace(os.Getenv(k)) }
+	list := func(k string) []string {
+		var vs []string
+		for _, v := range strings.Split(os.Getenv(k), ",") {
+			if v = strings.TrimSpace(v); v != "" {
+				vs = append(vs, v)
 			}
 		}
+		return vs
+	}
+	if key := env("IAP_TOSS_SECRET_KEY"); key != "" {
+		var hooks [][]byte
+		for _, k := range list("IAP_TOSS_WEBHOOK_KEYS") {
+			hooks = append(hooks, []byte(k))
+		}
 		out[iap.RouteToss] = iap.NewToss(iap.TossConfig{SecretKey: key, WebhookKeys: hooks})
+	}
+	if key := env("IAP_PORTONE_API_SECRET"); key != "" {
+		out[iap.RoutePortOne] = iap.NewPortOne(iap.PortOneConfig{APISecret: key, StoreID: env("IAP_PORTONE_STORE_ID"),
+			ChannelKey: env("IAP_PORTONE_CHANNEL_KEY"), Test: env("IAP_PORTONE_TEST") == "true", WebhookSecrets: list("IAP_PORTONE_WEBHOOK_SECRETS")})
+	}
+	if key := env("IAP_STRIPE_SECRET_KEY"); key != "" {
+		out[iap.RouteStripe] = iap.NewStripe(iap.StripeConfig{SecretKey: key, SuccessURL: env("IAP_STRIPE_SUCCESS_URL"), CancelURL: env("IAP_STRIPE_CANCEL_URL"),
+			WebhookSecrets: list("IAP_STRIPE_WEBHOOK_SECRETS"), APIVersion: env("IAP_STRIPE_API_VERSION")})
+	}
+	if id := env("IAP_PAYPAL_CLIENT_ID"); id != "" {
+		out[iap.RoutePayPal] = iap.NewPayPal(iap.PayPalConfig{ClientID: id, ClientSecret: env("IAP_PAYPAL_CLIENT_SECRET"), Sandbox: env("IAP_PAYPAL_SANDBOX") == "true",
+			ReturnURL: env("IAP_PAYPAL_RETURN_URL"), CancelURL: env("IAP_PAYPAL_CANCEL_URL"), WebhookID: env("IAP_PAYPAL_WEBHOOK_ID"), BrandName: env("IAP_PAYPAL_BRAND")})
 	}
 	return out
 }
@@ -275,9 +300,14 @@ func (s *Kit) iapWebPrepare(ctx context.Context, prep iap.Preparer, req iap.Chec
 	cancel()
 	ctx = context.WithoutCancel(ctx)
 	if err == nil && c.ProviderKey != "" {
+		// 공급자 세션이 우리 기한보다 길면(Stripe는 최소 30분) 줄의 기한도 늘린다. 세션이 살아 있는 동안 닫지 않는다
+		due := req.ExpiresAt
+		if c.ExpiresAt.After(due) {
+			due = c.ExpiresAt
+		}
 		var tag pgconn.CommandTag
-		tag, err = s.DB.Exec(ctx, `UPDATE iap_payments SET provider_key=$2, updated_at=now() WHERE order_id=$1 AND state='pending' AND provider_key IS NULL`,
-			req.OrderID, c.ProviderKey)
+		tag, err = s.DB.Exec(ctx, `UPDATE iap_payments SET provider_key=$2, expires_at=$3, check_after=$3, updated_at=now()
+			WHERE order_id=$1 AND state='pending' AND provider_key IS NULL`, req.OrderID, c.ProviderKey, due)
 		if err == nil && tag.RowsAffected() == 0 {
 			err = fmt.Errorf("iap web: order %s closed while preparing", req.OrderID)
 		}
@@ -844,9 +874,32 @@ func (s *Kit) iapWebNotify(route iap.Route) handler {
 
 // iapWebProcessNotice는 받아 둔 공급자 알림 한 건을 처리한다: 결제를 찾고, 공급자에 다시 묻고, 전이한다.
 func (s *Kit) iapWebProcessNotice(ctx context.Context, prov iap.PaymentProvider, n iapNoticeRow) (result, note string) {
-	row, err := iapScanPay(s.DB.QueryRow(ctx, `SELECT `+iapPayCols+` FROM iap_payments
-		WHERE route=$1 AND ((provider_key=$2 AND $2<>'') OR (order_id=$3 AND $3<>'')) ORDER BY (provider_key=$2) DESC LIMIT 1`,
-		string(n.Route), n.TargetID, n.OrderID))
+	find := func(key, order string) (iapPayRow, error) {
+		return iapScanPay(s.DB.QueryRow(ctx, `SELECT `+iapPayCols+` FROM iap_payments
+			WHERE route=$1 AND ((provider_key=$2 AND $2<>'') OR (order_id=$3 AND $3<>'')) ORDER BY (provider_key=$2) DESC LIMIT 1`,
+			string(n.Route), key, order))
+	}
+	row, err := find(n.TargetID, n.OrderID)
+	if errors.Is(err, pgx.ErrNoRows) && n.TargetID != "" {
+		// 알림이 우리 결제 키가 아닌 다른 번호를 가리킨다(Stripe 환불·분쟁 이벤트의 PaymentIntent). 공급자에 물어 주문을 찾는다
+		callCtx, cancel := context.WithTimeout(ctx, iapStoreTimeout)
+		p, gerr := prov.Get(callCtx, n.TargetID)
+		cancel()
+		if errors.Is(gerr, iap.ErrNotFound) {
+			return "ignored", "우리가 연 결제가 아님"
+		} else if gerr != nil {
+			return "failed", gerr.Error()
+		}
+		if row, err = find(p.ProviderKey, p.OrderID); err == nil {
+			if p.OrderID != row.OrderID {
+				return "ignored", "주문 번호가 다른 결제"
+			}
+			if err = s.iapWebApplyGot(ctx, prov, row, p); err != nil {
+				return "failed", err.Error()
+			}
+			return "processed", ""
+		}
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "ignored", "우리가 연 결제가 아님"
 	} else if err != nil {

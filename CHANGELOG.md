@@ -54,6 +54,9 @@
   - 버린 세션은 원래 기한 뒤 대조가 한 번 더 묻는다(옛 창에서 결제가 끝났으면 준다). 결제자가 승인만 해 둔 결제는 웹훅·대조가 승인을 부른다. 키 없는 결과 모름은 주문 번호로 묻는다
   - 토스: `Prepare`(수단 → SDK `method`), `GetByOrder`. 빈 결제 키 승인은 거절
   - 깨지는 변경: 없음(`PaymentProvider` 인터페이스는 그대로다. 새 기능은 따로 된 인터페이스다)
+- PG 어댑터 셋: PortOne V2(`iap.NewPortOne`), Stripe Checkout(`iap.NewStripe`), PayPal Orders v2(`iap.NewPayPal`). `PaymentsFromEnv`가 `IAP_PORTONE_*`, `IAP_STRIPE_*`, `IAP_PAYPAL_*`로 켠다. 차이는 spec.md 16.19
+  - 웹훅이 우리 결제 키가 아닌 번호를 가리키면 공급자에 물어 주문을 찾는다. 공급자 세션이 우리 기한보다 길면 줄의 기한도 늘린다
+  - 실제 계정 시험은 하지 않았다(가짜 서버 시험만). 샌드박스 키로 한 번 돌려 본 뒤 쓴다
 - 요청 ID(#102). **DB 변경: `018_event_request_id`**(`iap_events.request_id`, 트리거 함수 `iap_event` 교체)
   - `X-Request-Id`를 받고(없으면 `traceparent`의 trace-id, 그것도 없으면 새로) 응답 헤더로 돌려준다. 키트 경로와 단독 서버 전체
   - 키트가 여는 트랜잭션에 심어 이벤트 `requestId`로 싣는다. 웹훅 본문, Kafka 헤더 `request-id`에도 간다

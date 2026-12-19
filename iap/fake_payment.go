@@ -28,6 +28,10 @@ type FakePG struct {
 	// CaptureByUs가 true면 결제창에서 승인만 되고 돈은 우리 승인(Confirm)에서 나간다(PayPal). false면 결제창에서 끝난다(Stripe Checkout, PortOne)
 	CaptureByUs bool
 	Prepared    []CheckoutRequest // Prepare가 받은 요청
+	// SessionTTL이 있으면 Prepare가 그만큼 긴 세션 기한을 준다(Stripe 최소 30분처럼 우리 기한보다 길 때)
+	SessionTTL time.Duration
+	// Alias는 다른 번호 → 결제 키다. Get이 다른 번호로도 찾는다(Stripe PaymentIntent, PayPal capture)
+	Alias map[string]string
 }
 
 func (f *FakePG) Prepare(_ context.Context, r CheckoutRequest) (Checkout, error) {
@@ -47,6 +51,9 @@ func (f *FakePG) Prepare(_ context.Context, r CheckoutRequest) (Checkout, error)
 		f.pays[key] = &Payment{Route: f.R, ProviderKey: key, OrderID: r.OrderID, State: PayPending, ProviderState: "CREATED",
 			Amount: r.Amount, Balance: r.Amount, Currency: r.Currency, Method: "카드"}
 		out.ProviderKey, out.URL = key, "https://pg.example/checkout/"+key
+		if f.SessionTTL > 0 {
+			out.ExpiresAt = time.Now().Add(f.SessionTTL)
+		}
 	}
 	return out, nil
 }
@@ -174,6 +181,9 @@ func (f *FakePG) Get(_ context.Context, key string) (Payment, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.count("Get")
+	if real, ok := f.Alias[key]; ok {
+		key = real
+	}
 	p := f.pays[key]
 	if p == nil {
 		return Payment{}, fmt.Errorf("%w: fake %s", ErrNotFound, key)
