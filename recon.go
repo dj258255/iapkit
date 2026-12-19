@@ -64,6 +64,7 @@ func (s *Kit) routeIAPRecon(m *http.ServeMux) {
 	m.HandleFunc("POST /admin/iap/recon/items/{id}/resolve", s.wrap(s.needs(ModuleLedger, s.iapAdminReconResolve)))
 	m.HandleFunc("GET /admin/iap/recon/confirm", s.wrap(s.needs(ModuleLedger, s.iapAdminReconConfirmView)))
 	m.HandleFunc("POST /admin/iap/recon/confirm", s.wrap(s.needs(ModuleLedger, s.iapAdminReconConfirm)))
+	s.routeReconPG(m)
 }
 
 // 보관하는 원문(gzip)의 상한. 마이그레이션 010의 CHECK와 같다
