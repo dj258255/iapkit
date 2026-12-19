@@ -46,6 +46,11 @@ type Payment struct {
 	// NeedsConfirm은 결제자가 결제창에서 승인했고 우리 승인(capture)을 기다린다는 뜻이다(State는 PayPending).
 	// 앱이 확인 요청을 보내지 못했어도 웹훅·대조가 승인을 부른다(PayPal APPROVED 등)
 	NeedsConfirm bool
+	// SubscriptionID는 결제창이 공급자 구독을 만들었을 때(Stripe Checkout subscription 모드) 그 구독 ID다.
+	// InvoiceID는 이 결제가 갚은 첫 인보이스다. 원장의 transaction_id가 된다(갱신 인보이스와 같은 키 모양)
+	SubscriptionID string
+	InvoiceID      string
+	PlanID         string // 결제창을 열 때 준 CheckoutRequest.PlanID
 	// Raw는 조회 응답 원본에서 결제 수단 식별자와 비밀 값(입금 secret, 가상 계좌 번호, 환불 계좌)을 지운 JSON이다.
 	// 카드 번호는 공급자가 가린 값이지만 이것도 지운다. 키트는 이 값을 그대로 저장한다
 	Raw []byte
@@ -89,6 +94,10 @@ type CheckoutRequest struct {
 	ProductID string
 	// Method는 결제창에서 바로 열 수단이다. 빈 값이면 공급자 화면에서 고른다. 아는 값: MethodCard 등
 	Method string
+	// Period가 있으면 정기 결제를 연다(month · year). 공급자가 구독을 만들고 갱신한다(SubscriptionProvider).
+	// PlanID는 그 요금제다. 공급자가 세션에 실어 두었다가 Payment.PlanID로 돌려준다(요금제가 여럿인 상품에서 지급할 때 고른다)
+	Period string
+	PlanID string
 	// ExpiresAt은 우리 쪽 결제창 기한이다. 세션을 만드는 공급자는 이 시각에 세션도 끝나게 한다(늦은 결제를 줄인다)
 	ExpiresAt time.Time
 }
@@ -145,6 +154,8 @@ type PaymentHint struct {
 	DedupID       string // 같은 알림을 거르는 값. 공급자 이벤트 ID가 없으면 본문 해시
 	Kind          string // 알림 종류(기록용)
 	DepositSecret string // 입금 알림의 secret. 조회한 결제의 DepositSecret과 같아야 받는다
+	// SubscriptionID가 있으면 공급자 구독의 알림이다(Stripe invoice.*, customer.subscription.*). 키트가 구독을 다시 읽는다
+	SubscriptionID string
 }
 
 // PaymentProvider는 PG 하나다. 토스 구현과 시험용 가짜가 이 모양을 따른다.

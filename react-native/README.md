@@ -148,6 +148,8 @@ const { cards, subscriptions } = await iap.webBilling.list();
 await iap.webBilling.cancel(subscriptions[0]!.originalId);
 ```
 
+Stripe 구독은 `iap.webPay.checkout({ route: 'stripe', productId })`로 연다. 목록에서 `renewedBy === 'provider'`이고 해지는 같은 `cancel`이다.
+
 ### 고지와 구매 내역
 
 - `iap.fetchNotices()`: 로그인 안 함·예전 서버(404)는 null, 그 밖의 실패는 `IapNoticesUnavailable`

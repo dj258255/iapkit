@@ -186,13 +186,14 @@ func (s *Kit) iapWebCheckout(w http.ResponseWriter, r *http.Request) error {
 		Target    string `json:"target"`
 		Currency  string `json:"currency"`
 		Method    string `json:"method"`
+		PlanID    string `json:"planId"` // 구독 상품의 요금제(여럿일 때)
 	}
 	if err = decode(r, &body); err != nil {
 		return err
 	}
 	prov := s.Payments[iap.Route(body.Route)]
 	target, ok := s.IAPRules.target(body.Target)
-	if prov == nil || body.ProductID == "" || !ok || (s.IAPRules.TargetRequired && target == "") || len(body.Method) > 32 {
+	if prov == nil || body.ProductID == "" || !ok || len(body.Method) > 32 {
 		return bad
 	}
 	prep, _ := prov.(iap.Preparer)
@@ -215,23 +216,42 @@ func (s *Kit) iapWebCheckout(w http.ResponseWriter, r *http.Request) error {
 	} else if err != nil {
 		return err
 	}
-	// 구독은 빌링키 정기 결제(#107)에서 연다
-	if !product.Active || product.Kind != iap.KindProduct {
+	if !product.Active {
 		return iapUnknownProduct
+	}
+	if product.Kind != iap.KindSubscription && s.IAPRules.TargetRequired && target == "" {
+		return bad // 대상은 한 번 사는 상품에만 쓴다. 구독은 대상 없이 연다
 	}
 	units := max(product.Units, 1)
 	var amount int64
-	var currency string
-	var prices int
-	if err = s.DB.QueryRow(ctx, `SELECT count(*) OVER (), amount, currency FROM iap_web_prices
-		WHERE route=$1 AND product_id=$2 AND active AND ($3='' OR currency=upper($3)) ORDER BY currency LIMIT 1`,
-		string(route), body.ProductID, body.Currency).Scan(&prices, &amount, &currency); errors.Is(err, pgx.ErrNoRows) {
-		return iapUnknownProduct
-	} else if err != nil {
-		return err
-	}
-	if prices > 1 {
-		return bad // 통화가 여럿이면 앱이 고른다
+	var currency, period, planID string
+	switch {
+	case product.Kind == iap.KindSubscription:
+		// 구독은 공급자가 갱신하는 곳(Stripe Billing, iap.SubscriptionProvider)만 결제창으로 연다. 키트가 갱신하는 곳은 빌링키(/iap/web/billing)
+		if _, ok := prov.(iap.SubscriptionProvider); !ok || prep == nil {
+			return iapUnknownProduct
+		}
+		target = "" // 구독은 대상 없이 연다(SDK가 기본 대상을 실어 보내도 쓰지 않는다)
+		plan, err := s.iapBillPlanOf(ctx, s.DB, route, body.ProductID, body.PlanID)
+		if err != nil {
+			return err
+		}
+		if err = s.iapBillGuard(ctx, s.DB, user, plan); err != nil {
+			return err
+		}
+		units, amount, currency, period, planID = 1, plan.amount, plan.currency, plan.period, plan.planID
+	default:
+		var prices int
+		if err = s.DB.QueryRow(ctx, `SELECT count(*) OVER (), amount, currency FROM iap_web_prices
+			WHERE route=$1 AND product_id=$2 AND active AND ($3='' OR currency=upper($3)) ORDER BY currency LIMIT 1`,
+			string(route), body.ProductID, body.Currency).Scan(&prices, &amount, &currency); errors.Is(err, pgx.ErrNoRows) {
+			return iapUnknownProduct
+		} else if err != nil {
+			return err
+		}
+		if prices > 1 {
+			return bad // 통화가 여럿이면 앱이 고른다
+		}
 	}
 	if _, ok := iap.CurrencyExp(currency); !ok {
 		return fmt.Errorf("iap web: unsupported currency %s for %s/%s", currency, route, body.ProductID)
@@ -245,7 +265,11 @@ func (s *Kit) iapWebCheckout(w http.ResponseWriter, r *http.Request) error {
 	if err = s.iapLockUser(ctx, tx, user); err != nil {
 		return err
 	}
-	if cap := s.IAPRules.Cap; cap > 0 {
+	if period != "" {
+		if err = s.iapBillGuard(ctx, tx, user, iapBillPlan{productID: body.ProductID, entitlement: product.Entitlement}); err != nil {
+			return err // 잠근 뒤 한 번 더
+		}
+	} else if cap := s.IAPRules.Cap; cap > 0 {
 		paid, err := iapTargetPaid(ctx, tx, user, target, s.IAPSandbox)
 		if err != nil {
 			return err
@@ -292,7 +316,7 @@ func (s *Kit) iapWebCheckout(w http.ResponseWriter, r *http.Request) error {
 		"expiresAt": expires.UTC().Format(time.RFC3339)}
 	if prep != nil {
 		c, err := s.iapWebPrepare(ctx, prep, iap.CheckoutRequest{OrderID: orderID, Amount: amount, Currency: currency,
-			OrderName: body.ProductID, ProductID: body.ProductID, Method: body.Method, ExpiresAt: expires})
+			OrderName: body.ProductID, ProductID: body.ProductID, Method: body.Method, Period: period, PlanID: planID, ExpiresAt: expires})
 		if err != nil {
 			return err
 		}
@@ -613,6 +637,10 @@ func (s *Kit) iapPayApply(ctx context.Context, id int64, p iap.Payment) (iapPayO
 		if purchaseID, err = s.iapPaySubGrant(ctx, tx, row, p); err != nil {
 			return out, err
 		}
+	} else if gives && purchaseID == nil && p.SubscriptionID != "" {
+		if purchaseID, err = s.iapPayProviderSubGrant(ctx, tx, row, p); err != nil {
+			return out, err
+		}
 	} else if gives && purchaseID == nil {
 		if purchaseID, err = s.iapPayGrant(ctx, tx, row, p, &out); err != nil {
 			return out, err
@@ -680,6 +708,13 @@ func (s *Kit) iapPayApply(ctx context.Context, id int64, p iap.Payment) (iapPayO
 
 // iapPayGrant는 끝난 결제를 원장에 넣고 대상·상한·결제 완료 고지를 정한다. 원장 줄 번호를 돌려준다. iapPayApply의 트랜잭션 안에서 부른다
 func (s *Kit) iapPayGrant(ctx context.Context, tx pgx.Tx, row iapPayRow, p iap.Payment, out *iapPayOutcome) (*int64, error) {
+	// 구독 상품을 한 번 사는 상품으로 넣지 않는다(기간 없는 권한이 된다). 공급자가 구독 ID를 주지 않았으면 지급을 멈추고 오류로 남긴다
+	var kind string
+	if err := tx.QueryRow(ctx, `SELECT kind FROM iap_products WHERE route=$1 AND product_id=$2`, string(row.Route), row.ProductID).Scan(&kind); err != nil {
+		return nil, err
+	} else if kind == string(iap.KindSubscription) {
+		return nil, fmt.Errorf("iap web: subscription product %s paid without a provider subscription (order %s)", row.ProductID, row.OrderID)
+	}
 	exp, _ := iap.CurrencyExp(row.Currency)
 	milli := row.Amount * 1000
 	for range exp {
@@ -841,7 +876,7 @@ func (s *Kit) iapWebNotify(route iap.Route) handler {
 			iapWebAck(w, prov)
 			return nil
 		}
-		if hint.ProviderKey == "" && hint.OrderID == "" {
+		if hint.ProviderKey == "" && hint.OrderID == "" && hint.SubscriptionID == "" {
 			iapWebAck(w, prov) // 결제와 상관없는 종류
 			return nil
 		}
@@ -871,6 +906,8 @@ func (s *Kit) iapWebNotify(route iap.Route) handler {
 		n := iap.Notice{Route: route, ID: hint.DedupID, Type: hint.Kind, OrderID: hint.OrderID}
 		if key != "" {
 			n.Target = &iap.Ref{Kind: iap.KindProduct, ID: key}
+		} else if hint.SubscriptionID != "" {
+			n.Target = &iap.Ref{Kind: iap.KindSubscription, ID: hint.SubscriptionID} // 공급자 구독의 갱신 · 해지. 구독을 다시 읽는다
 		}
 		if n.Type == "" {
 			n.Type = "payment"
@@ -904,6 +941,12 @@ func iapWebAck(w http.ResponseWriter, prov iap.PaymentProvider) {
 }
 
 func (s *Kit) iapWebProcessNotice(ctx context.Context, prov iap.PaymentProvider, n iapNoticeRow) (result, note string) {
+	if n.Kind == iap.KindSubscription {
+		if err := s.iapProviderSubSync(ctx, n.Route, n.TargetID); err != nil {
+			return "failed", err.Error()
+		}
+		return "processed", ""
+	}
 	find := func(key, order string) (iapPayRow, error) {
 		return iapScanPay(s.DB.QueryRow(ctx, `SELECT `+iapPayCols+` FROM iap_payments
 			WHERE route=$1 AND ((provider_key=$2 AND $2<>'') OR (order_id=$3 AND $3<>'')) ORDER BY (provider_key=$2) DESC LIMIT 1`,

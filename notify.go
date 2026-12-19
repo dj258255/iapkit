@@ -432,6 +432,10 @@ func (s *Kit) iapSweep(jobCtx context.Context) (iapSweepResult, error) {
 		n, err = s.iapBillingSweep(ctx, over)
 		res.Payments += n
 		keep(err)
+		// 공급자가 갱신하는 구독(Stripe Billing): 기간 끝이 지났는데 알림이 없었으면 다시 읽는다
+		n, err = s.iapProviderSubSweep(ctx, over)
+		res.Payments += n
+		keep(err)
 	}
 	cancel()
 

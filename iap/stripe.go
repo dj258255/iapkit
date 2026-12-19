@@ -72,10 +72,22 @@ func (s *Stripe) Prepare(ctx context.Context, r CheckoutRequest) (Checkout, erro
 		return Checkout{}, errors.New("iap: stripe SuccessURL·CancelURL이 없다")
 	}
 	f := url.Values{}
-	f.Set("mode", "payment")
 	f.Set("client_reference_id", r.OrderID)
 	f.Set("metadata[order_id]", r.OrderID)
-	f.Set("payment_intent_data[metadata][order_id]", r.OrderID)
+	switch r.Period {
+	case "":
+		f.Set("mode", "payment")
+		f.Set("payment_intent_data[metadata][order_id]", r.OrderID)
+	case "month", "year":
+		// 구독: Stripe가 주기마다 청구한다. 구독에도 주문 번호를 남겨 웹훅 · 조회에서 우리 주문으로 잇는다
+		f.Set("mode", "subscription")
+		f.Set("subscription_data[metadata][order_id]", r.OrderID)
+		f.Set("metadata[plan_id]", r.PlanID)
+		f.Set("subscription_data[metadata][plan_id]", r.PlanID)
+		f.Set("line_items[0][price_data][recurring][interval]", r.Period)
+	default:
+		return Checkout{}, fmt.Errorf("iap: stripe period %q", r.Period)
+	}
 	f.Set("line_items[0][quantity]", "1")
 	f.Set("line_items[0][price_data][currency]", strings.ToLower(r.Currency))
 	f.Set("line_items[0][price_data][unit_amount]", strconv.FormatInt(r.Amount, 10))
@@ -252,12 +264,16 @@ func (s *Stripe) call(ctx context.Context, method, path string, form url.Values,
 }
 
 type stripeSession struct {
-	ID                string `json:"id"`
-	Status            string `json:"status"`         // open, complete, expired
-	PaymentStatus     string `json:"payment_status"` // paid, unpaid, no_payment_required
-	ClientReferenceID string `json:"client_reference_id"`
-	AmountTotal       int64  `json:"amount_total"`
-	Currency          string `json:"currency"`
+	ID                string            `json:"id"`
+	Mode              string            `json:"mode"`
+	Subscription      json.RawMessage   `json:"subscription"` // ID 글자 또는 펼친 객체
+	Invoice           json.RawMessage   `json:"invoice"`
+	Metadata          map[string]string `json:"metadata"`
+	Status            string            `json:"status"`         // open, complete, expired
+	PaymentStatus     string            `json:"payment_status"` // paid, unpaid, no_payment_required
+	ClientReferenceID string            `json:"client_reference_id"`
+	AmountTotal       int64             `json:"amount_total"`
+	Currency          string            `json:"currency"`
 	CustomerDetails   *struct {
 		Address *struct {
 			Country string `json:"country"`
@@ -294,6 +310,9 @@ func stripeDecode(raw []byte) (Payment, error) {
 	}
 	out := Payment{Route: RouteStripe, ProviderKey: ss.ID, OrderID: ss.ClientReferenceID, Amount: ss.AmountTotal,
 		Currency: strings.ToUpper(ss.Currency), ProviderState: ss.Status + "/" + ss.PaymentStatus, Raw: scrubJSON(raw, stripeSecretKeys)}
+	if ss.Mode == "subscription" {
+		out.SubscriptionID, out.InvoiceID, out.PlanID = stripeRefID(ss.Subscription), stripeRefID(ss.Invoice), ss.Metadata["plan_id"]
+	}
 	if ss.CustomerDetails != nil && ss.CustomerDetails.Address != nil {
 		out.Country = strings.ToUpper(ss.CustomerDetails.Address.Country)
 	}
@@ -336,6 +355,105 @@ func stripeDecode(raw []byte) (Payment, error) {
 	return out, nil
 }
 
+// stripeRefID는 ID 글자이거나 펼친 객체({"id": …})인 칸에서 ID를 꺼낸다
+func stripeRefID(raw json.RawMessage) string {
+	var id string
+	if json.Unmarshal(raw, &id) == nil {
+		return id
+	}
+	var o struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &o)
+	return o.ID
+}
+
+// GetSubscription은 구독과 최근 인보이스를 읽는다. 2025-03-31(basil) 앞뒤 모양을 둘 다 읽는다:
+// 기간 끝은 구독(current_period_end, 옛 모양)이나 구독 항목(items.data[].current_period_end, basil)에 있다
+func (s *Stripe) GetSubscription(ctx context.Context, id string) (ProviderSubscription, error) {
+	if !strings.HasPrefix(id, "sub_") {
+		return ProviderSubscription{}, fmt.Errorf("%w: stripe subscription %q", ErrNotFound, id)
+	}
+	data, err := s.call(ctx, http.MethodGet, "/v1/subscriptions/"+url.PathEscape(id)+"?expand[]=latest_invoice", nil, "")
+	if err != nil {
+		return ProviderSubscription{}, err
+	}
+	return stripeDecodeSub(data)
+}
+
+// SetAutoRenew는 기간 끝 해지 예약을 걸거나 푼다(cancel_at_period_end). 바로 끊지 않는다
+func (s *Stripe) SetAutoRenew(ctx context.Context, id string, on bool) (ProviderSubscription, error) {
+	if !strings.HasPrefix(id, "sub_") {
+		return ProviderSubscription{}, fmt.Errorf("%w: stripe subscription %q", ErrNotFound, id)
+	}
+	f := url.Values{}
+	f.Set("cancel_at_period_end", strconv.FormatBool(!on))
+	f.Add("expand[]", "latest_invoice")
+	data, err := s.call(ctx, http.MethodPost, "/v1/subscriptions/"+url.PathEscape(id), f, "")
+	if err != nil {
+		return ProviderSubscription{}, err
+	}
+	return stripeDecodeSub(data)
+}
+
+func stripeDecodeSub(raw []byte) (ProviderSubscription, error) {
+	var v struct {
+		ID                string            `json:"id"`
+		Status            string            `json:"status"`
+		CancelAtPeriodEnd bool              `json:"cancel_at_period_end"`
+		CancelAt          *int64            `json:"cancel_at"`
+		CurrentPeriodEnd  int64             `json:"current_period_end"`
+		Metadata          map[string]string `json:"metadata"`
+		Items             struct {
+			Data []struct {
+				CurrentPeriodEnd int64 `json:"current_period_end"`
+			} `json:"data"`
+		} `json:"items"`
+		LatestInvoice json.RawMessage `json:"latest_invoice"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil || v.ID == "" {
+		return ProviderSubscription{}, fmt.Errorf("iap: stripe subscription: %v", err)
+	}
+	out := ProviderSubscription{ID: v.ID, OrderID: v.Metadata["order_id"], Status: v.Status}
+	end := v.CurrentPeriodEnd
+	for _, it := range v.Items.Data {
+		end = max(end, it.CurrentPeriodEnd)
+	}
+	if end > 0 {
+		out.PeriodEnd = time.Unix(end, 0)
+	}
+	switch v.Status {
+	case "active", "trialing":
+		out.Access = true
+	case "past_due":
+		out.Retrying = true
+	case "canceled", "unpaid", "incomplete_expired":
+		out.Ended = true
+	case "incomplete", "paused":
+		// 첫 결제 전이거나 멈춤. 이용하지 않고 끝나지도 않았다
+	default:
+		return ProviderSubscription{}, fmt.Errorf("iap: stripe unknown subscription status %q", v.Status)
+	}
+	// 기간 끝 해지 예약: cancel_at_period_end(옛 모양) 또는 cancel_at(2025-05-28부터 함께 쓰인다)
+	out.AutoRenew = !out.Ended && !v.CancelAtPeriodEnd && v.CancelAt == nil
+	var inv struct {
+		ID                string `json:"id"`
+		Status            string `json:"status"`
+		AmountPaid        int64  `json:"amount_paid"`
+		Currency          string `json:"currency"`
+		StatusTransitions struct {
+			PaidAt int64 `json:"paid_at"`
+		} `json:"status_transitions"`
+	}
+	if json.Unmarshal(v.LatestInvoice, &inv) == nil && inv.ID != "" {
+		out.Invoice = &ProviderInvoice{ID: inv.ID, Paid: inv.Status == "paid", Amount: inv.AmountPaid, Currency: strings.ToUpper(inv.Currency)}
+		if inv.StatusTransitions.PaidAt > 0 {
+			out.Invoice.PaidAt = time.Unix(inv.StatusTransitions.PaidAt, 0)
+		}
+	}
+	return out, nil
+}
+
 // 저장할 원본에서 지울 칸(구매자 연락처·주소, 카드 정보, 클라이언트 시크릿)
 var stripeSecretKeys = map[string]bool{"customer_details": true, "customer_email": true, "billing_details": true, "receipt_email": true,
 	"shipping_details": true, "client_secret": true, "payment_method_details": true, "shipping": true}
@@ -352,10 +470,17 @@ func (s *Stripe) ParseWebhook(h http.Header, body []byte) (PaymentHint, error) {
 		Type string `json:"type"`
 		Data struct {
 			Object struct {
-				Object            string `json:"object"`
-				ID                string `json:"id"`
-				ClientReferenceID string `json:"client_reference_id"`
-				PaymentIntent     any    `json:"payment_intent"`
+				Object            string          `json:"object"`
+				ID                string          `json:"id"`
+				ClientReferenceID string          `json:"client_reference_id"`
+				PaymentIntent     any             `json:"payment_intent"`
+				Mode              string          `json:"mode"`
+				Subscription      json.RawMessage `json:"subscription"` // 인보이스(옛 모양) · 세션
+				Parent            *struct {
+					SubscriptionDetails *struct {
+						Subscription json.RawMessage `json:"subscription"`
+					} `json:"subscription_details"`
+				} `json:"parent"` // 인보이스(basil)
 			} `json:"object"`
 		} `json:"data"`
 	}
@@ -367,6 +492,13 @@ func (s *Stripe) ParseWebhook(h http.Header, body []byte) (PaymentHint, error) {
 	switch o.Object {
 	case "checkout.session":
 		hint.ProviderKey, hint.OrderID = o.ID, o.ClientReferenceID
+	case "subscription":
+		hint.SubscriptionID = o.ID
+	case "invoice":
+		hint.SubscriptionID = stripeRefID(o.Subscription)
+		if hint.SubscriptionID == "" && o.Parent != nil && o.Parent.SubscriptionDetails != nil {
+			hint.SubscriptionID = stripeRefID(o.Parent.SubscriptionDetails.Subscription)
+		}
 	case "payment_intent":
 		hint.ProviderKey = o.ID
 	case "charge", "refund", "dispute":

@@ -824,10 +824,16 @@ func (s *Kit) iapBillList(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
+	// 웹 구독: 키트가 갱신하는 것(빌링키)과 공급자가 갱신하는 것(Stripe Billing). renewedBy로 나눈다
+	var routes []string
+	for r := range s.Payments {
+		routes = append(routes, string(r))
+	}
 	subs, err := iapAdminRows(ctx, s.DB, `SELECT s.route, s.original_id AS "originalId", s.product_id AS "productId", s.state, s.expires_at AS "expiresAt",
-			s.grace_until AS "graceUntil", s.auto_renew AS "autoRenew", ws.next_charge_at AS "nextChargeAt", ws.billing_key_id AS "cardId", ws.retry_count AS "retries"
-		FROM iap_subscriptions s JOIN iap_web_subscriptions ws ON ws.route=s.route AND ws.original_id=s.original_id
-		WHERE s.user_id=$1 AND (s.state='paid' OR s.auto_renew) ORDER BY s.created_at DESC`, user)
+			s.grace_until AS "graceUntil", s.auto_renew AS "autoRenew", ws.next_charge_at AS "nextChargeAt", ws.billing_key_id AS "cardId", ws.retry_count AS "retries",
+			CASE WHEN ws.original_id IS NULL THEN 'provider' ELSE 'kit' END AS "renewedBy"
+		FROM iap_subscriptions s LEFT JOIN iap_web_subscriptions ws ON ws.route=s.route AND ws.original_id=s.original_id
+		WHERE s.user_id=$1 AND s.route = ANY($2) AND (s.state='paid' OR s.auto_renew) ORDER BY s.created_at DESC`, user, routes)
 	if err != nil {
 		return err
 	}
@@ -849,6 +855,34 @@ func (s *Kit) iapBillAutoRenew(on bool) handler {
 			return err
 		}
 		ctx := r.Context()
+		// 공급자가 갱신하는 구독(갱신 일정 줄이 없음)이면 공급자에 해지를 건다
+		var subRoute string
+		var kitRenews bool
+		err = s.DB.QueryRow(ctx, `SELECT s.route, EXISTS(SELECT 1 FROM iap_web_subscriptions ws WHERE ws.route=s.route AND ws.original_id=s.original_id)
+			FROM iap_subscriptions s WHERE s.original_id=$1 AND s.user_id=$2`, body.OriginalID, user).Scan(&subRoute, &kitRenews)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return notFound
+		} else if err != nil {
+			return err
+		}
+		if !kitRenews {
+			if _, ok := s.Payments[iap.Route(subRoute)].(iap.SubscriptionProvider); !ok {
+				return notFound // 스토어 구독은 스토어에서 해지한다
+			}
+			ps, err := s.iapProviderSubAutoRenew(ctx, user, iap.Route(subRoute), body.OriginalID, on)
+			if err != nil {
+				return err
+			}
+			if on && !ps.AutoRenew {
+				return iapSubEnded
+			}
+			var expires time.Time
+			if err = s.DB.QueryRow(ctx, `SELECT expires_at FROM iap_subscriptions WHERE route=$1 AND original_id=$2`, subRoute, body.OriginalID).Scan(&expires); err != nil {
+				return err
+			}
+			writeJSON(w, 200, map[string]any{"originalId": body.OriginalID, "autoRenew": ps.AutoRenew, "expiresAt": expires.UTC().Format(time.RFC3339)})
+			return nil
+		}
 		tx, err := iapBegin(ctx, s.DB)
 		if err != nil {
 			return err

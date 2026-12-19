@@ -153,7 +153,7 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `IAP_PORTONE_WEBHOOK_SECRETS` | 웹훅 시크릿(`whsec_…`, 쉼표로 둘까지, 선택). Standard Webhooks 서명 |
 | `IAP_STRIPE_SECRET_KEY` | Stripe 시크릿 키(`sk_test_…`면 샌드박스). 경로 `stripe`. 제한 키(`rk_…`)를 권한다 |
 | `IAP_STRIPE_SUCCESS_URL`, `IAP_STRIPE_CANCEL_URL` | 결제창이 돌아올 주소(필수). `{ORDER_ID}`는 주문 번호, `{CHECKOUT_SESSION_ID}`는 Stripe가 바꾼다 |
-| `IAP_STRIPE_WEBHOOK_SECRETS` | 엔드포인트 서명 시크릿(`whsec_…`, 쉼표로 둘까지, 선택) |
+| `IAP_STRIPE_WEBHOOK_SECRETS` | 엔드포인트 서명 시크릿(`whsec_…`, 쉼표로 둘까지, 선택). 받을 이벤트: `checkout.session.*`, `charge.*`, `charge.dispute.*`, 구독을 팔면 `invoice.paid`·`invoice.payment_failed`·`customer.subscription.updated`·`customer.subscription.deleted`. 제한 키에는 구독 읽기·쓰기 권한을 더한다 |
 | `IAP_STRIPE_API_VERSION` | `Stripe-Version` 헤더(선택. 비면 계정 기본) |
 | `IAP_PAYPAL_CLIENT_ID`, `IAP_PAYPAL_CLIENT_SECRET` | PayPal REST 앱 자격. 경로 `paypal`. 원화는 받지 않는다(USD·EUR·GBP·JPY) |
 | `IAP_PAYPAL_SANDBOX` | `true`면 샌드박스(`api-m.sandbox.paypal.com`) |
@@ -186,7 +186,7 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `GET /iap/notices`, `POST /iap/notices/read` | 결제 고지 알림함(L8, L11) |
 | `POST /iap/notifications/apple` | 애플 알림 수신(스토어가 부른다) |
 | `POST /iap/notifications/google` | 구글 알림 수신(Pub/Sub 푸시) |
-| `POST /iap/web/checkout` | 스토어 밖 결제창 열기(web 모듈). 요청 `{route, productId, target?, currency?, method?}`, 응답 `{orderId, amount, currency, orderName, expiresAt, checkout?}`. `checkout`은 공급자가 서버에서 결제창을 준비할 때(`iap.Preparer`)의 `{providerKey?, url?, params?}`다. `method`(`card` 등)를 주면 그 수단으로 바로 연다. 금액은 서버의 웹 가격표(`iap_web_prices`)에서 정한다. 앱은 이 값으로 공급자 결제창을 띄운다([`spec.md` 16.5](spec.md#165-한-번-결제-흐름)) |
+| `POST /iap/web/checkout` | 스토어 밖 결제창 열기(web 모듈). 요청 `{route, productId, target?, currency?, method?, planId?}`. 구독 상품은 공급자가 갱신하는 곳(Stripe)만 연다([`spec.md` 16.6.1](spec.md#1661-공급자가-갱신하는-구독stripe-billing-state_owner--provider)), 응답 `{orderId, amount, currency, orderName, expiresAt, checkout?}`. `checkout`은 공급자가 서버에서 결제창을 준비할 때(`iap.Preparer`)의 `{providerKey?, url?, params?}`다. `method`(`card` 등)를 주면 그 수단으로 바로 연다. 금액은 서버의 웹 가격표(`iap_web_prices`)에서 정한다. 앱은 이 값으로 공급자 결제창을 띄운다([`spec.md` 16.5](spec.md#165-한-번-결제-흐름)) |
 | `GET /admin/iap/web/payments` | 스토어 밖 결제 목록(운영자). `?user&state&route&order&before`, 최근 것부터 100건 |
 | `GET /admin/iap/web/payments/{id}` | 결제 한 건과 취소 기록(운영자) |
 | `POST /admin/iap/web/payments/{id}/cancel` | 취소·부분 취소(운영자). `{amount?, reason}`. 전액이면 원장 줄을 회수한다. 결과를 모르면 502이고 다시 눌러도 한 번만 나간다([`spec.md` 16.7](spec.md#167-취소부분-취소)) |
@@ -195,8 +195,8 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `POST /iap/web/confirm` | 결제창에서 돌아온 결제의 승인. 요청 `{route, orderId, providerKey?, amount?, params?}`(`params`는 결제창이 돌려준 그 밖의 값, 저장하지 않음), 응답은 `/iap/purchases`와 같은 모양(`status: granted\|already`) 또는 202(`pending`, `waiting_deposit`). 오류 `402 iap_payment_failed`, `409 iap_amount_mismatch`·`iap_order_closed`·`iap_payment_in_progress` |
 | `POST /iap/web/billing/start` | 정기 결제 카드 등록 창 정보(web 모듈, `IAP_BILLING_KEYS`). `{route, productId, planId?}` → `{customerRef, params, period, amount, currency}`. 이미 같은 권한이 있으면 `409 iap_already_entitled` |
 | `POST /iap/web/billing/confirm` | 카드 등록(또는 등록한 카드 `billingKeyId`)과 첫 회차 결제. `{route, productId, planId?, customerRef, params, termsVersion}`. 응답은 `/iap/web/confirm`과 같다([`spec.md` 16.6](spec.md#166-정기-결제빌링키-state_owner--library)) |
-| `GET /iap/web/billing` | 등록한 카드(끝 4자리, 발급사, 쓰는 중인지)와 웹 구독(만료, 유예, 자동 갱신, 다음 결제) |
-| `POST /iap/web/billing/cancel`, `/resume` | 웹 구독 해지(자동 갱신 끄기, 만료일까지 이용)와 해지 취소. `{originalId}` |
+| `GET /iap/web/billing` | 등록한 카드(끝 4자리, 발급사, 쓰는 중인지)와 웹 구독(만료, 유예, 자동 갱신, 다음 결제, `renewedBy` `kit`·`provider`) |
+| `POST /iap/web/billing/cancel`, `/resume` | 웹 구독 해지(자동 갱신 끄기, 만료일까지 이용)와 해지 취소. `{originalId}`. Stripe 구독이면 공급자에 기간 끝 해지를 건다 |
 | `DELETE /iap/web/billing/cards/{id}` | 카드 삭제. 자동 갱신 중인 구독이 쓰면 `409 iap_billing_in_use` |
 | `POST /iap/web/consents` | 앱이 보인 동의·고지 증적. `{kind, version, ref?, channel?}`(kind `terms`·`recurring_notice`·`cancel`·`withdrawal`) |
 | `POST /iap/notifications/{pg}` | PG 웹훅 수신(예: `toss`). 본문은 다시 조회하라는 신호로만 쓴다 |
