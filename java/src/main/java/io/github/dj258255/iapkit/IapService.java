@@ -78,6 +78,8 @@ public class IapService {
 
     // ---- 오류 ----
 
+    ObjectMapper json() { return json; }
+
     IapApiException bad() { return keyed(400, "bad_request", "bad_request"); }
 
     IapApiException keyed(int status, String code, String key) { return new IapApiException(status, code, rules.message(key)); }
@@ -126,6 +128,8 @@ public class IapService {
             if (stores.containsKey((String) p.get("route"))) products.add(p);
         }
         out.put("products", products);
+        // 지금 유효한 운영자 지급(사유와 준 사람은 싣지 않는다)
+        out.put("grants", ledger.userGrants(user));
         out.put("routes", stores.keySet().stream().sorted().toList());
         // 새 구매를 받는지. false면 앱이 결제를 시작하지 않는다(가진 것과 복원은 그대로)
         out.put("sales", !props.isSalesPaused());
