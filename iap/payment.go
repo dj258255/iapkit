@@ -43,6 +43,9 @@ type Payment struct {
 	DepositSecret string    // 가상 계좌 입금 알림을 대조하는 값(토스 secret). 로그에 남기지 않는다
 	Cancels       []PayCancel
 	FailCode      string // 실패 사유 코드(있을 때)
+	// NeedsConfirm은 결제자가 결제창에서 승인했고 우리 승인(capture)을 기다린다는 뜻이다(State는 PayPending).
+	// 앱이 확인 요청을 보내지 못했어도 웹훅·대조가 승인을 부른다(PayPal APPROVED 등)
+	NeedsConfirm bool
 	// Raw는 조회 응답 원본에서 결제 수단 식별자와 비밀 값(입금 secret, 가상 계좌 번호, 환불 계좌)을 지운 JSON이다.
 	// 카드 번호는 공급자가 가린 값이지만 이것도 지운다. 키트는 이 값을 그대로 저장한다
 	Raw []byte
@@ -67,11 +70,58 @@ func (p Payment) Canceled() int64 {
 
 // ConfirmRequest는 결제창에서 돌아온 결제를 승인하는 요청이다.
 type ConfirmRequest struct {
-	ProviderKey    string
+	ProviderKey    string // 결제창이 준 결제 키(토스 paymentKey, 나이스 tid) 또는 Prepare가 만든 키. 승인 뒤에야 생기는 PG(이니시스, KCP)는 빈 값
 	OrderID        string
 	Amount         int64 // 서버가 정해 둔 금액(최소 단위)
 	Currency       string
 	IdempotencyKey string // 같은 승인을 다시 부를 때 같은 값(spec.md 16.13)
+	// Params는 결제창이 돌려준 그 밖의 값이다(이니시스 authToken·authUrl, KCP enc_data·enc_info 등).
+	// 앱이 보낸 값이라 믿지 않는다: 구현은 쓰는 키만 꺼내고, 주소 값은 그 PG의 도메인인지 확인한다
+	Params map[string]string
+}
+
+// CheckoutRequest는 결제창을 열기 전에 공급자에 넘길 주문이다(Preparer).
+type CheckoutRequest struct {
+	OrderID   string
+	Amount    int64
+	Currency  string
+	OrderName string
+	ProductID string
+	// Method는 결제창에서 바로 열 수단이다. 빈 값이면 공급자 화면에서 고른다. 아는 값: MethodCard 등
+	Method string
+	// ExpiresAt은 우리 쪽 결제창 기한이다. 세션을 만드는 공급자는 이 시각에 세션도 끝나게 한다(늦은 결제를 줄인다)
+	ExpiresAt time.Time
+}
+
+// 결제창에서 바로 열 수단(CheckoutRequest.Method). 공급자가 모르는 값은 ErrUnsupportedMethod
+const (
+	MethodCard           = "card"
+	MethodTransfer       = "transfer"        // 계좌 이체
+	MethodVirtualAccount = "virtual_account" // 가상 계좌
+	MethodEasyPay        = "easy_pay"        // 간편 결제(카카오페이 등)
+	MethodMobile         = "mobile"          // 휴대폰
+)
+
+// ErrUnsupportedMethod는 그 공급자가 지정한 결제 수단을 바로 열 수 없다는 뜻이다.
+var ErrUnsupportedMethod = errors.New("iap: 지원하지 않는 결제 수단")
+
+// Checkout은 앱이 결제창을 띄우는 데 쓸 값이다.
+type Checkout struct {
+	ProviderKey string            // 서버가 미리 만든 결제 키(Stripe Checkout Session, PayPal 주문). 없으면 빈 값
+	URL         string            // 보낼 결제창 주소(Stripe, PayPal). SDK로 띄우는 PG는 빈 값
+	Params      map[string]string // 결제창 SDK에 넘길 값(토스 method, 이니시스 signature·timestamp 등). 비밀 값은 넣지 않는다
+	ExpiresAt   time.Time         // 공급자 쪽 결제창 기한. 모르면 zero
+}
+
+// Preparer는 결제창을 열기 전에 서버가 할 일이 있는 공급자다(세션·주문 만들기, 결제창 서명).
+// 없는 공급자는 주문 번호와 금액만으로 앱이 결제창을 연다. 돌아오는 주소(성공·취소)는 공급자 설정에 둔다(앱이 보낸 주소로 보내지 않는다)
+type Preparer interface {
+	Prepare(ctx context.Context, req CheckoutRequest) (Checkout, error)
+}
+
+// OrderLookup은 주문 번호로 결제를 찾을 수 있는 공급자다. 결제 키를 모르는 채 결과를 모르게 된 결제를 대조가 닫는 데 쓴다.
+type OrderLookup interface {
+	GetByOrder(ctx context.Context, orderID string) (Payment, error)
 }
 
 // CancelRequest는 취소 요청이다. Amount가 0이면 남은 금액 전부다.

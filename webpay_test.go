@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -534,3 +535,167 @@ func TestWebPayModuleOff(t *testing.T) {
 }
 
 var _ = errors.New
+
+// prepared는 Stripe·PayPal처럼 checkout에서 세션을 만드는 가짜 PG로 바꾼다
+func (w *webEnv) prepared(captureByUs bool) {
+	w.pg.KeyAtPrepare, w.pg.CaptureByUs = true, captureByUs
+}
+
+func (w *webEnv) checkoutKey(token string, year int) (order, key string) {
+	w.t.Helper()
+	code, body := w.checkout(token, year)
+	if code != 200 {
+		w.t.Fatalf("checkout %d %v", code, body)
+	}
+	c, _ := body["checkout"].(map[string]any)
+	if c == nil || c["providerKey"] == nil || c["url"] == nil {
+		w.t.Fatalf("checkout 칸 %v", body)
+	}
+	return body["orderId"].(string), c["providerKey"].(string)
+}
+
+func (w *webEnv) checkNow(order string) {
+	w.t.Helper()
+	if _, err := w.db.Exec(w.ctx, `UPDATE iap_payments SET check_after=now() - interval '1 second' WHERE order_id=$1`, order); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func TestWebPayPreparedCheckout(t *testing.T) {
+	w := newWebEnv(t)
+	w.prepared(false)
+	token, uid := w.user()
+
+	// 카드 바로 열기: 공급자에 수단과 우리 기한이 넘어간다
+	code, body := w.call("POST", "/iap/web/checkout", token, map[string]any{"route": "toss", "productId": w.product, "target": iapY(2026), "method": "card"})
+	if code != 200 {
+		t.Fatalf("checkout %d %v", code, body)
+	}
+	if got := w.pg.Prepared[len(w.pg.Prepared)-1]; got.Method != iap.MethodCard || got.ExpiresAt.IsZero() || got.Amount != 4900 {
+		t.Fatalf("Prepare 요청 %+v", got)
+	}
+	// 공급자가 못 여는 수단은 400이고 방금 연 줄은 닫힌다
+	if code, _ := w.call("POST", "/iap/web/checkout", token, map[string]any{"route": "toss", "productId": w.product, "target": iapY(2026), "method": "crypto"}); code != 400 {
+		t.Fatalf("모르는 수단 %d", code)
+	}
+	var open int
+	if err := w.db.QueryRow(w.ctx, `SELECT count(*) FROM iap_payments WHERE user_id=$1 AND state='pending'`, uid).Scan(&open); err != nil || open != 0 {
+		t.Fatalf("열린 결제 %d %v", open, err)
+	}
+
+	// 결제창에서 결제가 끝나면 확인 요청은 결제 키·금액 없이도 된다(서버가 만든 세션이라)
+	order, key := w.checkoutKey(token, 2026)
+	if !strings.HasPrefix(key, "fps_") {
+		t.Fatalf("세션 키 %s", key)
+	}
+	// 결제 전에 돌아오면 아직 모름(대조가 이어서 본다)
+	if code, body := w.call("POST", "/iap/web/confirm", token, map[string]any{"route": "toss", "orderId": order}); code == 200 && body["status"] == "granted" {
+		t.Fatalf("결제 전 확인 %d %v", code, body)
+	}
+	if st, _, _ := w.payState(order); st != "unknown" {
+		t.Fatalf("결제 전 상태 %s", st)
+	}
+	w.pg.PayPrepared(order)
+	w.checkNow(order)
+	w.sweep()
+	if st, pur, _ := w.payState(order); st != "paid" || pur == nil || w.ledgerRows(key) != 1 {
+		t.Fatalf("대조 뒤 %s %v", st, pur)
+	}
+	if code, body := w.call("POST", "/iap/web/confirm", token, map[string]any{"route": "toss", "orderId": order}); code != 200 || body["status"] != "already" || unitsIn(body, 2026) != 2 {
+		t.Fatalf("다시 확인(대조가 이미 줌) %d %v", code, body)
+	}
+}
+
+func TestWebPayPreparedAbandoned(t *testing.T) {
+	w := newWebEnv(t)
+	w.prepared(false)
+	token, uid := w.user()
+
+	// 결제창을 버리고 새로 열었는데 사용자가 옛 창에서 결제를 마쳤다 → 세션 기한 뒤 대조가 찾아 준다(늦은 결제)
+	old, oldKey := w.checkoutKey(token, 2026)
+	next, _ := w.checkoutKey(token, 2026)
+	var due *time.Time
+	if err := w.db.QueryRow(w.ctx, `SELECT check_after FROM iap_payments WHERE order_id=$1 AND state='expired'`, old).Scan(&due); err != nil || due == nil {
+		t.Fatalf("버린 세션은 한 번 더 본다: %v %v", due, err)
+	}
+	w.pg.PayPrepared(old)
+	w.checkNow(old)
+	w.sweep()
+	if st, pur, _ := w.payState(old); st != "paid" || pur == nil || w.ledgerRows(oldKey) != 1 {
+		t.Fatalf("늦은 결제 %s %v", st, pur)
+	}
+	// 결제하지 않은 버린 세션은 한 번 보고 끝낸다
+	w.checkoutKey(token, 2027)
+	w.checkoutKey(token, 2027)
+	var first string
+	if err := w.db.QueryRow(w.ctx, `SELECT order_id FROM iap_payments WHERE user_id=$1 AND target=$2 ORDER BY id LIMIT 1`, uid, iapY(2027)).Scan(&first); err != nil {
+		t.Fatal(err)
+	}
+	w.checkNow(first)
+	w.sweep()
+	var st string
+	var after *time.Time
+	if err := w.db.QueryRow(w.ctx, `SELECT state, check_after FROM iap_payments WHERE order_id=$1`, first).Scan(&st, &after); err != nil || st != "expired" || after != nil {
+		t.Fatalf("결제 안 한 버린 세션 %s %v %v", st, after, err)
+	}
+	if st, _, _ := w.payState(next); st != "pending" {
+		t.Fatalf("새 결제창 %s", st)
+	}
+}
+
+func TestWebPayCaptureByUs(t *testing.T) {
+	w := newWebEnv(t)
+	w.prepared(true) // PayPal처럼 결제창은 승인만, 돈은 우리 승인에서
+	token, _ := w.user()
+
+	// 앱이 돌아오지 못해도 웹훅이 승인을 부른다
+	order, key := w.checkoutKey(token, 2026)
+	w.pg.PayPrepared(order)
+	if code := w.webhook("evt_approved", key); code != 200 {
+		t.Fatalf("웹훅 %d", code)
+	}
+	w.sweep()
+	if st, pur, _ := w.payState(order); st != "paid" || pur == nil || w.ledgerRows(key) != 1 {
+		t.Fatalf("웹훅 뒤 %s %v", st, pur)
+	}
+	// 웹훅도 없으면 결제창 기한에 대조가 승인을 부른다
+	order2, key2 := w.checkoutKey(token, 2027)
+	w.pg.PayPrepared(order2)
+	w.checkNow(order2)
+	w.sweep()
+	if st, pur, _ := w.payState(order2); st != "paid" || pur == nil || w.ledgerRows(key2) != 1 {
+		t.Fatalf("대조 뒤 %s %v", st, pur)
+	}
+	// 승인하지 않은 세션은 승인을 부르지 않는다
+	order3, _ := w.checkoutKey(token, 2028)
+	w.checkNow(order3)
+	before := w.pg.Calls["Confirm"]
+	w.sweep()
+	if st, _, _ := w.payState(order3); st != "pending" || w.pg.Calls["Confirm"] != before {
+		t.Fatalf("승인 전 세션 %s, Confirm %d→%d", st, before, w.pg.Calls["Confirm"])
+	}
+}
+
+func TestWebPayKeyAfterConfirm(t *testing.T) {
+	// 승인 뒤에야 결제 키가 생기는 PG(이니시스·KCP): 승인 결과를 모르면 대조가 주문 번호로 묻는다
+	w := newWebEnv(t)
+	token, _ := w.user()
+	code, body := w.checkout(token, 2026)
+	if code != 200 {
+		t.Fatalf("checkout %d %v", code, body)
+	}
+	order := body["orderId"].(string)
+	key := w.pg.Authorize(order, 4900, "KRW")
+	w.pg.SetState(key, iap.PayPaid)
+	if _, err := w.db.Exec(w.ctx, `UPDATE iap_payments SET state='unknown', check_after=now() - interval '1 second', expires_at=now()+interval '1 day' WHERE order_id=$1`, order); err != nil {
+		t.Fatal(err)
+	}
+	w.sweep()
+	var got string
+	if err := w.db.QueryRow(w.ctx, `SELECT coalesce(provider_key,'') FROM iap_payments WHERE order_id=$1`, order).Scan(&got); err != nil || got != key {
+		t.Fatalf("결제 키 %q %v", got, err)
+	}
+	if st, pur, _ := w.payState(order); st != "paid" || pur == nil {
+		t.Fatalf("주문 번호 조회 뒤 %s %v", st, pur)
+	}
+}

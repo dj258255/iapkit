@@ -266,4 +266,26 @@ func TestTossWebhook(t *testing.T) {
 
 // 가짜 PG가 인터페이스를 따르는지(컴파일 확인)
 var _ PaymentProvider = (*Toss)(nil)
+var _ Preparer = (*Toss)(nil)
+var _ OrderLookup = (*Toss)(nil)
+var _ Preparer = (*FakePG)(nil)
+var _ OrderLookup = (*FakePG)(nil)
+
+func TestTossPrepareAndOrderLookup(t *testing.T) {
+	tc := NewToss(TossConfig{SecretKey: "k"})
+	c, err := tc.Prepare(context.Background(), CheckoutRequest{OrderID: "o_123456", Method: MethodCard})
+	if err != nil || c.Params["method"] != "CARD" || c.URL != "" || c.ProviderKey != "" {
+		t.Fatalf("카드 바로: %+v %v", c, err)
+	}
+	if _, err := tc.Prepare(context.Background(), CheckoutRequest{Method: "crypto"}); !errors.Is(err, ErrUnsupportedMethod) {
+		t.Fatalf("모르는 수단: %v", err)
+	}
+	f := &fakeToss{reply: func(r *http.Request, _ string) (int, string) { return 200, tossDone }}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	if _, err := NewToss(TossConfig{SecretKey: "k", BaseURL: srv.URL}).GetByOrder(context.Background(), "ord_123456"); err != nil || f.reqs[0].URL.Path != "/v1/payments/orders/ord_123456" {
+		t.Fatalf("주문 번호 조회: %v %s", err, f.reqs[0].URL.Path)
+	}
+}
+
 var _ PaymentProvider = (*FakePG)(nil)

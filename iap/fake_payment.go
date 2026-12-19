@@ -23,6 +23,59 @@ type FakePG struct {
 	nextConf []error        // 다음 Confirm들이 돌려줄 오류(앞에서부터). ErrPaymentUnknown이면 승인은 하고 응답만 잃는다(UnknownButDone)
 	// ConfirmLost가 true면 Confirm이 승인은 하되 ErrPaymentUnknown을 돌려준다(응답을 잃은 경우)
 	ConfirmLost bool
+	// KeyAtPrepare가 true면 Prepare가 결제 키를 미리 만든다(Stripe·PayPal처럼). 사용자가 결제를 마치면 Authorize 대신 PayPrepared를 부른다
+	KeyAtPrepare bool
+	// CaptureByUs가 true면 결제창에서 승인만 되고 돈은 우리 승인(Confirm)에서 나간다(PayPal). false면 결제창에서 끝난다(Stripe Checkout, PortOne)
+	CaptureByUs bool
+	Prepared    []CheckoutRequest // Prepare가 받은 요청
+}
+
+func (f *FakePG) Prepare(_ context.Context, r CheckoutRequest) (Checkout, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.count("Prepare")
+	if r.Method != "" && r.Method != MethodCard {
+		return Checkout{}, ErrUnsupportedMethod
+	}
+	f.Prepared = append(f.Prepared, r)
+	out := Checkout{}
+	if r.Method != "" {
+		out.Params = map[string]string{"method": r.Method}
+	}
+	if f.KeyAtPrepare {
+		key := "fps_" + r.OrderID
+		f.pays[key] = &Payment{Route: f.R, ProviderKey: key, OrderID: r.OrderID, State: PayPending, ProviderState: "CREATED",
+			Amount: r.Amount, Balance: r.Amount, Currency: r.Currency, Method: "카드"}
+		out.ProviderKey, out.URL = key, "https://pg.example/checkout/"+key
+	}
+	return out, nil
+}
+
+// PayPrepared는 Prepare로 만든 결제를 사용자가 결제창에서 마친 것으로 만든다(CaptureByUs면 승인만, 아니면 결제 끝)
+func (f *FakePG) PayPrepared(orderID string) string {
+	key := "fps_" + orderID
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p := f.pays[key]; p != nil {
+		if f.CaptureByUs {
+			p.ProviderState, p.NeedsConfirm = "APPROVED", true
+		} else {
+			p.State, p.ProviderState, p.ApprovedAt = PayPaid, "COMPLETE", time.Now()
+		}
+	}
+	return key
+}
+
+func (f *FakePG) GetByOrder(_ context.Context, orderID string) (Payment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.count("GetByOrder")
+	for _, p := range f.pays {
+		if p.OrderID == orderID {
+			return clonePayment(p), nil
+		}
+	}
+	return Payment{}, fmt.Errorf("%w: fake order %s", ErrNotFound, orderID)
 }
 
 func NewFakePG(r Route) *FakePG {
@@ -97,7 +150,10 @@ func (f *FakePG) Confirm(_ context.Context, r ConfirmRequest) (Payment, error) {
 	if p.Amount != r.Amount || p.Currency != r.Currency {
 		return Payment{}, &PaymentError{Status: 400, Code: "INVALID_REQUEST", Message: "amount mismatch", Final: true}
 	}
-	if p.State == PayPending {
+	if p.State == PayPending && p.ProviderState == "CREATED" {
+		// 결제자가 아직 결제창을 마치지 않았다: 결제창형은 조회만 한 셈이다
+	} else if p.State == PayPending {
+		p.NeedsConfirm = false
 		if p.Method == "가상계좌" {
 			p.State, p.ProviderState = PayWaitingDeposit, "WAITING_FOR_DEPOSIT"
 		} else {
@@ -105,7 +161,7 @@ func (f *FakePG) Confirm(_ context.Context, r ConfirmRequest) (Payment, error) {
 		}
 	}
 	out := clonePayment(p)
-	if r.IdempotencyKey != "" {
+	if r.IdempotencyKey != "" && p.ProviderState != "CREATED" {
 		f.idem[r.IdempotencyKey] = out
 	}
 	if f.ConfirmLost {

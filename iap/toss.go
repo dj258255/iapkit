@@ -244,6 +244,9 @@ func (t *Toss) decode(data []byte) (Payment, error) {
 }
 
 func (t *Toss) Confirm(ctx context.Context, r ConfirmRequest) (Payment, error) {
+	if r.ProviderKey == "" {
+		return Payment{}, &PaymentError{Status: 400, Code: "INVALID_REQUEST", Message: "paymentKey가 없다", Final: true}
+	}
 	amt, err := MajorString(r.Amount, r.Currency)
 	if err != nil {
 		return Payment{}, err
@@ -261,6 +264,31 @@ func (t *Toss) Get(ctx context.Context, key string) (Payment, error) {
 		return Payment{}, fmt.Errorf("%w: empty payment key", ErrNotFound)
 	}
 	data, err := t.call(ctx, http.MethodGet, "/v1/payments/"+url.PathEscape(key), nil, "")
+	if err != nil {
+		return Payment{}, err
+	}
+	return t.decode(data)
+}
+
+// 토스 결제창(SDK v2 requestPayment)의 method 값
+var tossMethods = map[string]string{MethodCard: "CARD", MethodTransfer: "TRANSFER", MethodVirtualAccount: "VIRTUAL_ACCOUNT", MethodMobile: "MOBILE_PHONE"}
+
+// Prepare는 토스를 부르지 않는다. 결제창은 앱이 SDK로 주문 번호·금액을 넘겨 연다. 수단을 지정했으면 SDK에 넘길 method 값만 준다
+func (t *Toss) Prepare(_ context.Context, r CheckoutRequest) (Checkout, error) {
+	out := Checkout{Params: map[string]string{}}
+	if r.Method != "" {
+		m, ok := tossMethods[r.Method]
+		if !ok {
+			return Checkout{}, fmt.Errorf("%w: toss %s", ErrUnsupportedMethod, r.Method)
+		}
+		out.Params["method"] = m
+	}
+	return out, nil
+}
+
+// GetByOrder는 주문 번호로 조회한다. 결제창형 키(test_gsk, live_gsk)로는 토스가 이 조회를 받지 않는다
+func (t *Toss) GetByOrder(ctx context.Context, orderID string) (Payment, error) {
+	data, err := t.call(ctx, http.MethodGet, "/v1/payments/orders/"+url.PathEscape(orderID), nil, "")
 	if err != nil {
 		return Payment{}, err
 	}
