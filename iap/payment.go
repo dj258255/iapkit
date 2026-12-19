@@ -145,6 +145,9 @@ type CancelRequest struct {
 	Currency       string
 	Reason         string
 	IdempotencyKey string
+	// Payment는 키트가 아는 그 결제의 지금 모습이다(주문 번호, 승인 금액, 이미 반영된 취소 기록). 결제 조회가 없는 공급자(KCP)는
+	// 부분 취소의 남은 금액을 여기서 구하고, 응답에 이번 취소를 얹어 준다. 조회가 되는 공급자는 쓰지 않는다
+	Payment Payment
 }
 
 // PaymentHint는 웹훅 본문에서 꺼낸 "어느 결제를 다시 볼지"다. 상태는 담지 않는다(본문을 믿지 않는다).

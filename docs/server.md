@@ -167,6 +167,11 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `IAP_NICEPAY_CLIENT_KEY`, `IAP_NICEPAY_SECRET_KEY` | 나이스페이먼츠 Start API 키. 경로 `nicepay`. 원화만 |
 | `IAP_NICEPAY_SANDBOX` | `true`면 샌드박스(`sandbox-api.nicepay.co.kr`, 키가 운영과 다르다) |
 | `IAP_NICEPAY_RETURN_URL` | 결제창 인증 결과가 POST될 주소. 그 페이지가 `tid`를 `providerKey`로, `authToken`·`signature`·`authResultCode`를 `params`로 confirm에 넘긴다 |
+| `IAP_KCP_SITE_CODE` | NHN KCP 사이트 코드(테스트 `T0000`). 경로 `kcp`. 원화만. 이 값이 있으면 켠다 |
+| `IAP_KCP_CERT`, `IAP_KCP_PRIVATE_KEY`, `IAP_KCP_PRIVATE_KEY_PASSWORD` | 파트너관리자 인증센터가 준 서비스 인증서(`…_CERT.pem`)와 개인키(`…_PRIKEY.pem`) 본문. 줄바꿈은 글자 그대로의 `\n`으로 적어도 된다. 개인키는 PKCS#8(암호화 포함)·PKCS#1을 읽고, 잠겨 있으면 비밀번호를 준다. 틀리면 KCP만 켜지지 않고 `iap alert:` 로그가 남는다 |
+| `IAP_KCP_SANDBOX` | `true`면 테스트 서버(`stg-spl.kcp.co.kr`, 거래등록 `testsmpay.kcp.co.kr`). 인증서·키도 테스트용을 쓴다 |
+| `IAP_KCP_RETURN_URL` | 결제창 인증 결과가 돌아올 https 주소(모바일 `Ret_URL`). 그 페이지가 `enc_data`·`enc_info`·`tran_cd`를 `params`로 넘기고, `pay_type`(`PACA` 카드, `PABK` 이체, `PAMC` 휴대폰)도 같이 넘긴다. `providerKey`는 비운다 |
+| `IAP_KCP_MOBILE` | `true`면 결제창을 열 때 거래등록을 불러 `approval_key`·`PayUrl`을 준다(모바일 결제창). 아니면 PC 결제창 값만 준다 |
 | `IAP_BILLING_KEYS` | 정기 결제(빌링키)를 잠그는 AES-256 키. `키ID:base64(32바이트)`를 쉼표로 잇고 앞이 지금 잠그는 키다(`BillingKeysFromEnv` → `Kit.BillingKeys`, `Kit.BillingKeyID`). 키를 바꿀 때는 새 키를 앞에 두고 옛 키를 뒤에 남긴다. 비우면 정기 결제가 꺼진다(`404 iap_billing_off`). 키를 잃으면 저장한 빌링키를 못 쓰니 비밀 저장소에 따로 둔다 |
 | `IAP_RENEWAL_NOTICE_DAYS` | 연 구독 갱신 예정 고지를 며칠 전에 쓸지(2~60, 기본 14) |
 

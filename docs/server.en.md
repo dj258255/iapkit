@@ -166,6 +166,11 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `IAP_NICEPAY_CLIENT_KEY`, `IAP_NICEPAY_SECRET_KEY` | NICE Payments Start API keys. Route `nicepay`. KRW only |
 | `IAP_NICEPAY_SANDBOX` | When `true`, sandbox (`sandbox-api.nicepay.co.kr`, the keys differ from production) |
 | `IAP_NICEPAY_RETURN_URL` | The URL the checkout authentication result is POSTed to. That page passes `tid` as `providerKey` and `authToken`, `signature`, `authResultCode` as `params` to confirm |
+| `IAP_KCP_SITE_CODE` | NHN KCP site code (`T0000` for tests). Route `kcp`. KRW only. The provider is on when this is set |
+| `IAP_KCP_CERT`, `IAP_KCP_PRIVATE_KEY`, `IAP_KCP_PRIVATE_KEY_PASSWORD` | The service certificate (`..._CERT.pem`) and private key (`..._PRIKEY.pem`) text from the partner admin certificate center. Line breaks may be written as a literal `\n`. The key may be PKCS#8 (encrypted or not) or PKCS#1; give the password if it is locked. If wrong, only KCP stays off and an `iap alert:` log line is written |
+| `IAP_KCP_SANDBOX` | When `true`, the test servers (`stg-spl.kcp.co.kr`, trade registration `testsmpay.kcp.co.kr`). Use the test certificate and key too |
+| `IAP_KCP_RETURN_URL` | The https address the checkout authentication result returns to (the mobile `Ret_URL`). That page passes `enc_data`, `enc_info`, `tran_cd` as `params`, plus `pay_type` (`PACA` card, `PABK` transfer, `PAMC` mobile). Leave `providerKey` empty |
+| `IAP_KCP_MOBILE` | When `true`, opening the checkout calls the trade registration and returns `approval_key` and `PayUrl` (mobile window). Otherwise only the PC window values |
 | `IAP_BILLING_KEYS` | The AES-256 keys that encrypt recurring payments (billing keys). `keyID:base64(32 bytes)` joined by commas, and the first one is the key currently used to encrypt (`BillingKeysFromEnv` → `Kit.BillingKeys`, `Kit.BillingKeyID`). When rotating keys, put the new key first and leave the old key behind it. If empty, recurring payments are off (`404 iap_billing_off`). If the key is lost, the stored billing keys cannot be used, so keep it separately in a secret store |
 | `IAP_RENEWAL_NOTICE_DAYS` | How many days ahead to write the upcoming-renewal notice for annual subscriptions (2 to 60, default 14) |
 
