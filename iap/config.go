@@ -103,3 +103,30 @@ func decodeKey(v, prefix string) ([]byte, error) {
 	}
 	return raw, nil
 }
+
+// envAppleExternal이 "on"이면 애플 외부 구매 보고를 켠다. 키는 애플 스토어 키(IAP_APPLE_*)를 그대로 쓴다
+const envAppleExternal = "IAP_APPLE_EXTERNAL_REPORTS"
+
+// AppleExternalFromEnv는 외부 구매 보고 클라이언트를 만든다. 꺼져 있으면 nil, nil이다.
+// 켰는데 애플 키가 모두 있지 않으면 오류다(보고 의무가 있는 앱이 보고 없이 돌지 않게)
+func AppleExternalFromEnv(getenv func(string) string) (*AppleExternal, error) {
+	switch strings.TrimSpace(getenv(envAppleExternal)) {
+	case "", "off":
+		return nil, nil
+	case "on":
+	default:
+		return nil, fmt.Errorf("%s: on 또는 off", envAppleExternal)
+	}
+	on, err := allOrNone(getenv, []string{envAppleKey, envAppleKeyID, envAppleIssuer, envAppleBundle})
+	if err != nil {
+		return nil, err
+	}
+	if !on {
+		return nil, fmt.Errorf("%s=on인데 애플 키(%s 등)가 없다", envAppleExternal, envAppleKey)
+	}
+	key, err := decodeKey(getenv(envAppleKey), "-----BEGIN")
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", envAppleKey, err)
+	}
+	return NewAppleExternal(AppleExternalConfig{KeyP8: key, KeyID: getenv(envAppleKeyID), IssuerID: getenv(envAppleIssuer), BundleID: getenv(envAppleBundle)}), nil
+}

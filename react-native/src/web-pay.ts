@@ -122,7 +122,16 @@ export class IapWebPay {
 
   /** 서버에 주문을 연다. 실패하면 IapApiError를 던진다(문구는 iapWebErrorText) */
   /** 구독 상품은 공급자가 갱신하는 곳(Stripe)만 연다. 요금제가 여럿이면 planId로 고른다 */
-  async checkout(o: { route: string; productId: string; target?: string; method?: string; currency?: string; planId?: string }): Promise<IapWebCheckout> {
+  /** 애플 외부 구매 안내로 연 결제면 sendAppleExternalToken이 준 externalPurchaseId를 넘긴다(서버가 애플에 보고) */
+  async checkout(o: {
+    route: string;
+    productId: string;
+    target?: string;
+    method?: string;
+    currency?: string;
+    planId?: string;
+    externalPurchaseId?: string;
+  }): Promise<IapWebCheckout> {
     const target = o.target ?? this.kit.defaultTarget();
     const res = await this.kit.call('POST', '/iap/web/checkout', {
       route: o.route,
@@ -131,6 +140,7 @@ export class IapWebPay {
       ...(o.method ? { method: o.method } : {}),
       ...(o.currency ? { currency: o.currency } : {}),
       ...(o.planId ? { planId: o.planId } : {}),
+      ...(o.externalPurchaseId ? { externalPurchaseId: o.externalPurchaseId } : {}),
     });
     if (!isRecord(res)) throw new IapApiError(500, 'iap_bad_reply', '');
     const c = isRecord(res.checkout) ? res.checkout : {};
@@ -149,6 +159,17 @@ export class IapWebPay {
     };
     if (out.providerKey) await this.remember(o.route, out.orderId, out.providerKey, undefined, {});
     return out;
+  }
+
+  /**
+   * 애플 외부 구매 토큰(StoreKit ExternalPurchase · ExternalPurchaseCustomLink가 준 문자열)을 서버에 등록하고
+   * externalPurchaseId를 돌려준다. 토큰은 네이티브 코드에서 받아 넘긴다. 결제를 하지 않았어도 보낸다(서버가 거래 없음을 보고)
+   * 다른 계정의 토큰이면 409 iap_external_token_taken, 서버에서 꺼져 있으면 404
+   */
+  async sendAppleExternalToken(token: string): Promise<string> {
+    const res = await this.kit.call('POST', '/iap/web/apple/tokens', { token });
+    if (!isRecord(res)) throw new IapApiError(500, 'iap_bad_reply', '');
+    return str(res.externalPurchaseId);
   }
 
   /** 결제창이 돌아온 주소를 처리한다. 이 키트의 주소가 아니면 null */

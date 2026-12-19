@@ -597,7 +597,7 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 |---|---|---|---|
 | `ledger` | 009, 010, 011 | 7 | 회계 장부(5.10), 정산 대사(5.11), `/admin/iap/ledger/*`, `/admin/iap/recon/*` |
 | `events` | 015, 016, 018 | 4 | 권한 변경 이벤트(14장), 웹훅, `EventPublisher`, `/admin/iap/webhooks` |
-| `web` | 019 | 7 | 스토어 밖 결제(16장) |
+| `web` | 019, 020 | 10 | 스토어 밖 결제(16장), 애플 외부 구매 보고(16.20) |
 
 - 켜는 법: Go `Migrate(ctx, db, WithModules(ModuleEvents, ...))`, Java `iapkit.modules=events,...`, 단독 서버 `IAPKIT_MODULES=events,...`(비면 `events`)
 - 적용할 파일: 아직 적용하지 않은 핵심 파일, 그리고 켠 모듈과 **이미 깔린 모듈**(그 모듈의 번호가 하나라도 기록에 있다)의 파일. 깔린 모듈은 설정에서 빠져도 새 파일을 받는다. 끄는 방법은 없다
@@ -1408,7 +1408,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 - 카드 번호·CVC를 받는 경로·칸·로그. 결제창 안에 넣는 위젯(iframe)을 쓰면 그 페이지의 스크립트 관리가 앱의 책임이 된다는 것을 문서에 적는다(PCI SAQ A 판정은 카드사·심사 기관의 일)
 - 여러 공급자 가중치 배분, 장애 자동 차단, 분할 정산, 여러 상점
 - 가상 계좌의 환불 계좌 받기, 입금 부족·초과 처리(상태와 기한만)
-- 지역별 결제 화면 판단, 세금 계산, 환율 환산
+- 지역별 결제 화면 판단, 세금 계산, 환율 환산(애플 외부 구매 보고의 세금·환율도 앱이 준다, 16.20)
 
 ### 16.19 공급자별 차이
 
@@ -1429,3 +1429,30 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 - 빌링키는 앱이 준 키로 암호화해 둔다(16.6)
 - 토스 결제 화면의 기본은 결제창 redirect다. 결제위젯(페이지에 UI를 넣는 방식)은 앱이 고를 수 있지만 그 페이지의 스크립트 관리는 앱의 책임이다(16.17)
 - Go판을 먼저 만들고 규격 시험을 통과한 뒤 Java판이 따라간다. 그동안 11장 표에 "없음"으로 적는다. 마이그레이션은 처음부터 함께 쓴다
+
+### 16.20 애플 외부 구매 보고(External Purchase Server API, #113)
+
+- 대상: 앱 안에서 StoreKit 외부 구매 API(안내 시트, 링크 열기, 커스텀 링크)로 웹 결제를 안내해 외부 구매 토큰을 받는 앱(EU, 일본, 브라질 등). 토큰마다 그 토큰으로 일어난 거래를 애플에 보고한다. 거래가 없었던 토큰도 보고한다
+  - 대한민국 외부 결제 권한은 한국 전용 앱에서만 쓰고 애플 인앱 결제와 같은 앱에 둘 수 없다. 보고도 이 API가 아니라 애플이 정한 양식이다. 키트는 다루지 않는다
+  - 기한: 달이 끝난 뒤 15일 안(EU 지원 문서). 키트는 정기 처리마다 바로 보낸다
+- 켜는 법: `Kit.AppleExternal`(`iap.AppleExternalFromEnv`, `IAP_APPLE_EXTERNAL_REPORTS=on`, 애플 스토어 키를 그대로 씀)과 `Kit.ExternalTax`. web 모듈(020)이 필요하다
+  - `ExternalTax`가 없으면 거래 줄을 만들지 않는다(세율·환율을 키트가 모른다). 거래 없음·모르는 토큰 보고만 한다
+- 토큰: 서명 없는 base64url JSON(`externalPurchaseId`, `bundleId`, `appAppleId`, `tokenCreationDate`, 커스텀 링크만 `tokenType`·`tokenExpirationDate`). `externalPurchaseId`가 `SANDBOX`로 시작하면 샌드박스이고 샌드박스 주소로만 보낸다
+  - 앱: `POST /iap/web/apple/tokens` `{token}` → `{externalPurchaseId, tokenType, expiresAt?}`. 우리 앱(번들 ID)의 토큰만 받는다. 같은 토큰을 다시 보내도 된다. 다른 계정의 토큰이면 `409 iap_external_token_taken`. 주인 없는 토큰(알림으로 먼저 알았거나 계정을 지움)은 보낸 사람에게 붙는다
+  - 토큰은 서명이 없고 애플에 조회할 API도 없다. 그래서 지어낸 토큰이 거절 보고·경보를 넘치게 하지 못하게 묶는다: 제출 속도(1분 30번), 결제 없이 보고를 기다리는 토큰은 사용자마다 20개(넘으면 `429 iap_external_too_many`), 만든 시각이 한 시간 넘게 앞날짜면 400
+  - 애플 알림 `EXTERNAL_PURCHASE_TOKEN`(서명됨): 토큰을 주인 없이 넣고(`source=notification`) 알림을 닫는다
+- 결제: `POST /iap/web/checkout`의 `externalPurchaseId`. 이 사용자의 토큰이고, 결제 환경과 같고, 만료 전이고, 아직 거래 없음·모르는 토큰으로 보고하지 않은 것이어야 한다(아니면 400·409). 결제 줄 `external_purchase_id`에 적는다. 구독 회차(Stripe 인보이스, 빌링키 회차)는 그 구독 첫 결제의 토큰을 따른다
+- 거래 줄(`iap_external_lines`, 정기 처리)
+  - BUY: 토큰으로 일어난 원장 줄마다 하나. 한 번 사는 상품은 `ONE_TIME_BUY`(수량 1), 구독은 `SUBSCRIPTION`. 구독의 첫 줄은 `SUBSCRIPTION_START`(돈 낸 날 0), 다음 줄은 `RENEWAL`(구독 시작 줄을 가리키고, 돈 낸 날은 시작부터 이번 기간 시작까지). 기간은 원장의 서비스 기간
+  - REFUND: BUY 줄이 있는 결제의 취소 기록마다 하나. 금액과 세금은 원래 줄에서 취소 비율로 나누고, `netAmountTaxExclusive`는 원래 세금 제외 금액에서 지금까지(이번 포함) 환불한 것을 뺀 값
+  - 금액: 보고 통화의 milli-units(1 = 1/1000). 세금 포함 = 원장 금액, 세금 = `ExternalTax`가 준 값, 제외 = 포함 - 세금. 결제 통화가 애플 보고 통화 목록에 있으면 그 통화로(환율 없음), 없으면 EUR·USD와 환율. 어기면 줄을 만들지 않고 경보
+  - 줄 하나는 한 번만 만든다(원장 줄·취소 기록마다 유일)
+- 보고(`iap_external_reports`): 본문을 먼저 적고, 보내기 전에 시도 횟수를 커밋한다. 두 번째 시도부터는 같은 `requestIdentifier`를 먼저 조회해 받았으면 끝, 없으면 다시 보낸다. 그래서 보낸 직후 꺼져도 받은 보고를 다시 보내 중복 400을 맞지 않는다
+  - 결과를 모르면(401·429·5xx·연결 끊김) 기다렸다가(1분에서 6시간까지 늘림) 다시 한다
+  - 400은 애플이 하나도 받지 않은 것이다. 한 번 더 조회해 없으면 `rejected`로 두고 경보한다
+  - 운영자: `GET /admin/iap/web/apple/reports?state=rejected`로 보고, `POST /admin/iap/web/apple/reports/{id}/requeue`로 푼다. 보고는 `requeued`로 닫고 줄은 다음 정기 처리가 새 요청 ID로 다시 묶는다. `{rebuild: true}`면 줄을 지워 지금의 `ExternalTax`로 다시 만든다(세금·환율을 고친 뒤. 다른 보고의 줄이 가리키는 줄이면 409). 거래 없음·모르는 토큰 보고면 토큰을 다시 판단한다
+  - `LINE_ITEM`: 아직 보내지 않은 줄을 토큰마다 묶어(한 건에 100줄까지)
+  - `NO_LINE_ITEM`: 앱이 보낸 토큰인데 줄도, 진행 중이거나 끝난 결제도 없이 기한(커스텀 링크는 만료, 그 밖은 만든 지 7일)이 지났다. 애플은 10일 뒤 `UNREPORTED` 알림을 보낸다
+  - `UNRECOGNIZED_TOKEN`: 알림으로만 알았고 하루가 지나도 앱이 보내지 않았다
+- 하지 않는 것: 정정 보고(`restatement`, `erroneouslySubmitted`), `DUPLICATE_TOKEN`(같은 활성 기간의 ACQUISITION·SERVICES 토큰), 빌링키 카드 등록 경로의 토큰 연결, 커스텀 링크를 누른 뒤 7일 안 결제 세기, 수수료 계산
+- 근거(2026-12-19 확인): developer.apple.com의 External Purchase Server API(보고·조회·줄 칸·오류), StoreKit 토큰 문서, EU·대한민국 지원 문서

@@ -145,7 +145,21 @@ func (s *Kit) iapNotify(route iap.Route) handler {
 				return err
 			}
 		}
-		if inserted && !n.Test {
+		if inserted && n.ExternalToken != nil {
+			// 외부 구매 토큰 알림: 토큰을 적어 두면 정기 처리가 보고한다
+			note, err := s.iapExternalNoticed(ctx, *n.ExternalToken)
+			if err != nil {
+				return err // 스토어가 다시 보내게 한다
+			}
+			result := "processed"
+			if note != "" {
+				result = "ignored"
+			}
+			if err = iapFinishNotification(ctx, s.DB, route, n.ID, result, note); err != nil {
+				return err
+			}
+		}
+		if inserted && !n.Test && n.ExternalToken == nil {
 			s.iapWakeUp()
 		}
 		// 이미 받은 알림에도 200. 5xx를 주면 애플이 재시도를 처음부터 다시 한다.
@@ -434,6 +448,10 @@ func (s *Kit) iapSweep(jobCtx context.Context) (iapSweepResult, error) {
 		keep(err)
 		// 공급자가 갱신하는 구독(Stripe Billing): 기간 끝이 지났는데 알림이 없었으면 다시 읽는다
 		n, err = s.iapProviderSubSweep(ctx, over)
+		res.Payments += n
+		keep(err)
+		// 애플 외부 구매 보고: 거래 줄을 만들고 보고를 보낸다
+		n, err = s.iapExternalSweep(ctx, over)
 		res.Payments += n
 		keep(err)
 	}

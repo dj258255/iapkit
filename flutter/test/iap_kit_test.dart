@@ -660,6 +660,18 @@ void main() {
       expect(calls.last.$3, {'route': 'stripe', 'orderId': 'o_9', 'providerKey': 'cs_9'});
     });
 
+    test('애플 외부 구매 토큰: 등록하고 받은 번호를 결제창에 넘긴다', () async {
+      reply = (p, b) => p == '/iap/web/apple/tokens'
+          ? {'externalPurchaseId': 'ext_1', 'tokenType': ''}
+          : {'orderId': 'o_7', 'amount': 4900, 'currency': 'EUR', 'checkout': {'url': 'https://pay.example/o_7'}};
+      final id = await IapWebPay.instance.sendAppleExternalToken('eyJ0b2tlbiI6MX0');
+      expect(id, 'ext_1');
+      expect(calls[0].$2, '/iap/web/apple/tokens');
+      expect(calls[0].$3, {'token': 'eyJ0b2tlbiI6MX0'});
+      await IapWebPay.instance.checkout(route: 'stripe', productId: 'plus.year', target: '', externalPurchaseId: id);
+      expect(calls[1].$3, {'route': 'stripe', 'productId': 'plus.year', 'externalPurchaseId': 'ext_1'});
+    });
+
     test('결과 모름 · 통신 실패는 남겨 두고 resume이 다시 낸다. 실패는 지운다', () async {
       var answer = 0;
       reply = (p, b) {
