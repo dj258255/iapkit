@@ -97,6 +97,9 @@ const defaultMessages = <String, String>{
   'status_canceling': '해지 예약',
   'unfinished_left': '지난 결제를 아직 확인하지 못해 새 결제를 시작할 수 없어요. 잠시 뒤 다시 시도해 주세요.',
   'owned_elsewhere': '이 스토어 계정에 이미 있는 구매예요. 다른 계정에 연결된 구독이면 구매 복원으로 이 계정에 옮길 수 있어요.',
+  'waiting_deposit': '입금을 기다리고 있어요. 입금하면 자동으로 반영돼요.',
+  'already_entitled': '이미 이용 중이에요. 앱 안 결제와 웹 결제로 같은 것을 두 번 사지 않도록 결제하지 않았어요.',
+  'amount_mismatch': '결제 금액이 주문과 달라 결제를 진행하지 않았어요. 처음부터 다시 결제해 주세요.',
 };
 
 /// defaultMessages의 영어 묶음. 키는 같아야 한다(시험이 지킨다). IapKit.configure(locale: 'en')으로 고른다
@@ -124,6 +127,9 @@ const defaultMessagesEn = <String, String>{
   'status_canceling': 'Set to cancel',
   'unfinished_left': 'We haven\'t confirmed an earlier payment yet, so you can\'t start a new one. Please try again in a moment.',
   'owned_elsewhere': 'This store account already has this purchase. If the subscription is linked to another account, use Restore Purchases to move it here.',
+  'waiting_deposit': 'Waiting for your deposit. It will be applied automatically once it arrives.',
+  'already_entitled': 'You already have this. We didn\'t charge you so you don\'t pay twice in the app and on the web.',
+  'amount_mismatch': 'The amount didn\'t match the order, so we didn\'t charge you. Please start the payment again.',
 };
 
 /// 서버 응답을 보고 스토어 거래를 끝내도 되는지 정한다.

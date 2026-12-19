@@ -121,6 +121,22 @@ function Paywall() {
 - `ent`: `has`, `unitsFor(target)`, `unitsTotal`, `capPerTarget`, `subscription`, `products`, `seller`, `unreadNotices`
 - 구독 상태 문구: `iapStatusLabel(iap.kit, sub)`. 요금제 이름·주기 문구: `iapPlanName`, `iapPeriodLabel`
 
+### 웹 결제(스토어 밖 결제)
+
+Flutter판 README의 같은 절과 같다. `createIap`이 `iap.webPay`를 만든다. 키트는 브라우저를 열지 않는다(`Linking.openURL`이나 인앱 브라우저는 앱이 연다).
+
+```ts
+const c = await iap.webPay.checkout({ route: 'stripe', productId: 'plus.year' });
+await Linking.openURL(c.url ?? myCheckoutPage(c));
+// 딥 링크로 돌아오면
+const r = await iap.webPay.handleReturn(url, 'stripe');
+// 앱이 앞으로 올 때
+await iap.webPay.resume();
+```
+
+- 결과 `status`: `granted`, `already`, `pending`, `waitingDeposit`, `failed`, `rejected`, `retryLater`. 문구는 `message`
+- 주소 쿼리는 직접 읽는다(React Native의 `URLSearchParams`는 판에 따라 `get`이 없다)
+
 ### 고지와 구매 내역
 
 - `iap.fetchNotices()`: 로그인 안 함·예전 서버(404)는 null, 그 밖의 실패는 `IapNoticesUnavailable`

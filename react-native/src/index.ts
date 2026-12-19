@@ -3,6 +3,7 @@ import { EntitlementStore } from './entitlements';
 import { IapKit, type IapConfig } from './kit';
 import { fetchIapNotices, fetchIapPurchases, markIapNoticesRead, type IapHistoryItem, type IapNotice } from './notices';
 import { IapService, type IapServiceOptions } from './service';
+import { IapWebPay } from './web-pay';
 
 export * from './kit';
 export * from './store';
@@ -10,12 +11,15 @@ export * from './plan';
 export * from './entitlements';
 export * from './notices';
 export * from './service';
+export * from './web-pay';
 
 /** 키트 한 벌: 설정, 권한 사본, 결제 서비스. 앱을 켤 때 한 번 만든다 */
 export interface Iap {
   kit: IapKit;
   entitlements: EntitlementStore;
   service: IapService;
+  /** 스토어 밖 결제(웹 결제창). 서버에 web_payments 모듈과 PG가 있어야 한다 */
+  webPay: IapWebPay;
   fetchNotices(): Promise<IapNotice[] | null>;
   markNoticesRead(ids?: number[]): Promise<void>;
   fetchPurchases(): Promise<IapHistoryItem[]>;
@@ -29,6 +33,7 @@ export function createIap(config: IapConfig, options: IapServiceOptions = {}): I
     kit,
     entitlements,
     service,
+    webPay: new IapWebPay(kit, entitlements, options.now),
     fetchNotices: () => fetchIapNotices(kit),
     markNoticesRead: (ids) => markIapNoticesRead(kit, entitlements, ids),
     fetchPurchases: () => fetchIapPurchases(kit),
