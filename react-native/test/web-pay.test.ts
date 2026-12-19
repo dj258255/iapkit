@@ -87,4 +87,80 @@ describe('웹 결제', () => {
     expect([iapWebStatusOf(e), iapWebErrorText(iap.kit, e)]).toEqual(['rejected', iap.kit.text('already_entitled')]);
     expect(iapWebStatusOf(new IapApiError(409, 'iap_payment_in_progress', ''))).toBe('retryLater');
   });
+  test('정기 결제: 등록 창 값을 받고, 돌아오면 카드 등록과 첫 결제를 낸다', async () => {
+    const ref = 'ck_abcdefghijklmnopqrstuv';
+    reply = (p) =>
+      p === '/iap/web/billing/start'
+        ? { customerRef: ref, params: { customerKey: ref, method: 'CARD' }, productId: 'plus.month', planId: '', period: 'month', amount: 9900, currency: 'KRW' }
+        : { status: 'granted', orderId: 'b_1', entitlements: ['plus'] };
+    const s = await iap.webBilling.start({ route: 'toss', productId: 'plus.month', termsVersion: '2026-12' });
+    expect([s.customerRef, s.params.method, s.period, s.amount]).toEqual([ref, 'CARD', 'month', 9900]);
+    expect(await iap.webBilling.handleReturn('app://bill/ok?customerKey=ck_other_xxxxxxxxxxxxxxxxx&authKey=a')).toBeNull();
+    expect(await iap.webBilling.handleReturn('app://book/1')).toBeNull();
+    const r = await iap.webBilling.handleReturn(`app://bill/ok?customerKey=${ref}&authKey=auth_1`);
+    expect(r!.status).toBe('granted');
+    expect(iap.entitlements.has('plus')).toBe(true);
+    expect(calls.at(-1)!.body).toEqual({
+      route: 'toss',
+      productId: 'plus.month',
+      customerRef: ref,
+      params: { authKey: 'auth_1', customerKey: ref },
+      termsVersion: '2026-12',
+    });
+    expect(await iap.webBilling.handleReturn(`app://bill/ok?customerKey=${ref}&authKey=auth_1`)).toBeNull();
+  });
+
+  test('정기 결제: 등록을 취소하면 서버에 내지 않고, 첫 결제 거절은 실패다', async () => {
+    const ref = 'ck_abcdefghijklmnopqrstuv';
+    reply = (p) => {
+      if (p === '/iap/web/billing/start') return { customerRef: ref, params: {} };
+      throw new IapApiError(402, 'iap_payment_failed', '');
+    };
+    await iap.webBilling.start({ route: 'toss', productId: 'plus.month', termsVersion: '1' });
+    const n = calls.length;
+    const c = await iap.webBilling.handleReturn('app://bill/fail?code=USER_CANCEL&message=x');
+    expect([c!.status, calls.length]).toEqual(['failed', n]);
+    await iap.webBilling.start({ route: 'toss', productId: 'plus.month', termsVersion: '1' });
+    const f = await iap.webBilling.handleReturn(`app://bill/ok?customerKey=${ref}&authKey=a`);
+    expect([f!.status, f!.message]).toEqual(['failed', iap.kit.text('not_paid')]);
+  });
+
+  test('정기 결제: 카드 · 구독 목록, 해지 · 카드 삭제 · 등록한 카드로 구독', async () => {
+    reply = (p) => {
+      if (p === '/iap/web/billing')
+        return {
+          cards: [{ id: 7, route: 'toss', cardLast4: '1234', cardIssuer: '61', inUse: true, createdAt: '2026-12-19T01:00:00Z' }],
+          subscriptions: [
+            {
+              route: 'toss',
+              originalId: 'ws_1',
+              productId: 'plus.month',
+              state: 'paid',
+              expiresAt: '2027-01-19T01:00:00Z',
+              graceUntil: null,
+              autoRenew: true,
+              nextChargeAt: '2027-01-18T01:00:00Z',
+              cardId: 7,
+            },
+          ],
+        };
+      if (p === '/iap/web/billing/cancel') return { originalId: 'ws_1', autoRenew: false, expiresAt: '2027-01-19T01:00:00Z' };
+      return null;
+    };
+    const l = await iap.webBilling.list();
+    expect([l.cards[0]!.id, l.cards[0]!.last4, l.cards[0]!.inUse]).toEqual([7, '1234', true]);
+    expect([l.subscriptions[0]!.originalId, l.subscriptions[0]!.autoRenew, l.subscriptions[0]!.graceUntil, l.subscriptions[0]!.cardId]).toEqual([
+      'ws_1',
+      true,
+      null,
+      7,
+    ]);
+    expect((await iap.webBilling.cancel('ws_1'))!.toISOString()).toBe('2027-01-19T01:00:00.000Z');
+    expect(calls.at(-1)!.body).toEqual({ originalId: 'ws_1' });
+    await iap.webBilling.deleteCard(7);
+    expect(calls.at(-1)!.path).toBe('/iap/web/billing/cards/7');
+    const w = await iap.webBilling.subscribeWithCard({ route: 'toss', productId: 'plus.month', cardId: 7, termsVersion: '1' });
+    expect(w.status).toBe('pending');
+    expect(calls.at(-1)!.body).toEqual({ route: 'toss', productId: 'plus.month', billingKeyId: 7, termsVersion: '1' });
+  });
 });

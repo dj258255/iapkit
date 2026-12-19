@@ -96,6 +96,7 @@
   - 갱신은 정기 처리(스토어 밖 결제 단계)가 건다: 만료 하루 전, 거절이면 유예 3일 동안 하루 간격으로 두 번 더, 결과 모름이면 대조가 닫는다. 구독 상태·고지·이벤트는 스토어 구독과 같은 `iap_subscriptions` 한 줄과 같은 함수를 쓴다
   - 빌링키는 AES-256-GCM으로 잠근다. `Kit.BillingKeys`·`Kit.BillingKeyID`, `BillingKeysFromEnv`(`IAP_BILLING_KEYS`). 키가 없으면 정기 결제 경로가 `404 iap_billing_off`
   - 결제 줄 `iapPayRow`에 구독 번호가 생겼고, 전이 함수가 구독 회차면 구독을 늘리고(지급) 지금 회차의 전액 취소면 구독을 회수한다
+  - 앱 SDK: Flutter `IapWebBilling`, React Native `iap.webBilling`. 카드 등록 창 값 받기, 돌아온 주소로 등록·첫 결제, 등록한 카드로 구독, 카드·웹 구독 목록, 해지·해지 취소, 카드 삭제, 동의 기록
   - 깨지는 변경: 없음
 
 
