@@ -124,6 +124,8 @@
 
 - 앱 SDK: 지역별 결제 경로 훅(#115, `spec.md` 16.22). Flutter `IapPayments`(`chooser`, `choose`), `IapPaymentChoice`, `IapPaymentContext`, `IapWebOffer`, `EntitlementStore.webOffers`. RN `iap.payments`, `StoreAdapter.countryCode`(선택), `IapService.storefront`. 판단은 앱이 하고, 고를 수 없는 답은 앱 안 결제로 돌린다
 
+- 문서: 영어판 `docs/spec.en.md`, `docs/server.en.md`, `docs/msa.en.md`(#116). 한국어판이 기준이고 영어판은 늦을 수 있다
+
 ## v0.12.0 (2026-12-18)
 
 운영자 지급(grants). 운영자가 스토어 결제 없이 권한을 준다(운영진 · 시험 계정 · 보상). 책장한켠에서 "관리자 화면에서 특정 사용자에게 유료 기능을 주자"는 요청에서 나왔다.
