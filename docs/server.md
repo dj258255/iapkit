@@ -72,6 +72,8 @@ kit.Auth = func(w http.ResponseWriter, r *http.Request) (int64, bool) {
 //   kit.AuthID = func(w http.ResponseWriter, r *http.Request) (any, bool) { ... return userUUID, true }
 // 번호의 종류가 사용자 테이블과 다르면(UUID 테이블에 int64 등) 그 요청은 500이다. 조용히 변환하지 않는다
 kit.Admin = myAdminCheck                // 없으면 운영자 경로는 404
+// 스토어 밖 결제(PG)를 쓰면(ModuleWebPayments를 켠 DB): 공급자를 채운다. 경로 이름은 스토어와 겹치지 않게
+//   kit.Payments = iapkit.PaymentsFromEnv()   // IAP_TOSS_SECRET_KEY 등. 웹 가격은 iap_web_prices에 넣는다
 
 mux := http.NewServeMux()
 kit.Routes(mux)                         // 결제가 꺼져 있으면 아무것도 붙지 않는다
@@ -142,6 +144,8 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `IAP_ALLOW_SANDBOX` | `1`이면 샌드박스 거래에도 지급(TestFlight, 심사). 매출 집계에서는 빠진다 |
 | `IAP_REFUND_DAILY_CAP` | 서버가 24시간에 스토어에 요청하는 환불의 상한. 없으면 20. `0`이면 환불하지 않고 세기만 한다(처음 켤 때 무엇을 환불하려는지 `overCap`·`noTarget`으로 먼저 볼 때). 구글의 3일 자동 환불은 이 값과 상관없다 |
 | `IAP_SELLER_JSON` | 앱에 보일 사업자 정보 JSON(`name, owner, address, phone, email, bizNo, saleNo, host`). 공개 저장소에 적지 않는다 |
+| `IAP_TOSS_SECRET_KEY` | 토스페이먼츠 시크릿 키(`PaymentsFromEnv`). `test_`로 시작하면 샌드박스로 적는다. web 모듈이 필요하다 |
+| `IAP_TOSS_WEBHOOK_KEYS` | 토스 웹훅 서명 키(쉼표로 둘까지, 선택). 비면 서명을 보지 않는다. 본문을 믿지 않고 조회 API로 다시 읽으므로 위조 본문으로는 지급되지 않는다 |
 | `IAP_RENEWAL_NOTICE_DAYS` | 연 구독 갱신 예정 고지를 며칠 전에 쓸지(2~60, 기본 14) |
 
 키 값은 저장소·이슈·PR에 적지 않는다. 배포 환경에만 둔다.
@@ -156,7 +160,7 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 
 | 경로 | 하는 일 |
 |---|---|
-| `GET /iap/me` | 지금 상태: `entitlements`, `unitsByTarget`, `capPerTarget`, `subscription`, `accountToken`(계정 연결 값), `products`, `routes`, `sales`(새 구매를 받는지), `seller`, `unreadNotices` |
+| `GET /iap/me` | 지금 상태: `entitlements`, `unitsByTarget`, `capPerTarget`, `subscription`, `accountToken`(계정 연결 값), `products`, `routes`, `sales`(새 구매를 받는지), `seller`, `unreadNotices`, `web`(PG로 파는 상품과 금액. PG가 켜져 있을 때만) |
 | `POST /iap/intent` | 한 번 사는 상품의 결제를 시작하기 직전. 결제 의도를 남기고 계정 연결 값을 준다. 요청 `{target, units}`, 응답 `{token, target, units(이미 산 수량), reservation?, expiresAt?}`. 대상도 상한도 없는 앱은 `reservation`이 없다 |
 | `POST /iap/intent/release` | 결제 의도 지우기(결제 취소·실패). 결제 대기에는 부르지 않는다. 요청 `{reservation}`. 언제나 204 |
 | `POST /iap/purchases` | 구매 제출. 요청 `{route, productId, proof, restore, target?, reservation?}`, 응답 `{status: granted\|already\|inactive, target?, overCap?, autoRefund?, ...상태}` 또는 202 |
@@ -164,6 +168,9 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `GET /iap/notices`, `POST /iap/notices/read` | 결제 고지 알림함(L8, L11) |
 | `POST /iap/notifications/apple` | 애플 알림 수신(스토어가 부른다) |
 | `POST /iap/notifications/google` | 구글 알림 수신(Pub/Sub 푸시) |
+| `POST /iap/web/checkout` | 스토어 밖 결제창 열기(web 모듈). 요청 `{route, productId, target?, currency?}`, 응답 `{orderId, amount, currency, orderName, expiresAt}`. 금액은 서버의 웹 가격표(`iap_web_prices`)에서 정한다. 앱은 이 값으로 공급자 결제창을 띄운다([`spec.md` 16.5](spec.md#165-한-번-결제-흐름)) |
+| `POST /iap/web/confirm` | 결제창에서 돌아온 결제의 승인. 요청 `{route, orderId, providerKey, amount}`, 응답은 `/iap/purchases`와 같은 모양(`status: granted\|already`) 또는 202(`pending`, `waiting_deposit`). 오류 `402 iap_payment_failed`, `409 iap_amount_mismatch`·`iap_order_closed`·`iap_payment_in_progress` |
+| `POST /iap/notifications/{pg}` | PG 웹훅 수신(예: `toss`). 본문은 다시 조회하라는 신호로만 쓴다 |
 | `GET /admin/iap/stats` | 운영자 통계(`Kit.Admin`) |
 | `GET /admin/iap/users/{id}` | 운영자용. 한 사용자의 거래·구독·받은 알림·보낸 고지(문의 응대). 구매 토큰과 거래 ID는 내보내지 않고 줄 번호로 가리킨다 |
 | `GET /admin/iap/lookup?order=` | 운영자용. 스토어 주문 번호(애플 거래 ID·원 거래 ID, 구글 구독 주문 ID·구매 토큰·한 번 사는 상품의 주문 번호)와 정확히 일치하는 거래의 줄 번호와 사용자 번호를 준다. 번호는 되돌려 보내지 않는다. 탈퇴로 연결이 끊긴 거래는 `linked:false`. 구글 한 번 사는 상품은 영수증의 주문 번호(GPA.…)로도 찾는다(`order_id`, 찾는 데만 쓰는 칸) |
