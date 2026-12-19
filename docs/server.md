@@ -159,6 +159,9 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `IAP_PAYPAL_RETURN_URL`, `IAP_PAYPAL_CANCEL_URL` | 승인 화면이 돌아올 주소(필수). `{ORDER_ID}`는 주문 번호 |
 | `IAP_PAYPAL_WEBHOOK_ID` | 등록한 웹훅 ID(선택). 있으면 PayPal 검증 API로 서명을 확인하고, 확인하지 못하면 401로 답해 다시 받는다 |
 | `IAP_PAYPAL_BRAND` | 승인 화면에 보일 이름(선택) |
+| `IAP_NICEPAY_CLIENT_KEY`, `IAP_NICEPAY_SECRET_KEY` | 나이스페이먼츠 Start API 키. 경로 `nicepay`. 원화만 |
+| `IAP_NICEPAY_SANDBOX` | `true`면 샌드박스(`sandbox-api.nicepay.co.kr`, 키가 운영과 다르다) |
+| `IAP_NICEPAY_RETURN_URL` | 결제창 인증 결과가 POST될 주소. 그 페이지가 `tid`를 `providerKey`로, `authToken`·`signature`·`authResultCode`를 `params`로 confirm에 넘긴다 |
 | `IAP_RENEWAL_NOTICE_DAYS` | 연 구독 갱신 예정 고지를 며칠 전에 쓸지(2~60, 기본 14) |
 
 키 값은 저장소·이슈·PR에 적지 않는다. 배포 환경에만 둔다.

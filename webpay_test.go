@@ -735,3 +735,24 @@ func TestWebPayNoticeByOtherID(t *testing.T) {
 		t.Fatalf("남의 알림 %q %v", result, err)
 	}
 }
+
+// ackPG는 웹훅 답 본문을 정하는 공급자(나이스 "OK")를 흉내 낸다
+type ackPG struct{ *iap.FakePG }
+
+func (ackPG) WebhookAck() (string, string) { return "text/html;charset=utf-8", "OK" }
+
+func TestWebPayWebhookAckBody(t *testing.T) {
+	w := newWebEnv(t)
+	w.srv.Payments = map[iap.Route]iap.PaymentProvider{"toss": ackPG{w.pg}}
+	w.h = w.srv.Handler()
+	token, _ := w.user()
+	_, key := w.open(token, 2026)
+	data, _ := json.Marshal(map[string]string{"id": "evt_ack", "paymentKey": key})
+	for i := 0; i < 2; i++ { // 처음과 중복 모두 같은 답
+		rec := httptest.NewRecorder()
+		w.h.ServeHTTP(rec, httptest.NewRequest("POST", "/iap/notifications/toss", bytes.NewReader(data)))
+		if rec.Code != 200 || rec.Body.String() != "OK" || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
+			t.Fatalf("%d번째 답 %d %q %q", i+1, rec.Code, rec.Body.String(), rec.Header().Get("Content-Type"))
+		}
+	}
+}
