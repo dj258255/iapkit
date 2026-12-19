@@ -155,6 +155,7 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `IAP_STRIPE_SUCCESS_URL`, `IAP_STRIPE_CANCEL_URL` | 결제창이 돌아올 주소(필수). `{ORDER_ID}`는 주문 번호, `{CHECKOUT_SESSION_ID}`는 Stripe가 바꾼다 |
 | `IAP_STRIPE_WEBHOOK_SECRETS` | 엔드포인트 서명 시크릿(`whsec_…`, 쉼표로 둘까지, 선택). 받을 이벤트: `checkout.session.*`, `charge.*`, `charge.dispute.*`, 구독을 팔면 `invoice.paid`·`invoice.payment_failed`·`customer.subscription.updated`·`customer.subscription.deleted`. 제한 키에는 구독 읽기·쓰기 권한을 더한다 |
 | `IAP_STRIPE_API_VERSION` | `Stripe-Version` 헤더(선택. 비면 계정 기본) |
+| `IAP_GOOGLE_EXTERNAL_REPORTS` | `on`이면 구글 대체 결제·외부 혜택 거래 보고를 켠다(`iap.GoogleExternalFromEnv` → `Kit.GoogleExternal`). 키는 `IAP_GOOGLE_*`를 그대로 쓴다(서비스 계정에 "주문 및 구독 관리" 권한). 세금은 코드로 `Kit.ExternalTax`에 준다([`spec.md` 16.21](spec.md#1621-구글-대체-결제외부-혜택-거래-보고play-developer-api-externaltransactions-114)) |
 | `IAP_APPLE_EXTERNAL_REPORTS` | `on`이면 애플 외부 구매 보고를 켠다(`iap.AppleExternalFromEnv` → `Kit.AppleExternal`). 키는 `IAP_APPLE_*`를 그대로 쓴다. 세금·보고 통화는 코드로 `Kit.ExternalTax`에 준다([`spec.md` 16.20](spec.md#1620-애플-외부-구매-보고external-purchase-server-api-113)). App Store Connect의 서버 알림(V2)을 켜 두어야 `EXTERNAL_PURCHASE_TOKEN` 알림을 받는다 |
 | `IAP_PAYPAL_CLIENT_ID`, `IAP_PAYPAL_CLIENT_SECRET` | PayPal REST 앱 자격. 경로 `paypal`. 원화는 받지 않는다(USD·EUR·GBP·JPY) |
 | `IAP_PAYPAL_SANDBOX` | `true`면 샌드박스(`api-m.sandbox.paypal.com`) |
@@ -187,11 +188,13 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `GET /iap/notices`, `POST /iap/notices/read` | 결제 고지 알림함(L8, L11) |
 | `POST /iap/notifications/apple` | 애플 알림 수신(스토어가 부른다) |
 | `POST /iap/notifications/google` | 구글 알림 수신(Pub/Sub 푸시) |
-| `POST /iap/web/checkout` | 스토어 밖 결제창 열기(web 모듈). 요청 `{route, productId, target?, currency?, method?, planId?, externalPurchaseId?}`. 구독 상품은 공급자가 갱신하는 곳(Stripe)만 연다([`spec.md` 16.6.1](spec.md#1661-공급자가-갱신하는-구독stripe-billing-state_owner--provider)), 응답 `{orderId, amount, currency, orderName, expiresAt, checkout?}`. `checkout`은 공급자가 서버에서 결제창을 준비할 때(`iap.Preparer`)의 `{providerKey?, url?, params?}`다. `method`(`card` 등)를 주면 그 수단으로 바로 연다. 금액은 서버의 웹 가격표(`iap_web_prices`)에서 정한다. 앱은 이 값으로 공급자 결제창을 띄운다([`spec.md` 16.5](spec.md#165-한-번-결제-흐름)) |
+| `POST /iap/web/checkout` | 스토어 밖 결제창 열기(web 모듈). 요청 `{route, productId, target?, currency?, method?, planId?, externalPurchaseId?, googleExternalToken?}`. 구독 상품은 공급자가 갱신하는 곳(Stripe)만 연다([`spec.md` 16.6.1](spec.md#1661-공급자가-갱신하는-구독stripe-billing-state_owner--provider)), 응답 `{orderId, amount, currency, orderName, expiresAt, checkout?}`. `checkout`은 공급자가 서버에서 결제창을 준비할 때(`iap.Preparer`)의 `{providerKey?, url?, params?}`다. `method`(`card` 등)를 주면 그 수단으로 바로 연다. 금액은 서버의 웹 가격표(`iap_web_prices`)에서 정한다. 앱은 이 값으로 공급자 결제창을 띄운다([`spec.md` 16.5](spec.md#165-한-번-결제-흐름)) |
 | `GET /admin/iap/web/payments` | 스토어 밖 결제 목록(운영자). `?user&state&route&order&before`, 최근 것부터 100건 |
 | `GET /admin/iap/web/payments/{id}` | 결제 한 건과 취소 기록(운영자) |
 | `GET /admin/iap/web/apple/reports` | 애플 외부 구매 보고 목록(운영자). `?state=`(`pending`, `accepted`, `rejected`, `requeued`), 최근 것부터 100건 |
 | `POST /admin/iap/web/apple/reports/{id}/requeue` | 애플이 거절한 보고를 다시 보낸다(운영자). `{rebuild?}`. `rebuild`면 줄을 지금의 `ExternalTax`로 다시 만든다([`spec.md` 16.20](spec.md#1620-애플-외부-구매-보고external-purchase-server-api-113)) |
+| `GET /admin/iap/web/google/reports` | 구글 외부 거래·환불 보고 목록(운영자). `?state=`(`pending`, `reported`, `rejected`), 최근 것부터 100건 |
+| `POST /admin/iap/web/google/reports/{id}/requeue` | 구글이 받지 않은 거래·환불을 다시 보낸다(운영자). `{rebuild?}` |
 | `POST /admin/iap/web/payments/{id}/cancel` | 취소·부분 취소(운영자). `{amount?, reason}`. 전액이면 원장 줄을 회수한다. 결과를 모르면 502이고 다시 눌러도 한 번만 나간다([`spec.md` 16.7](spec.md#167-취소부분-취소)) |
 | `POST /admin/iap/recon/pg/{route}/sync` | PG 정산 대사(운영자). `{period, timezone?}`. 공급자 정산 API에서 그 달 내역을 받아 맞춘다. 토스·Stripe·PayPal만([`spec.md` 16.9](spec.md#169-대조와-결과-모르는-호출-닫기)) |
 | `GET /admin/iap/recon/pg/{route}` | PG 정산 대사 결과(운영자). `?period&status`. 처리 표시는 `POST /admin/iap/recon/items/{id}/resolve` |

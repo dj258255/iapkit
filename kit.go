@@ -35,6 +35,9 @@ type Kit struct {
 	// AppleExternal이 있으면 토큰 경로와 보고가 켜진다. ExternalTax가 없으면 거래 줄을 만들지 않는다(거래 없음 · 모르는 토큰 보고만 한다)
 	AppleExternal *iap.AppleExternal
 	ExternalTax   func(context.Context, ExternalTaxInput) (ExternalTax, error)
+	// GoogleExternal은 구글 대체 결제 · 외부 혜택 거래 보고 클라이언트다(spec.md 16.21, iap.GoogleExternalFromEnv).
+	// 있으면 checkout이 googleExternalToken을 받고, ExternalTax가 있을 때 거래 · 환불을 보고한다
+	GoogleExternal *iap.GoogleExternal
 	// SalesPaused는 새 판매만 막는 스위치다(IAP_SALES_PAUSED). 켜면 GET /iap/me가 sales:false를 주고 결제 의도를 409 iap_sales_paused로 거절한다.
 	// 이미 스토어에서 결제한 거래의 제출, 알림, 갱신, 환불, 정기 대조는 그대로 한다(제출을 거절하면 돈만 내고 못 받는 사람이 생긴다)
 	SalesPaused bool

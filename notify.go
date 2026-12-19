@@ -454,6 +454,10 @@ func (s *Kit) iapSweep(jobCtx context.Context) (iapSweepResult, error) {
 		n, err = s.iapExternalSweep(ctx, over)
 		res.Payments += n
 		keep(err)
+		// 구글 대체 결제 · 외부 혜택 거래 보고: 거래 · 환불을 만들고 보낸다(구매 뒤 24시간 안)
+		n, err = s.iapGoogleExternalSweep(ctx, over)
+		res.Payments += n
+		keep(err)
 	}
 	cancel()
 

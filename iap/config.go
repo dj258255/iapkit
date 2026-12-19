@@ -130,3 +130,29 @@ func AppleExternalFromEnv(getenv func(string) string) (*AppleExternal, error) {
 	}
 	return NewAppleExternal(AppleExternalConfig{KeyP8: key, KeyID: getenv(envAppleKeyID), IssuerID: getenv(envAppleIssuer), BundleID: getenv(envAppleBundle)}), nil
 }
+
+// envGoogleExternal이 "on"이면 구글 대체 결제 · 외부 혜택 거래 보고를 켠다. 키는 구글 스토어 키(IAP_GOOGLE_*)를 그대로 쓴다
+const envGoogleExternal = "IAP_GOOGLE_EXTERNAL_REPORTS"
+
+// GoogleExternalFromEnv는 구글 외부 거래 보고 클라이언트를 만든다. 꺼져 있으면 nil
+func GoogleExternalFromEnv(getenv func(string) string) (*GoogleExternal, error) {
+	switch strings.TrimSpace(getenv(envGoogleExternal)) {
+	case "", "off":
+		return nil, nil
+	case "on":
+	default:
+		return nil, fmt.Errorf("%s: on 또는 off", envGoogleExternal)
+	}
+	on, err := allOrNone(getenv, []string{envGoogleKey, envGooglePkg})
+	if err != nil {
+		return nil, err
+	}
+	if !on {
+		return nil, fmt.Errorf("%s=on인데 구글 키(%s 등)가 없다", envGoogleExternal, envGoogleKey)
+	}
+	key, err := decodeKey(getenv(envGoogleKey), "{")
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", envGoogleKey, err)
+	}
+	return NewGoogleExternal(GoogleExternalConfig{KeyJSON: key, PackageName: getenv(envGooglePkg)})
+}

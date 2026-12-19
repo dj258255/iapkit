@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dj258255/iapkit/iap"
 	"github.com/google/uuid"
@@ -27,6 +28,7 @@ import (
 
 // ExternalTaxInput은 세금을 정할 거래 하나다. 금액은 결제 통화의 milli-units(1 단위 = 1000)
 type ExternalTaxInput struct {
+	Store       string // 보고할 스토어: "apple" 또는 "google"
 	ProductID   string
 	Country     string // 결제한 나라(ISO 3166-1 두 글자). 모르면 빈 값
 	Currency    string // 결제 통화(ISO 4217)
@@ -36,12 +38,15 @@ type ExternalTaxInput struct {
 
 // ExternalTax는 앱이 정한 세금과 보고 통화다. 키트는 세율 · 환율을 모른다
 type ExternalTax struct {
-	TaxCountry string // 세금을 거두는 나라(ISO 3166-1 세 글자, 예: ESP)
-	TaxMilli   int64  // 금액에 든 세금(결제 통화 milli-units)
+	// TaxCountry는 세금을 거두는 나라다. 애플은 ISO 3166-1 세 글자(예: ESP), 구글은 사용자 세금 주소의 두 글자(예: KR)
+	TaxCountry string
+	TaxMilli   int64 // 금액에 든 세금(결제 통화 milli-units)
 	// ReportingCurrency는 보고 통화다. 결제 통화가 애플 보고 통화 목록에 있으면 그 통화(환율 없음), 없으면 EUR · USD와 ExchangeRate.
 	// 비면 결제 통화
 	ReportingCurrency string
 	ExchangeRate      float64 // 결제 통화 금액 × 환율 = 보고 통화 금액. 두 통화가 같으면 0
+	// AdministrativeArea는 구글 인도(IN) 거래에만 넣는 주 이름(구글 목록). 구글은 보고 통화 · 환율을 쓰지 않는다
+	AdministrativeArea string
 }
 
 // 애플 보고 통화(reportingCurrency 허용 값)
@@ -368,7 +373,7 @@ func (s *Kit) iapExternalBuyLine(ctx context.Context, l iapExternalLedger) error
 	if l.priceMilli <= 0 || l.currency == "" {
 		return fmt.Errorf("purchase %d has no price", l.id)
 	}
-	tax, err := s.ExternalTax(ctx, ExternalTaxInput{ProductID: l.productID, Country: l.country, Currency: l.currency, AmountMilli: l.priceMilli, At: l.at})
+	tax, err := s.ExternalTax(ctx, ExternalTaxInput{Store: "apple", ProductID: l.productID, Country: l.country, Currency: l.currency, AmountMilli: l.priceMilli, At: l.at})
 	if err != nil {
 		return err
 	}
@@ -753,9 +758,13 @@ func (s *Kit) iapExternalSend(ctx context.Context, over func(context.Context) bo
 	return n, nil
 }
 
+// iapTrim은 n바이트 안으로 자른다. UTF-8 글자 중간에서 자르지 않는다(깨진 글자는 TEXT 칸에 들어가지 않는다)
 func iapTrim(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
+	if len(s) <= n {
+		return s
 	}
-	return s
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
 }

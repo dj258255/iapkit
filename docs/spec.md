@@ -597,7 +597,7 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 |---|---|---|---|
 | `ledger` | 009, 010, 011 | 7 | 회계 장부(5.10), 정산 대사(5.11), `/admin/iap/ledger/*`, `/admin/iap/recon/*` |
 | `events` | 015, 016, 018 | 4 | 권한 변경 이벤트(14장), 웹훅, `EventPublisher`, `/admin/iap/webhooks` |
-| `web` | 019, 020 | 10 | 스토어 밖 결제(16장), 애플 외부 구매 보고(16.20) |
+| `web` | 019, 020, 021 | 12 | 스토어 밖 결제(16장), 애플 외부 구매 보고(16.20), 구글 외부 거래 보고(16.21) |
 
 - 켜는 법: Go `Migrate(ctx, db, WithModules(ModuleEvents, ...))`, Java `iapkit.modules=events,...`, 단독 서버 `IAPKIT_MODULES=events,...`(비면 `events`)
 - 적용할 파일: 아직 적용하지 않은 핵심 파일, 그리고 켠 모듈과 **이미 깔린 모듈**(그 모듈의 번호가 하나라도 기록에 있다)의 파일. 깔린 모듈은 설정에서 빠져도 새 파일을 받는다. 끄는 방법은 없다
@@ -1408,7 +1408,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 - 카드 번호·CVC를 받는 경로·칸·로그. 결제창 안에 넣는 위젯(iframe)을 쓰면 그 페이지의 스크립트 관리가 앱의 책임이 된다는 것을 문서에 적는다(PCI SAQ A 판정은 카드사·심사 기관의 일)
 - 여러 공급자 가중치 배분, 장애 자동 차단, 분할 정산, 여러 상점
 - 가상 계좌의 환불 계좌 받기, 입금 부족·초과 처리(상태와 기한만)
-- 지역별 결제 화면 판단, 세금 계산, 환율 환산(애플 외부 구매 보고의 세금·환율도 앱이 준다, 16.20)
+- 지역별 결제 화면 판단, 세금 계산, 환율 환산(애플·구글 외부 거래 보고의 세금·환율도 앱이 준다, 16.20·16.21)
 
 ### 16.19 공급자별 차이
 
@@ -1456,3 +1456,23 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
   - `UNRECOGNIZED_TOKEN`: 알림으로만 알았고 하루가 지나도 앱이 보내지 않았다
 - 하지 않는 것: 정정 보고(`restatement`, `erroneouslySubmitted`), `DUPLICATE_TOKEN`(같은 활성 기간의 ACQUISITION·SERVICES 토큰), 빌링키 카드 등록 경로의 토큰 연결, 커스텀 링크를 누른 뒤 7일 안 결제 세기, 수수료 계산
 - 근거(2026-12-19 확인): developer.apple.com의 External Purchase Server API(보고·조회·줄 칸·오류), StoreKit 토큰 문서, EU·대한민국 지원 문서
+
+### 16.21 구글 대체 결제·외부 혜택 거래 보고(Play Developer API `externaltransactions`, #114)
+
+- 대상: Google Play의 사용자 선택 결제(user choice billing), 대체 결제만(alternative billing only), 외부 혜택(external offers)으로 앱 밖에서 끝난 거래. 구매가 끝난 뒤 24시간 안에 구글에 보고하고, 환불도 보고한다. 보고한 거래에 구글이 수수료를 매긴다(라이선스 테스터 거래는 매기지 않는다)
+  - 프로그램 신청, 지역별 수수료율, 사용자에게 보이는 선택 화면은 Play Console과 앱의 일이다. 키트는 보고만 한다
+- 켜는 법: `Kit.GoogleExternal`(`iap.GoogleExternalFromEnv`, `IAP_GOOGLE_EXTERNAL_REPORTS=on`, 구글 스토어 키를 그대로 씀. Play Console 권한 "주문 및 구독 관리")과 `Kit.ExternalTax`(`Store`가 `google`이면 `TaxCountry`는 사용자 세금 주소의 두 글자, 인도는 `AdministrativeArea`도. 보고 통화·환율은 쓰지 않는다). web 모듈(021)이 필요하다
+- 결제: 앱이 Play Billing Library에서 받은 `externalTransactionToken`을 `POST /iap/web/checkout`의 `googleExternalToken`으로 넘긴다. 결제 줄 `google_external_token`에 적는다. 애플 토큰과 함께 줄 수 없다. 구독 회차는 그 구독 첫 결제의 토큰을 따른다
+- 거래(`iap_google_external_txns`, 정기 처리): 토큰으로 일어난 원장 줄마다 하나. ID는 무작위 `iapkit-t…`(개인 정보 없음, `[a-zA-Z0-9_-]` 63자 이하. DB 번호로 지으면 개발·운영 DB가 같은 패키지에 보고할 때 겹친다). 원장 줄 번호·구독은 외래 키 없이 적어 둬서, 탈퇴로 원장 줄이 보관 정리돼도 뒤에 오는 취소·갱신이 거래를 찾는다
+  - 한 번 구매: `oneTimeTransaction.externalTransactionToken`
+  - 구독: 첫 거래는 `recurringTransaction.externalTransactionToken`, 갱신은 `initialExternalTransactionId`(첫 거래 ID). 둘 다 `externalSubscription.subscriptionType = RECURRING`. 갱신은 첫 거래가 보고된 뒤에 보낸다
+  - 금액: 거래 통화의 micros. 세전 = 원장 금액 - 세금, 세금 = `ExternalTax`가 준 값. `transactionTime`은 원장의 구매 시각, `userTaxAddress.regionCode`는 `TaxCountry`
+- 환불(`iap_google_external_refunds`): 거래가 있는 결제의 취소 기록마다 하나. 세전 금액은 원래 세전 금액에서 취소 비율로 나눈다. 같은 거래의 환불은 앞의 것이 보고된 뒤 차례대로 보낸다
+  - 부분 환불은 `partialRefund{refundId = 무작위 iapkit-r…, refundPreTaxAmount}`. 구글은 부분 환불이 남은 세전 금액보다 작아야 하므로, 결제를 다 돌려주는 환불(또는 나눈 값이 남은 것 이상인 환불)은 `fullRefund`로 보낸다
+- 보내기: 본문을 먼저 적고, 보내기 전에 시도 횟수를 커밋한다. 결과를 모르면(401·429·5xx·연결 끊김) 기다렸다가(1분에서 6시간까지 늘림) 다시 하는데, 두 번째부터는 먼저 조회한다
+  - 거래: 조회해서 있으면 끝, 없으면 만든다. 만들기가 409(같은 ID 있음)나 400이면 조회로 한 번 더 확인한다
+  - 환불: 환불은 ID로 조회할 수 없다. 그래서 거래를 조회해 남은 세전 금액이 이 환불까지 뺀 값 이하인지(전액이면 `TRANSACTION_CANCELED`인지)로 닿았는지 본다. 같은 거래의 환불을 하나씩 보내므로 이렇게 셀 수 있다
+  - 400·403(지원하지 않는 나라 등. 할당량 사유의 403은 결과 모름)은 구글이 받지 않은 것이다. `rejected`로 두고 경보한다. 결과 모름이 다섯 번 이어져도 경보한다(24시간 기한)
+  - 운영자: `GET /admin/iap/web/google/reports?state=rejected`, `POST /admin/iap/web/google/reports/{id}/requeue`(`{rebuild?}`. `rebuild`면 지워서 지금의 `ExternalTax`로 다시 만든다. 갱신 거래나 환불이 가리키는 거래는 409)
+- 하지 않는 것: 외부 혜택의 앱 설치 정보(`externalOfferDetails`), 외부 콘텐츠 링크(`externalContentLinkDetails`), 수동 보고에서 옮기기(`migratedTransactionProgram`), 선불 구독(`PREPAID`)·여러 번 나눠 내는 상품(`otherRecurringProduct`), 파트너 프로그램 코드, 수수료 계산, 빌링키 카드 등록 경로의 토큰 연결
+- 근거(2026-12-19 확인): developers.google.com의 `externaltransactions` 참조(만들기·조회·환불, 칸, ID 규칙), developer.android.com의 "outside-gpb-backend"(24시간 기한, 구독 회차, 환불)

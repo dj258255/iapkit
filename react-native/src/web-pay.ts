@@ -122,7 +122,10 @@ export class IapWebPay {
 
   /** 서버에 주문을 연다. 실패하면 IapApiError를 던진다(문구는 iapWebErrorText) */
   /** 구독 상품은 공급자가 갱신하는 곳(Stripe)만 연다. 요금제가 여럿이면 planId로 고른다 */
-  /** 애플 외부 구매 안내로 연 결제면 sendAppleExternalToken이 준 externalPurchaseId를 넘긴다(서버가 애플에 보고) */
+  /**
+   * 애플 외부 구매 안내로 연 결제면 sendAppleExternalToken이 준 externalPurchaseId를 넘긴다(서버가 애플에 보고).
+   * 구글 대체 결제 · 외부 혜택이면 Play Billing Library가 준 externalTransactionToken을 googleExternalToken으로 넘긴다(서버가 구글에 보고)
+   */
   async checkout(o: {
     route: string;
     productId: string;
@@ -131,6 +134,7 @@ export class IapWebPay {
     currency?: string;
     planId?: string;
     externalPurchaseId?: string;
+    googleExternalToken?: string;
   }): Promise<IapWebCheckout> {
     const target = o.target ?? this.kit.defaultTarget();
     const res = await this.kit.call('POST', '/iap/web/checkout', {
@@ -141,6 +145,7 @@ export class IapWebPay {
       ...(o.currency ? { currency: o.currency } : {}),
       ...(o.planId ? { planId: o.planId } : {}),
       ...(o.externalPurchaseId ? { externalPurchaseId: o.externalPurchaseId } : {}),
+      ...(o.googleExternalToken ? { googleExternalToken: o.googleExternalToken } : {}),
     });
     if (!isRecord(res)) throw new IapApiError(500, 'iap_bad_reply', '');
     const c = isRecord(res.checkout) ? res.checkout : {};

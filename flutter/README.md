@@ -108,6 +108,7 @@ await IapWebPay.instance.resume();
 - 같은 권한을 앱 안 결제와 웹 결제로 두 번 사지 않게: 서버가 `409 iap_already_entitled`로 막으면 `already_entitled` 문구를 보인다. 결제 화면에서 `EntitlementStore.instance.has(...)`로 미리 감추는 것도 앱이 한다
 - 로그아웃·계정 전환 때 `IapWebPay.instance.clear()`
 - 애플 외부 구매 권한(EU 등)으로 앱 안에서 웹 결제를 안내하면: 네이티브에서 받은 StoreKit 외부 구매 토큰을 `sendAppleExternalToken(token)`으로 보내고, 돌려받은 번호를 `checkout(externalPurchaseId: ...)`에 넘긴다. 결제하지 않았어도 토큰은 보낸다. 보고는 서버가 한다(`spec.md` 16.20)
+- 구글 대체 결제(사용자 선택 결제 등)·외부 혜택이면: Play Billing Library가 준 `externalTransactionToken`을 `checkout(googleExternalToken: ...)`에 넘긴다. 결제가 끝나면 서버가 24시간 안에 구글에 보고한다(`spec.md` 16.21)
 
 ### 정기 결제(빌링키)
 

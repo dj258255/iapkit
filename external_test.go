@@ -382,3 +382,12 @@ func TestExternalTokenCap(t *testing.T) {
 		t.Fatal("앞날짜 토큰")
 	}
 }
+
+func TestIapTrimRune(t *testing.T) {
+	if got := iapTrim("가나다", 4); got != "가" {
+		t.Fatalf("%q", got)
+	}
+	if got := iapTrim("abc", 5); got != "abc" {
+		t.Fatalf("%q", got)
+	}
+}

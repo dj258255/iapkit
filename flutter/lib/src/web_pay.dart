@@ -136,6 +136,7 @@ class IapWebPay {
   /// 오류 문구는 iapWebErrorText로 보인다
   /// 구독 상품은 공급자가 갱신하는 곳(Stripe)만 연다. 요금제가 여럿이면 planId로 고른다
   /// 애플 외부 구매 안내로 연 결제면 sendAppleExternalToken이 준 externalPurchaseId를 넘긴다(서버가 애플에 보고)
+  /// 구글 대체 결제 · 외부 혜택이면 Play Billing Library가 준 externalTransactionToken을 googleExternalToken으로 넘긴다(서버가 구글에 보고)
   Future<IapWebCheckout> checkout(
       {required String route,
       required String productId,
@@ -143,7 +144,8 @@ class IapWebPay {
       String? method,
       String? currency,
       String? planId,
-      String? externalPurchaseId}) async {
+      String? externalPurchaseId,
+      String? googleExternalToken}) async {
     final t = target ?? IapKit.defaultTarget();
     final res = await IapKit.call('POST', '/iap/web/checkout', {
       'route': route,
@@ -153,6 +155,7 @@ class IapWebPay {
       if (currency != null && currency.isNotEmpty) 'currency': currency,
       if (planId != null && planId.isNotEmpty) 'planId': planId,
       if (externalPurchaseId != null && externalPurchaseId.isNotEmpty) 'externalPurchaseId': externalPurchaseId,
+      if (googleExternalToken != null && googleExternalToken.isNotEmpty) 'googleExternalToken': googleExternalToken,
     });
     if (res is! Map) throw const IapApiError(500, 'iap_bad_reply', '');
     final c = IapWebCheckout.from(route, res.cast<String, dynamic>());
