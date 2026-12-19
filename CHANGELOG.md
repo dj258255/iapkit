@@ -41,6 +41,12 @@
   - 금액은 최소 단위 정수. `MajorString`·`MinorFrom`이 공급자 10진 글자와 바꾼다(실수를 거치지 않고, 자릿수가 넘치면 반올림 대신 오류)
   - 시험용 `FakePG`
   - 키트 테이블 없이 이 층만 써도 된다(`spec.md` 6.2)
+- 스토어 밖 한 번 결제(#106, Go판). 공급자 층(`iap.PaymentProvider`) 위에 키트 흐름을 더했다. **DB 변경 없음**(019를 쓴다. `ModuleWebPayments`가 필요하다)
+  - `Kit.Payments`, `PaymentsFromEnv`(`IAP_TOSS_SECRET_KEY`, `IAP_TOSS_WEBHOOK_KEYS`)
+  - `POST /iap/web/checkout`, `POST /iap/web/confirm`, `POST /iap/notifications/{pg}`. `GET /iap/me`에 `web`(웹 가격). web 모듈이 없으면 웹 경로는 404
+  - 확인·웹훅·대조가 같은 전이 함수를 쓴다. 결과 모름은 대조가 같은 멱등 키로 승인을 다시 부른다. 상한 넘김·결제 중 탈퇴는 주지 않고 자동 취소
+  - `Kit.Enabled()`는 PG만 켜도 true다
+  - 깨지는 변경: 없음
 - 요청 ID(#102). **DB 변경: `018_event_request_id`**(`iap_events.request_id`, 트리거 함수 `iap_event` 교체)
   - `X-Request-Id`를 받고(없으면 `traceparent`의 trace-id, 그것도 없으면 새로) 응답 헤더로 돌려준다. 키트 경로와 단독 서버 전체
   - 키트가 여는 트랜잭션에 심어 이벤트 `requestId`로 싣는다. 웹훅 본문, Kafka 헤더 `request-id`에도 간다

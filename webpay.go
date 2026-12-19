@@ -1,0 +1,891 @@
+package iapkit
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/dj258255/iapkit/iap"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// 스토어 밖 결제(spec.md 16장): 한 번 사는 상품의 일반 결제(#106).
+//   - 결제창 열기(checkout) → 앱이 공급자 결제창을 띄움 → 돌아와 승인(confirm)
+//   - 웹훅과 정기 대조도 같은 전이 함수(iapPayApply)를 부른다. 누가 먼저 오든 원장 줄은 하나이고 지급은 한 번이다
+//   - 공급자 호출 중에는 트랜잭션을 열지 않는다. 호출 결과를 반영하는 쓰기는 사용자 줄 잠금 안의 한 트랜잭션이다
+
+const (
+	iapWebCheckoutTTL = 30 * time.Minute // 결제창을 연 뒤 승인을 기다리는 시간. 지나면 expired(돈은 승인 전이라 나가지 않았다)
+	iapWebUnknownTTL  = 24 * time.Hour   // 결과를 모르는 승인을 다시 묻는 기간(spec.md 16.13: 멱등 키 수명이 짧은 공급자에 맞춘다)
+	iapWebDepositPoll = time.Hour        // 입금 대기를 다시 묻는 간격(웹훅이 빠졌을 때)
+)
+
+var (
+	iapWebAmountMismatch = apiError{409, "iap_amount_mismatch", "결제 금액이 주문과 달라 결제를 진행하지 않았어요"}
+	iapWebPaymentFailed  = apiError{402, "iap_payment_failed", "결제가 승인되지 않았어요"}
+	iapWebOrderClosed    = apiError{409, "iap_order_closed", "끝난 주문이에요. 처음부터 다시 결제해 주세요"}
+	iapWebInProgress     = apiError{409, "iap_payment_in_progress", "이 상품의 결제를 확인하고 있어요. 잠시 뒤 다시 확인해 주세요"}
+)
+
+// PaymentsFromEnv는 환경 변수로 켠 결제 공급자를 준다. 없으면 빈 맵이다.
+//   - IAP_TOSS_SECRET_KEY: 토스페이먼츠 시크릿 키(test_sk…면 샌드박스)
+//   - IAP_TOSS_WEBHOOK_KEYS: 웹훅 서명 키(쉼표로 둘까지, 선택). 비면 서명을 보지 않는다(본문을 믿지 않고 조회하므로 지급은 안전하다)
+func PaymentsFromEnv() map[iap.Route]iap.PaymentProvider {
+	out := map[iap.Route]iap.PaymentProvider{}
+	if key := strings.TrimSpace(os.Getenv("IAP_TOSS_SECRET_KEY")); key != "" {
+		var hooks [][]byte
+		for _, k := range strings.Split(os.Getenv("IAP_TOSS_WEBHOOK_KEYS"), ",") {
+			if k = strings.TrimSpace(k); k != "" {
+				hooks = append(hooks, []byte(k))
+			}
+		}
+		out[iap.RouteToss] = iap.NewToss(iap.TossConfig{SecretKey: key, WebhookKeys: hooks})
+	}
+	return out
+}
+
+// iapWebPrices는 /iap/me의 web 칸이다: [{route, productId, currency, amount}]. 공급자가 없거나 모듈이 없으면 nil
+func (s *Kit) iapWebPrices(ctx context.Context) ([]map[string]any, error) {
+	if len(s.Payments) == 0 {
+		return nil, nil
+	}
+	if on, err := s.moduleOn(ctx, ModuleWebPayments); err != nil || !on {
+		return nil, err
+	}
+	routes := make([]string, 0, len(s.Payments))
+	for r := range s.Payments {
+		routes = append(routes, string(r))
+	}
+	rows, err := s.DB.Query(ctx, `SELECT w.route, w.product_id, w.currency, w.amount FROM iap_web_prices w
+		JOIN iap_products p ON p.route=w.route AND p.product_id=w.product_id
+		WHERE w.active AND p.active AND p.kind='product' AND w.route = ANY($1) ORDER BY w.route, w.product_id, w.currency`, routes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []map[string]any{}
+	for rows.Next() {
+		var route, product, currency string
+		var amount int64
+		if err = rows.Scan(&route, &product, &currency, &amount); err != nil {
+			return nil, err
+		}
+		out = append(out, map[string]any{"route": route, "productId": product, "currency": currency, "amount": amount})
+	}
+	return out, rows.Err()
+}
+
+func (s *Kit) routeWebPay(m *http.ServeMux) {
+	if len(s.Payments) == 0 {
+		return
+	}
+	m.HandleFunc("POST /iap/web/checkout", s.wrap(s.needs(ModuleWebPayments, s.iapWebCheckout)))
+	m.HandleFunc("POST /iap/web/confirm", s.wrap(s.needs(ModuleWebPayments, s.iapWebConfirm)))
+	for route := range s.Payments {
+		if s.IAP[route] != nil {
+			continue // 스토어와 같은 경로 이름은 쓰지 않는다(New가 경보를 낸다)
+		}
+		m.HandleFunc("POST /iap/notifications/"+string(route), s.wrap(s.needs(ModuleWebPayments, s.iapWebNotify(route))))
+	}
+}
+
+// iapPayRow는 결제 시도 한 줄이다.
+type iapPayRow struct {
+	ID          int64
+	Route       iap.Route
+	OrderID     string
+	User        userID
+	ProductID   string
+	Target      string // 대상이 없으면 빈 값
+	Units       int
+	Env         iap.Env
+	Amount      int64
+	Currency    string
+	State       string
+	ProviderKey string
+	PurchaseID  *int64
+	ExpiresAt   *time.Time
+	DepositDue  *time.Time
+	CreatedAt   time.Time
+}
+
+const iapPayCols = `id, route, order_id, user_id, product_id, coalesce(target,''), units, env, amount, currency, state,
+	coalesce(provider_key,''), purchase_id, expires_at, deposit_due, created_at`
+
+func iapScanPay(row pgx.Row) (iapPayRow, error) {
+	var p iapPayRow
+	var route, env string
+	err := row.Scan(&p.ID, &route, &p.OrderID, &p.User, &p.ProductID, &p.Target, &p.Units, &env, &p.Amount, &p.Currency, &p.State,
+		&p.ProviderKey, &p.PurchaseID, &p.ExpiresAt, &p.DepositDue, &p.CreatedAt)
+	p.Route, p.Env = iap.Route(route), iap.Env(env)
+	return p, err
+}
+
+// iapWebCheckout: POST /iap/web/checkout {route, productId, target?, currency?}
+// 금액은 서버의 웹 가격표에서 정한다. 응답 {orderId, amount, currency, orderName, expiresAt}. 앱은 이 값으로 공급자 결제창을 띄운다
+func (s *Kit) iapWebCheckout(w http.ResponseWriter, r *http.Request) error {
+	user, err := s.user(w, r)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Route     string `json:"route"`
+		ProductID string `json:"productId"`
+		Target    string `json:"target"`
+		Currency  string `json:"currency"`
+	}
+	if err = decode(r, &body); err != nil {
+		return err
+	}
+	prov := s.Payments[iap.Route(body.Route)]
+	target, ok := s.IAPRules.target(body.Target)
+	if prov == nil || body.ProductID == "" || !ok || (s.IAPRules.TargetRequired && target == "") {
+		return bad
+	}
+	if s.SalesPaused {
+		return apiError{409, "iap_sales_paused", s.IAPRules.message("iap_sales_paused")}
+	}
+	ctx := r.Context()
+	if ok, err := s.iapAllow(ctx, user); err != nil {
+		return err
+	} else if !ok {
+		return iapTooMany
+	}
+	route := prov.Route()
+	product, err := iapFindProduct(ctx, s.DB, route, body.ProductID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return iapUnknownProduct
+	} else if err != nil {
+		return err
+	}
+	// 구독은 빌링키 정기 결제(#107)에서 연다
+	if !product.Active || product.Kind != iap.KindProduct {
+		return iapUnknownProduct
+	}
+	units := max(product.Units, 1)
+	var amount int64
+	var currency string
+	var prices int
+	if err = s.DB.QueryRow(ctx, `SELECT count(*) OVER (), amount, currency FROM iap_web_prices
+		WHERE route=$1 AND product_id=$2 AND active AND ($3='' OR currency=upper($3)) ORDER BY currency LIMIT 1`,
+		string(route), body.ProductID, body.Currency).Scan(&prices, &amount, &currency); errors.Is(err, pgx.ErrNoRows) {
+		return iapUnknownProduct
+	} else if err != nil {
+		return err
+	}
+	if prices > 1 {
+		return bad // 통화가 여럿이면 앱이 고른다
+	}
+	if _, ok := iap.CurrencyExp(currency); !ok {
+		return fmt.Errorf("iap web: unsupported currency %s for %s/%s", currency, route, body.ProductID)
+	}
+
+	tx, err := iapBegin(ctx, s.DB)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err = s.iapLockUser(ctx, tx, user); err != nil {
+		return err
+	}
+	if cap := s.IAPRules.Cap; cap > 0 {
+		paid, err := iapTargetPaid(ctx, tx, user, target, s.IAPSandbox)
+		if err != nil {
+			return err
+		}
+		if paid >= cap {
+			return s.iapCapFull()
+		}
+		if paid+units > cap {
+			return s.iapCapTooMany()
+		}
+	}
+	// 같은 상품·대상의 진행 중 결제. 승인을 부르기 전(결제 키 없음)이면 버려진 결제창으로 보고 닫는다(돈은 승인 전이라 나가지 않았다).
+	// 승인을 불렀으면 결과를 알 때까지 새로 열지 않는다(두 번 결제되지 않게)
+	var openID int64
+	var openKey string
+	err = tx.QueryRow(ctx, `SELECT id, coalesce(provider_key,'') FROM iap_payments
+		WHERE user_id=$1 AND product_id=$2 AND coalesce(target,'')=$3 AND state IN ('pending','unknown') FOR UPDATE`,
+		user, body.ProductID, target).Scan(&openID, &openKey)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return err
+	case openKey != "":
+		return iapWebInProgress
+	default:
+		if _, err = tx.Exec(ctx, `UPDATE iap_payments SET state='expired', check_after=NULL, updated_at=now() WHERE id=$1`, openID); err != nil {
+			return err
+		}
+	}
+	orderID := "o_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	expires := time.Now().Add(iapWebCheckoutTTL)
+	if _, err = tx.Exec(ctx, `INSERT INTO iap_payments(route, order_id, user_id, product_id, target, units, env, amount, currency, state, check_after, expires_at)
+		VALUES($1,$2,$3,$4,nullif($5,''),$6,$7,$8,$9,'pending',$10,$10)`,
+		string(route), orderID, user, body.ProductID, target, units, string(prov.Env()), amount, currency, expires); err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	writeJSON(w, 200, map[string]any{"orderId": orderID, "amount": amount, "currency": currency, "orderName": body.ProductID,
+		"expiresAt": expires.UTC().Format(time.RFC3339)})
+	return nil
+}
+
+// iapWebConfirm: POST /iap/web/confirm {route, orderId, providerKey, amount}
+// amount는 공급자가 돌려준 값 그대로다(원은 정수, 소수 통화는 "10.50"도 된다). 저장한 금액과 다르면 승인을 부르지 않는다
+func (s *Kit) iapWebConfirm(w http.ResponseWriter, r *http.Request) error {
+	user, err := s.user(w, r)
+	if err != nil {
+		return err
+	}
+	var body struct {
+		Route       string      `json:"route"`
+		OrderID     string      `json:"orderId"`
+		ProviderKey string      `json:"providerKey"`
+		Amount      json.Number `json:"amount"`
+	}
+	if err = decode(r, &body); err != nil {
+		return err
+	}
+	prov := s.Payments[iap.Route(body.Route)]
+	if prov == nil || body.OrderID == "" || body.ProviderKey == "" || len(body.ProviderKey) > 200 || len(body.OrderID) > 64 {
+		return bad
+	}
+	ctx := r.Context()
+	if ok, err := s.iapAllow(ctx, user); err != nil {
+		return err
+	} else if !ok {
+		return iapTooMany
+	}
+	row, err := iapScanPay(s.DB.QueryRow(ctx, `SELECT `+iapPayCols+` FROM iap_payments WHERE route=$1 AND order_id=$2`, string(prov.Route()), body.OrderID))
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.User != user) {
+		return notFound // 남의 주문은 없는 주문처럼
+	} else if err != nil {
+		return err
+	}
+	if row.State != "pending" && row.State != "unknown" {
+		return s.iapWebReplyState(ctx, w, user, row)
+	}
+	if row.ProviderKey != "" && row.ProviderKey != body.ProviderKey {
+		return bad
+	}
+	if got, e := iap.MinorFrom(body.Amount.String(), row.Currency); e != nil || got != row.Amount {
+		// 승인을 부르지 않는다. 공급자 쪽 결제는 승인 전이라 돈이 나가지 않고 공급자가 시간이 지나면 끝낸다
+		if _, err = s.DB.Exec(ctx, `UPDATE iap_payments SET state='conflicted', provider_state='amount_mismatch', check_after=NULL, updated_at=now()
+			WHERE id=$1 AND state='pending'`, row.ID); err != nil {
+			return err
+		}
+		s.alert(fmt.Sprintf("web payment amount mismatch: route=%s order=%s", row.Route, row.OrderID))
+		return iapWebAmountMismatch
+	}
+	// 부르기 전에 "결과 모름"으로 적는다. 호출 도중 서버가 죽어도 대조가 이어서 닫는다
+	tag, err := s.DB.Exec(ctx, `UPDATE iap_payments SET state='unknown', provider_key=$2, check_after=now()+interval '1 minute',
+		expires_at=$3, updated_at=now() WHERE id=$1 AND state IN ('pending','unknown') AND (provider_key IS NULL OR provider_key=$2)`,
+		row.ID, body.ProviderKey, time.Now().Add(iapWebUnknownTTL))
+	if pgCodeIs(err, "23505") {
+		return bad // 다른 주문에 쓴 결제 키
+	} else if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return iapWebInProgress // 그사이 다른 요청이 상태를 바꿨다
+	}
+	row.ProviderKey = body.ProviderKey
+	out, err := s.iapWebConfirmCall(ctx, prov, row)
+	if err != nil {
+		return err
+	}
+	return s.iapWebReplyOutcome(ctx, w, user, out)
+}
+
+// iapWebConfirmCall은 승인을 부르고 결과를 반영한다. 확인 요청과 대조가 함께 쓴다(같은 멱등 키).
+func (s *Kit) iapWebConfirmCall(ctx context.Context, prov iap.PaymentProvider, row iapPayRow) (iapPayOutcome, error) {
+	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), iapStoreTimeout)
+	p, err := prov.Confirm(callCtx, iap.ConfirmRequest{ProviderKey: row.ProviderKey, OrderID: row.OrderID, Amount: row.Amount,
+		Currency: row.Currency, IdempotencyKey: "confirm:" + row.OrderID})
+	cancel()
+	switch {
+	case err == nil:
+		return s.iapPayApply(context.WithoutCancel(ctx), row.ID, p)
+	case errors.Is(err, iap.ErrPaymentUnknown):
+		log.Printf("iap web confirm unknown (will check): route=%s order=%s err=%v", row.Route, row.OrderID, err)
+		return iapPayOutcome{State: "unknown", Row: row}, nil
+	case iap.IsPaymentFinal(err) || errors.Is(err, iap.ErrNotFound):
+		// 거절이다. 그래도 공급자에 한 번 물어 확정한다(앞 호출이 승인됐는데 이번 답만 거절일 수 있다)
+		getCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), iapStoreTimeout)
+		got, gerr := prov.Get(getCtx, row.ProviderKey)
+		cancel()
+		if gerr == nil && got.OrderID == row.OrderID && got.State != iap.PayPending {
+			return s.iapPayApply(context.WithoutCancel(ctx), row.ID, got)
+		}
+		code := ""
+		var pe *iap.PaymentError
+		if errors.As(err, &pe) {
+			code = pe.Code
+		}
+		if _, e := s.DB.Exec(context.WithoutCancel(ctx), `UPDATE iap_payments SET state='failed', provider_state=nullif($2,''), check_after=NULL, updated_at=now()
+			WHERE id=$1 AND state IN ('pending','unknown')`, row.ID, code); e != nil {
+			return iapPayOutcome{}, e
+		}
+		return iapPayOutcome{State: "failed", Row: row}, nil
+	default:
+		return iapPayOutcome{}, err // 우리 쪽 오류. 결과 모름으로 남아 대조가 닫는다
+	}
+}
+
+// iapPayOutcome은 전이 한 번의 결과다.
+type iapPayOutcome struct {
+	State      string
+	Row        iapPayRow
+	Target     string
+	Known      bool // 대상을 안다
+	OverCap    bool
+	Refund     bool // 주지 않고 돌려줄 결제(상한 넘김, 결제 중 탈퇴)
+	Refunded   bool // 자동 취소를 요청해 받아들여졌다
+	DepositDue time.Time
+}
+
+// iapPayMoves는 지금 상태에서 갈 수 있는 상태다(spec.md 16.4). 없는 전이는 무시한다(순서가 바뀐 오래된 답).
+// 끝난 상태(failed, expired)에서 paid로 가는 길은 열어 둔다: 공급자가 늦게 결제를 끝냈으면 돈을 받았으니 준다(16.9)
+var iapPayMoves = map[string]map[string]bool{
+	"pending": {"pending": true, "waiting_deposit": true, "paid": true, "partial_canceled": true, "canceled": true, "failed": true, "expired": true},
+	// unknown → pending은 두지 않는다: 승인이 아직 반영되지 않았을 뿐이라 대조가 같은 멱등 키로 다시 부를 수 있게 unknown으로 둔다
+	"unknown":          {"waiting_deposit": true, "paid": true, "partial_canceled": true, "canceled": true, "failed": true, "expired": true},
+	"waiting_deposit":  {"waiting_deposit": true, "paid": true, "partial_canceled": true, "canceled": true, "failed": true, "expired": true},
+	"paid":             {"partial_canceled": true, "canceled": true},
+	"partial_canceled": {"partial_canceled": true, "canceled": true},
+	"failed":           {"paid": true, "partial_canceled": true, "canceled": true},
+	"expired":          {"paid": true, "partial_canceled": true, "canceled": true},
+}
+
+// iapPayApply는 공급자에 다시 물어 받은 결제를 결제 시도 줄에 반영한다. 세 경로(확인, 웹훅, 대조)가 모두 이것을 부른다.
+// 사용자 줄을 잠그고 결제 줄을 다시 읽은 뒤 "지금 X일 때만 Y로" 바꾼다. paid로 가는 쓰기가 원장 줄을 넣고(유일 키) 대상·상한·고지를 정한다.
+func (s *Kit) iapPayApply(ctx context.Context, id int64, p iap.Payment) (iapPayOutcome, error) {
+	tx, err := iapBegin(ctx, s.DB)
+	if err != nil {
+		return iapPayOutcome{}, err
+	}
+	defer tx.Rollback(ctx)
+	var owner userID
+	if err = tx.QueryRow(ctx, `SELECT user_id FROM iap_payments WHERE id=$1`, id).Scan(&owner); err != nil {
+		return iapPayOutcome{}, err
+	}
+	if !owner.none() {
+		if err = s.iapLockUser(ctx, tx, owner); err != nil {
+			return iapPayOutcome{}, err
+		}
+	}
+	row, err := iapScanPay(tx.QueryRow(ctx, `SELECT `+iapPayCols+` FROM iap_payments WHERE id=$1 FOR UPDATE`, id))
+	if err != nil {
+		return iapPayOutcome{}, err
+	}
+	out := iapPayOutcome{State: row.State, Row: row}
+	next := string(p.State)
+
+	// 공급자 값이 주문과 다르면 주지 않는다(우리가 정한 금액·통화, 같은 주문 번호). 이미 준 결제면 상태는 두고 경보만 낸다
+	if (p.OrderID != "" && p.OrderID != row.OrderID) || p.Amount != row.Amount || !strings.EqualFold(p.Currency, row.Currency) ||
+		(row.ProviderKey != "" && p.ProviderKey != row.ProviderKey) {
+		s.alert(fmt.Sprintf("web payment does not match order: route=%s order=%s state=%s", row.Route, row.OrderID, row.State))
+		if row.State == "pending" || row.State == "unknown" || row.State == "waiting_deposit" {
+			if _, err = tx.Exec(ctx, `UPDATE iap_payments SET state='conflicted', provider_state=$2, check_after=NULL, updated_at=now() WHERE id=$1`,
+				row.ID, p.ProviderState); err != nil {
+				return out, err
+			}
+			out.State = "conflicted"
+		}
+		return out, tx.Commit(ctx)
+	}
+	if !iapPayMoves[row.State][next] {
+		if row.State != next {
+			log.Printf("iap web transition ignored: route=%s order=%s %s -> %s", row.Route, row.OrderID, row.State, next)
+		}
+		out.DepositDue = p.DepositDue
+		return out, tx.Commit(ctx)
+	}
+	if row.State == "failed" || row.State == "expired" {
+		s.alert(fmt.Sprintf("web payment finished late: route=%s order=%s %s -> %s", row.Route, row.OrderID, row.State, next))
+	}
+	if next == "pending" && row.ExpiresAt != nil && time.Now().After(*row.ExpiresAt) {
+		next = "expired" // 기한 안에 끝나지 않았다. 공급자 쪽도 승인 전이라 돈이 나가지 않는다
+	}
+
+	// 취소 기록. 공급자 취소 키로 한 번만 넣는다
+	for _, c := range p.Cancels {
+		if c.Key == "" || c.Amount <= 0 {
+			continue
+		}
+		at := c.At
+		if at.IsZero() {
+			at = time.Now()
+		}
+		reason := c.Reason
+		if reason == "" {
+			reason = "-"
+		}
+		if len([]rune(reason)) > 200 {
+			reason = string([]rune(reason)[:200])
+		}
+		if _, err = tx.Exec(ctx, `INSERT INTO iap_payment_cancels(payment_id, provider_cancel_key, amount, reason, requested_by, canceled_at)
+			VALUES($1,$2,$3,$4,'provider',$5) ON CONFLICT (payment_id, provider_cancel_key) DO NOTHING`,
+			row.ID, c.Key, c.Amount, reason, at); err != nil {
+			return out, err
+		}
+	}
+
+	purchaseID := row.PurchaseID
+	gives := next == "paid" || next == "partial_canceled"
+	if gives && purchaseID == nil {
+		if purchaseID, err = s.iapPayGrant(ctx, tx, row, p, &out); err != nil {
+			return out, err
+		}
+	}
+	if next == "canceled" && row.PurchaseID != nil {
+		at := time.Now().UTC()
+		if n := len(p.Cancels); n > 0 && !p.Cancels[n-1].At.IsZero() {
+			at = p.Cancels[n-1].At.UTC()
+		}
+		if _, err = iapRevokePurchase(ctx, tx, row.Route, row.ProviderKey, at); err != nil {
+			return out, err
+		}
+	}
+
+	var checkAfter *time.Time
+	switch next {
+	case "pending":
+		t := time.Now().Add(5 * time.Minute)
+		if row.ExpiresAt != nil && row.ExpiresAt.Before(t) {
+			t = *row.ExpiresAt
+		}
+		checkAfter = &t
+	case "waiting_deposit":
+		t := time.Now().Add(iapWebDepositPoll)
+		if !p.DepositDue.IsZero() && p.DepositDue.Add(5*time.Minute).Before(t) {
+			t = p.DepositDue.Add(5 * time.Minute)
+		}
+		checkAfter = &t
+	}
+	var due *time.Time
+	if !p.DepositDue.IsZero() {
+		due = &p.DepositDue
+	}
+	country := strings.ToUpper(p.Country)
+	if len(country) != 2 {
+		country = ""
+	}
+	var raw any
+	if len(p.Raw) > 0 && json.Valid(p.Raw) {
+		raw = string(p.Raw)
+	}
+	if _, err = tx.Exec(ctx, `UPDATE iap_payments SET state=$2, provider_key=coalesce(provider_key, nullif($3,'')), provider_state=nullif($4,''),
+		method=coalesce(nullif($5,''), method), canceled_amount=least($6, amount), deposit_due=coalesce($7, deposit_due), check_after=$8,
+		purchase_id=coalesce(purchase_id, $9), customer_country=coalesce(nullif($10,''), customer_country), raw=coalesce($11::jsonb, raw),
+		updated_at=now() WHERE id=$1`,
+		row.ID, next, p.ProviderKey, p.ProviderState, p.Method, p.Canceled(), due, checkAfter, purchaseID, country, raw); err != nil {
+		return out, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return out, err
+	}
+	out.State, out.DepositDue = next, p.DepositDue
+	out.Row.PurchaseID, out.Row.ProviderKey = purchaseID, p.ProviderKey
+	if out.Refund {
+		out.Refunded = s.iapWebAutoCancel(ctx, out.Row, "auto")
+	}
+	return out, nil
+}
+
+// iapPayGrant는 끝난 결제를 원장에 넣고 대상·상한·결제 완료 고지를 정한다. 원장 줄 번호를 돌려준다. iapPayApply의 트랜잭션 안에서 부른다
+func (s *Kit) iapPayGrant(ctx context.Context, tx pgx.Tx, row iapPayRow, p iap.Payment, out *iapPayOutcome) (*int64, error) {
+	exp, _ := iap.CurrencyExp(row.Currency)
+	milli := row.Amount * 1000
+	for range exp {
+		milli /= 10
+	}
+	at := p.ApprovedAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	pur := iap.Purchase{Route: row.Route, TransactionID: p.ProviderKey, OriginalTransactionID: p.ProviderKey, ProductID: row.ProductID,
+		State: iap.StatePaid, Env: row.Env, PurchasedAt: at, Currency: row.Currency, PriceMilli: milli, Country: strings.ToUpper(p.Country),
+		Acknowledged: true, Quantity: 1}
+	if len(pur.Country) != 2 {
+		pur.Country = ""
+	}
+	inserted, err := iapRecordPurchase(ctx, tx, row.User, iap.KindProduct, pur, s.IAPRules.TargetRequired)
+	if err != nil {
+		return nil, err
+	}
+	var id int64
+	if err = tx.QueryRow(ctx, `SELECT id FROM iap_purchases WHERE route=$1 AND transaction_id=$2`, string(row.Route), p.ProviderKey).Scan(&id); err != nil {
+		return nil, fmt.Errorf("iap web: ledger row missing for %s: %w", row.OrderID, err)
+	}
+	if row.User.none() {
+		// 결제 중에 계정이 지워졌다. 주인 없이 남기고(거래 기록) 돌려준다(D8: 다른 계정에 주지 않는다)
+		out.Refund = true
+		return &id, nil
+	}
+	target, known, filled, err := iapSetTarget(ctx, tx, row.Route, p.ProviderKey, row.Target)
+	if err != nil {
+		return nil, err
+	}
+	out.Target, out.Known = target, known
+	if known {
+		if out.OverCap, err = s.iapSettleCap(ctx, tx, row.User, row.Route, p.ProviderKey, s.IAPSandbox, s.IAPRules.Cap); err != nil {
+			return nil, err
+		}
+		if inserted || filled {
+			if err = iapNoteProductGrant(ctx, tx, row.User, pur, iapGrant{Units: row.Units, Target: target, OverCap: out.OverCap}); err != nil {
+				return nil, err
+			}
+		}
+	}
+	out.Refund = out.OverCap
+	return &id, nil
+}
+
+// iapWebAutoCancel은 주지 않은 결제(상한 넘김, 결제 중 탈퇴)를 공급자에 전액 취소한다. DB 커밋 뒤에 부른다.
+// 하루 환불 상한을 따른다. 실패하면 대조가 다시 한다(iapWebRefundDue). 받아들여졌으면 true
+func (s *Kit) iapWebAutoCancel(ctx context.Context, row iapPayRow, tag string) bool {
+	prov := s.Payments[row.Route]
+	if prov == nil || row.ProviderKey == "" || row.PurchaseID == nil {
+		return false
+	}
+	if !s.iapRefundAllowed(ctx) {
+		log.Printf("iap web auto cancel held by daily cap: route=%s order=%s", row.Route, row.OrderID)
+		return false
+	}
+	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), iapStoreTimeout)
+	p, err := prov.Cancel(callCtx, iap.CancelRequest{ProviderKey: row.ProviderKey, Currency: row.Currency,
+		Reason: "주지 않은 결제 자동 환불", IdempotencyKey: fmt.Sprintf("cancel:%d:%s", row.ID, tag)})
+	cancel()
+	ok := err == nil
+	if _, e := s.DB.Exec(context.WithoutCancel(ctx), `UPDATE iap_purchases SET refund_attempts=refund_attempts+1,
+		refund_requested_at=CASE WHEN $2 THEN coalesce(refund_requested_at, now()) ELSE refund_requested_at END, updated_at=now()
+		WHERE id=$1`, *row.PurchaseID, ok); e != nil {
+		log.Printf("iap web auto cancel not recorded: order=%s err=%v", row.OrderID, e)
+	}
+	if err != nil {
+		log.Printf("iap web auto cancel failed (will retry): route=%s order=%s err=%v", row.Route, row.OrderID, err)
+		return false
+	}
+	if _, err = s.iapPayApply(context.WithoutCancel(ctx), row.ID, p); err != nil {
+		log.Printf("iap web auto cancel applied late: order=%s err=%v", row.OrderID, err)
+	}
+	return true
+}
+
+// iapWebReplyState는 이미 처리된 주문을 다시 확인할 때의 답이다(승인을 다시 부르지 않는다).
+func (s *Kit) iapWebReplyState(ctx context.Context, w http.ResponseWriter, user userID, row iapPayRow) error {
+	out := iapPayOutcome{State: row.State, Row: row}
+	if row.DepositDue != nil {
+		out.DepositDue = *row.DepositDue
+	}
+	if row.PurchaseID != nil {
+		var target *string
+		if err := s.DB.QueryRow(ctx, `SELECT target, over_cap FROM iap_purchases WHERE id=$1`, *row.PurchaseID).Scan(&target, &out.OverCap); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if target != nil {
+			out.Target, out.Known = *target, true
+		}
+	}
+	if row.State == "paid" || row.State == "partial_canceled" {
+		return s.iapWebReplyPaid(ctx, w, user, out, "already")
+	}
+	return s.iapWebReplyOutcome(ctx, w, user, out)
+}
+
+func (s *Kit) iapWebReplyOutcome(ctx context.Context, w http.ResponseWriter, user userID, out iapPayOutcome) error {
+	switch out.State {
+	case "paid", "partial_canceled":
+		return s.iapWebReplyPaid(ctx, w, user, out, "granted")
+	case "waiting_deposit":
+		reply := map[string]any{"status": "waiting_deposit", "orderId": out.Row.OrderID}
+		if !out.DepositDue.IsZero() {
+			reply["depositDue"] = out.DepositDue.UTC().Format(time.RFC3339)
+		}
+		writeJSON(w, 202, reply)
+		return nil
+	case "pending", "unknown":
+		writeJSON(w, 202, map[string]any{"status": "pending", "orderId": out.Row.OrderID})
+		return nil
+	case "failed":
+		return iapWebPaymentFailed
+	case "conflicted":
+		return iapWebAmountMismatch
+	}
+	return iapWebOrderClosed
+}
+
+func (s *Kit) iapWebReplyPaid(ctx context.Context, w http.ResponseWriter, user userID, out iapPayOutcome, status string) error {
+	reply, err := s.iapStatus(ctx, user)
+	if err != nil {
+		return err
+	}
+	reply["status"], reply["orderId"] = status, out.Row.OrderID
+	if out.Known {
+		reply["target"] = out.Target
+		if out.OverCap {
+			reply["overCap"], reply["autoRefund"] = true, out.Refunded
+		}
+	}
+	writeJSON(w, 200, reply)
+	return nil
+}
+
+// iapWebNotify는 공급자 웹훅을 받는다. 본문은 "다시 조회하라"는 신호로만 쓴다(spec.md 16.14).
+// 알림 테이블에 넣고(중복은 해시로 거름) 바로 200을 준다. 처리는 정기 처리가 한다(iapWebProcessNotice)
+func (s *Kit) iapWebNotify(route iap.Route) handler {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		ctx := r.Context()
+		prov := s.Payments[route]
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			return bad
+		}
+		hint, err := prov.ParseWebhook(r.Header, body)
+		switch {
+		case err == nil:
+		case errors.Is(err, iap.ErrBadSignature):
+			s.iapCountRejected(route, "unverified")
+			s.iapLogRejected(route, "unverified", nil)
+			return unauthorized
+		default:
+			// 풀 수 없는 본문은 다시 받아도 못 푼다. 200을 줘 재시도를 멈춘다
+			s.iapCountRejected(route, "malformed")
+			s.iapLogRejected(route, "malformed", err)
+			w.WriteHeader(http.StatusOK)
+			return nil
+		}
+		if hint.ProviderKey == "" && hint.OrderID == "" {
+			w.WriteHeader(http.StatusOK) // 결제와 상관없는 종류
+			return nil
+		}
+		key := hint.ProviderKey
+		if hint.DepositSecret != "" {
+			// 가상 계좌 입금 알림은 결제 키가 없다. 주문 번호로 결제 키를 찾고, 공급자가 준 secret과 맞춰 본 뒤 넣는다
+			if err = s.DB.QueryRow(ctx, `SELECT coalesce(provider_key,'') FROM iap_payments WHERE route=$1 AND order_id=$2`,
+				string(route), hint.OrderID).Scan(&key); errors.Is(err, pgx.ErrNoRows) || (err == nil && key == "") {
+				s.iapCountRejected(route, "unknownOrder")
+				w.WriteHeader(http.StatusOK)
+				return nil
+			} else if err != nil {
+				return err
+			}
+			getCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			p, gerr := prov.Get(getCtx, key)
+			cancel()
+			if gerr != nil {
+				return apiError{503, "iap_store_unavailable", "결제를 확인하지 못했어요"} // 공급자가 다시 보낸다
+			}
+			if p.DepositSecret == "" || subtle.ConstantTimeCompare([]byte(p.DepositSecret), []byte(hint.DepositSecret)) != 1 {
+				s.iapCountRejected(route, "secret")
+				s.iapLogRejected(route, "secret", nil)
+				return unauthorized
+			}
+		}
+		n := iap.Notice{Route: route, ID: hint.DedupID, Type: hint.Kind, OrderID: hint.OrderID}
+		if key != "" {
+			n.Target = &iap.Ref{Kind: iap.KindProduct, ID: key}
+		}
+		if n.Type == "" {
+			n.Type = "payment"
+		}
+		inserted, err := iapRecordNotification(ctx, s.DB, n, string(body))
+		if err != nil {
+			return err
+		}
+		result := "duplicate"
+		if inserted {
+			result = "accepted"
+			s.iapWakeUp()
+		}
+		s.metricInc(MetricNotifyReceived, map[string]string{"route": string(route), "result": result})
+		w.WriteHeader(http.StatusOK)
+		return nil
+	}
+}
+
+// iapWebProcessNotice는 받아 둔 공급자 알림 한 건을 처리한다: 결제를 찾고, 공급자에 다시 묻고, 전이한다.
+func (s *Kit) iapWebProcessNotice(ctx context.Context, prov iap.PaymentProvider, n iapNoticeRow) (result, note string) {
+	row, err := iapScanPay(s.DB.QueryRow(ctx, `SELECT `+iapPayCols+` FROM iap_payments
+		WHERE route=$1 AND ((provider_key=$2 AND $2<>'') OR (order_id=$3 AND $3<>'')) ORDER BY (provider_key=$2) DESC LIMIT 1`,
+		string(n.Route), n.TargetID, n.OrderID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "ignored", "우리가 연 결제가 아님"
+	} else if err != nil {
+		return "failed", err.Error()
+	}
+	key := row.ProviderKey
+	if key == "" {
+		key = n.TargetID
+	}
+	if key == "" {
+		return "ignored", "결제 키가 없음"
+	}
+	callCtx, cancel := context.WithTimeout(ctx, iapStoreTimeout)
+	p, err := prov.Get(callCtx, key)
+	cancel()
+	if errors.Is(err, iap.ErrNotFound) {
+		return "ignored", "공급자에 없는 결제"
+	} else if err != nil {
+		return "failed", err.Error()
+	}
+	if p.OrderID != row.OrderID {
+		return "ignored", "주문 번호가 다른 결제"
+	}
+	if _, err = s.iapPayApply(ctx, row.ID, p); err != nil {
+		return "failed", err.Error()
+	}
+	return "processed", ""
+}
+
+// iapWebReconcile은 정기 처리의 한 단계다(spec.md 16.9).
+//   - 결과 모름: 같은 멱등 키로 승인을 다시 부른다(처리됐으면 같은 답, 안 됐으면 지금 처리)
+//   - 결제 대기·입금 대기: 공급자에 다시 묻는다. 결제 키가 없는 대기는 기한이 지나면 expired로 닫는다
+//   - 주지 않은 결제의 자동 취소가 실패했으면 다시 한다
+func (s *Kit) iapWebReconcile(ctx context.Context, over func(context.Context) bool) (checked int, err error) {
+	if len(s.Payments) == 0 {
+		return 0, nil
+	}
+	if on, e := s.moduleOn(ctx, ModuleWebPayments); e != nil || !on {
+		return 0, e
+	}
+	routes := make([]string, 0, len(s.Payments))
+	for r := range s.Payments {
+		routes = append(routes, string(r))
+	}
+	rows, err := s.DB.Query(ctx, `SELECT `+iapPayCols+` FROM iap_payments
+		WHERE state IN ('pending','unknown','waiting_deposit') AND check_after <= now() AND route = ANY($1)
+		ORDER BY id LIMIT 100`, routes)
+	if err != nil {
+		return 0, err
+	}
+	var due []iapPayRow
+	for rows.Next() {
+		p, e := iapScanPay(rows)
+		if e != nil {
+			rows.Close()
+			return 0, e
+		}
+		due = append(due, p)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return 0, err
+	}
+	for _, row := range due {
+		if over(ctx) {
+			break
+		}
+		iapSafely("web reconcile", func() {
+			if e := s.iapWebCheckOne(ctx, row); e != nil && ctx.Err() == nil {
+				log.Printf("iap web reconcile failed: route=%s order=%s err=%v", row.Route, row.OrderID, e)
+				if err == nil {
+					err = e
+				}
+			}
+			checked++
+		})
+	}
+	// 주지 않은 결제의 자동 취소 다시 하기(실패한 것만, 간격을 늘려 가며 20번까지)
+	refunds, e := s.iapWebRefundDue(ctx, routes)
+	if e != nil && err == nil {
+		err = e
+	}
+	for _, row := range refunds {
+		if over(ctx) {
+			break
+		}
+		iapSafely("web refund", func() { s.iapWebAutoCancel(ctx, row, "auto") })
+	}
+	return checked, err
+}
+
+func (s *Kit) iapWebCheckOne(ctx context.Context, row iapPayRow) error {
+	prov := s.Payments[row.Route]
+	expired := row.ExpiresAt != nil && time.Now().After(*row.ExpiresAt)
+	if row.ProviderKey == "" {
+		if !expired {
+			_, err := s.DB.Exec(ctx, `UPDATE iap_payments SET check_after=expires_at WHERE id=$1 AND provider_key IS NULL`, row.ID)
+			return err
+		}
+		// 승인을 부른 적 없는 결제창. 돈은 나가지 않았다
+		_, err := s.DB.Exec(ctx, `UPDATE iap_payments SET state='expired', check_after=NULL, updated_at=now()
+			WHERE id=$1 AND state='pending' AND provider_key IS NULL`, row.ID)
+		return err
+	}
+	if row.State == "unknown" {
+		out, err := s.iapWebConfirmCall(ctx, prov, row)
+		if err != nil {
+			return err
+		}
+		if out.State == "unknown" {
+			if expired {
+				s.alert(fmt.Sprintf("web payment still unknown after %s: route=%s order=%s", iapWebUnknownTTL, row.Route, row.OrderID))
+				_, err = s.DB.Exec(ctx, `UPDATE iap_payments SET state='expired', check_after=NULL, updated_at=now() WHERE id=$1 AND state='unknown'`, row.ID)
+				return err
+			}
+			// 간격을 늘린다: 처음 1분, 오래될수록 길게(최대 1시간)
+			wait := min(max(time.Since(row.CreatedAt)/4, time.Minute), time.Hour)
+			_, err = s.DB.Exec(ctx, `UPDATE iap_payments SET check_after=$2 WHERE id=$1 AND state='unknown'`, row.ID, time.Now().Add(wait))
+			return err
+		}
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, iapStoreTimeout)
+	p, err := prov.Get(callCtx, row.ProviderKey)
+	cancel()
+	if errors.Is(err, iap.ErrNotFound) && expired {
+		_, err = s.DB.Exec(ctx, `UPDATE iap_payments SET state='expired', check_after=NULL, updated_at=now() WHERE id=$1 AND state IN ('pending','waiting_deposit')`, row.ID)
+		return err
+	}
+	if err != nil {
+		_, e := s.DB.Exec(ctx, `UPDATE iap_payments SET check_after=now()+interval '5 minutes' WHERE id=$1`, row.ID)
+		return errors.Join(err, e)
+	}
+	_, err = s.iapPayApply(ctx, row.ID, p)
+	return err
+}
+
+// iapWebRefundDue는 자동 취소를 다시 할 결제다: 원장 줄이 상한을 넘었거나 주인이 없고, 취소 요청이 아직 받아들여지지 않은 것
+func (s *Kit) iapWebRefundDue(ctx context.Context, routes []string) ([]iapPayRow, error) {
+	rows, err := s.DB.Query(ctx, `SELECT `+iapPayColsQualified+` FROM iap_payments p JOIN iap_purchases b ON b.id=p.purchase_id
+		WHERE p.state IN ('paid','partial_canceled') AND b.state='paid' AND (b.over_cap OR b.user_id IS NULL)
+		  AND b.refund_requested_at IS NULL AND b.refund_attempts < $2 AND p.route = ANY($1)
+		  AND (b.refund_attempts = 0 OR b.updated_at < now() - least(interval '1 minute' * power(2, b.refund_attempts), interval '6 hours'))
+		ORDER BY p.id LIMIT 50`, routes, iapRefundMaxAttempts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []iapPayRow
+	for rows.Next() {
+		p, err := iapScanPay(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+const iapPayColsQualified = `p.id, p.route, p.order_id, p.user_id, p.product_id, coalesce(p.target,''), p.units, p.env, p.amount, p.currency, p.state,
+	coalesce(p.provider_key,''), p.purchase_id, p.expires_at, p.deposit_due, p.created_at`
+
+func pgCodeIs(err error, code string) bool {
+	var pe *pgconn.PgError
+	return errors.As(err, &pe) && pe.Code == code
+}

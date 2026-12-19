@@ -97,7 +97,7 @@ func (s *Kit) iapAllow(ctx context.Context, user userID) (bool, error) {
 }
 
 func (s *Kit) routeIAP(m *http.ServeMux) {
-	if len(s.IAP) == 0 {
+	if !s.Enabled() {
 		return
 	}
 	m.HandleFunc("GET /iap/me", s.wrap(s.iapMe))
@@ -204,6 +204,12 @@ func (s *Kit) iapMe(w http.ResponseWriter, r *http.Request) error {
 	}
 	sort.Strings(routes)
 	out["routes"] = routes
+	// 스토어 밖 결제(PG)로 파는 상품과 금액. 공급자가 켜져 있고 web 모듈이 깔렸을 때만
+	if web, err := s.iapWebPrices(ctx); err != nil {
+		return err
+	} else if web != nil {
+		out["web"] = web
+	}
 	// 새 구매를 받는지. false면 앱이 결제를 시작하지 않는다(가진 것과 복원은 그대로)
 	out["sales"] = !s.SalesPaused
 	// 사업자 정보(ADR-0003 L14). 설정돼 있을 때만 준다

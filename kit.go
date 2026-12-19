@@ -24,6 +24,9 @@ import (
 type Kit struct {
 	DB  *pgxpool.Pool
 	IAP map[iap.Route]iap.Store // 결제 경로. 비어 있으면 결제 API가 없다
+	// Payments는 스토어 밖 결제 공급자(PG)다(spec.md 16장, PaymentsFromEnv). 경로 이름이 스토어와 겹치면 안 된다.
+	// 쓰려면 Migrate에 ModuleWebPayments를 켠다. New 뒤, Routes·StartWorker 전에 채운다
+	Payments map[iap.Route]iap.PaymentProvider
 	// SalesPaused는 새 판매만 막는 스위치다(IAP_SALES_PAUSED). 켜면 GET /iap/me가 sales:false를 주고 결제 의도를 409 iap_sales_paused로 거절한다.
 	// 이미 스토어에서 결제한 거래의 제출, 알림, 갱신, 환불, 정기 대조는 그대로 한다(제출을 거절하면 돈만 내고 못 받는 사람이 생긴다)
 	SalesPaused bool
@@ -138,8 +141,8 @@ func New(db *pgxpool.Pool, stores map[iap.Route]iap.Store, rules Rules, sandbox 
 	return k
 }
 
-// Enabled는 결제 경로가 하나라도 켜져 있는지다.
-func (s *Kit) Enabled() bool { return s != nil && len(s.IAP) > 0 }
+// Enabled는 결제 경로(스토어 또는 PG)가 하나라도 켜져 있는지다.
+func (s *Kit) Enabled() bool { return s != nil && (len(s.IAP) > 0 || len(s.Payments) > 0) }
 
 // Routes는 결제 API와 스토어 알림 주소를 붙인다. 결제가 꺼져 있으면 아무것도 붙이지 않는다.
 func (s *Kit) Routes(m *http.ServeMux) {
@@ -148,6 +151,7 @@ func (s *Kit) Routes(m *http.ServeMux) {
 	}
 	s.routeIAP(m)
 	s.routeIAPNotify(m)
+	s.routeWebPay(m)
 }
 
 // StartWorker는 정기 대조(알림 처리 재시도, 스토어 확인, 환불, 갱신 고지)를 돌린다. 결제가 꺼져 있으면 아무 일도 하지 않는다.

@@ -1160,9 +1160,9 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 - 삭제 뒤 원장·구독·고지 줄은 `user_id IS NULL`로 남고, 계정 연결 값·예약·운영자 지급은 없다
 - 삭제와 사용자 만들기를 동시에 돌려도 지운 번호의 사용자 줄이 다시 생기지 않는다
 
-## 16. 스토어 밖 결제(초안, 구현 전)
+## 16. 스토어 밖 결제
 
-- 상태: 초안(#104). 구현(#105~#109) 전에 정하는 규격이다. 구현하면서 바뀌는 것은 이 절을 먼저 고친다
+- 상태: 한 번 결제(16.5)와 웹훅·대조(16.9, 16.14)는 Go판에 구현했다(#106, 토스). 정기 결제·분쟁·취소 API·증적은 아직이다(#107~#110). 구현하면서 바뀌는 것은 이 절을 먼저 고친다
 - 범위: 앱 밖 웹 결제와 국내 PG(첫 공급자 토스페이먼츠). 해외 공급자(5단계)도 같은 틀을 쓴다. 공급자를 정하는 일은 [`roadmap.md`](roadmap.md) 5단계 결정 게이트다
 - 근거: #53 조사, 해외·국내 결제 기술 자료와 법규 검토(2026-12-18), 토스페이먼츠·Stripe·PortOne 공개 문서
 
@@ -1234,21 +1234,26 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | `expired` | 대기·입금 기한·결과 모름이 시간 안에 끝나지 않음 | 없음 | 없음(늦게 `paid`가 확인되면 16.9) |
 | `conflicted` | 공급자 금액·통화가 서버가 정한 값과 다르다 | 없음 | 운영자가 본다. 자동으로 승인하지 않는다 |
 
-- 전이는 함수 하나(`transition`)가 한다. 앱이 돌아온 경로, 웹훅, 대조 작업이 모두 같은 함수를 부르고, 사용자 줄 잠금(7장) 안에서 "지금 상태가 X일 때만 Y로" 바꾼다. 순서가 바뀌어 와도 결과가 같다
+- `unknown`에서 `pending`으로는 가지 않는다. 승인이 아직 반영되지 않았을 뿐이라 대조가 같은 멱등 키로 승인을 다시 부른다
+- 공급자 응답의 금액·통화·주문 번호·결제 키가 줄과 다르면 주지 않고 `conflicted`로 둔다(이미 준 결제면 상태는 두고 경보만)
+- 주지 않은 결제(상한 넘김, 결제 중 계정 삭제)는 주인 없이 또는 `over_cap`으로 원장에 남기고 공급자에 전액 취소한다(멱등 키 `cancel:<payment_id>:auto`). 하루 환불 상한(`IAP_REFUND_DAILY_CAP`)을 따르고, 실패하면 대조가 간격을 늘려 20번까지 다시 한다
+- 전이는 함수 하나(`transition`, Go: `iapPayApply`)가 한다. 앱이 돌아온 경로, 웹훅, 대조 작업이 모두 같은 함수를 부르고, 사용자 줄 잠금(7장) 안에서 "지금 상태가 X일 때만 Y로" 바꾼다. 순서가 바뀌어 와도 결과가 같다
 - `paid`로 바뀌는 쓰기가 원장 줄을 넣는다(`INSERT … ON CONFLICT (route, transaction_id) DO NOTHING`, 5.5). 원장 줄에서 이벤트가 나간다(14장 트리거)
 - 토스 상태 대응: `READY`·`IN_PROGRESS` → `pending`, `WAITING_FOR_DEPOSIT` → `waiting_deposit`, `DONE` → `paid`, `PARTIAL_CANCELED` → `partial_canceled`, `CANCELED` → `canceled`, `ABORTED` → `failed`, `EXPIRED` → `expired`
 
 ### 16.5 한 번 결제 흐름
 
-1. `POST /iap/web/checkout` `{route, productId, target?, units?}`(로그인 필요)
-   - 서버가 웹 가격표(`iap_web_prices`, `(route, product_id, currency)` → 금액)에서 금액을 정하고 `iap_payments`에 `pending` 줄을 넣는다
-   - 응답 `{orderId, amount, currency, orderName, checkout}`. `checkout`은 어댑터가 정한 결제창 정보(토스: 결제창 SDK에 넘길 값, Stripe: Checkout URL)
-   - 오류: 상품이 없거나 웹 가격이 없으면 `422 iap_unknown_product`, 같은 권한이 이미 있으면 `409 iap_already_entitled`(16.10), 판매 중지면 `409 iap_sales_paused`, 제출 횟수 제한(2.4)
+1. `POST /iap/web/checkout` `{route, productId, target?, currency?}`(로그인 필요)
+   - 서버가 웹 가격표(`iap_web_prices`, `(route, product_id, currency)` → 금액)에서 금액을 정하고 `iap_payments`에 `pending` 줄을 넣는다. 수량은 상품의 `units`다. 가격의 통화가 여럿이면 `currency`가 있어야 한다
+   - 응답 `{orderId, amount, currency, orderName, expiresAt}`. `orderName`의 기본은 상품 ID다(결제창에 보일 이름은 앱이 바꿔도 된다. 승인에서 대조하지 않는다). 공급자가 결제창을 서버에서 만들어야 하면(Stripe, PayPal) 그 정보를 `checkout`에 더 싣는다
+   - 같은 상품·대상에 승인 전(결제 키 없음) 결제가 있으면 그 줄을 `expired`로 닫고 새로 연다(돈은 승인 전이라 나가지 않았다). 승인을 불렀으면(`unknown`) `409 iap_payment_in_progress`
+   - 오류: 상품이 없거나 웹 가격이 없으면 `422 iap_unknown_product`, 상한이 차면 `409 iap_cap_full`, 판매 중지면 `409 iap_sales_paused`, 제출 횟수 제한(2.4). 구독 상품은 정기 결제(16.6)에서 연다. 이미 가진 권한 확인(`409 iap_already_entitled`, 16.10)은 구독과 함께 넣는다
 2. 앱이 결제창을 띄운다. 결제가 끝나면 공급자가 앱의 돌아올 주소로 보낸다(토스: `paymentKey`, `orderId`, `amount`)
 3. `POST /iap/web/confirm` `{route, orderId, providerKey, amount}`(로그인 필요)
    - 주문 번호의 주인이 이 사용자가 아니면 `404`
-   - `amount`가 저장한 금액과 다르면 승인을 부르지 않고 `conflicted`, `409 iap_amount_mismatch`
-   - 승인을 부른다. 멱등 키는 `confirm:<order_id>`(16.13)
+   - `amount`는 공급자가 돌려준 값 그대로다(원 정수, 소수 통화는 `"10.50"`도 된다). 저장한 금액과 다르면 승인을 부르지 않고 `conflicted`, `409 iap_amount_mismatch`
+   - 부르기 전에 줄을 `unknown`으로 바꾸고 결제 키를 적는다(호출 도중 서버가 죽어도 대조가 닫는다). 다른 주문에 쓴 결제 키면 400
+   - 승인을 부른다. 멱등 키는 `confirm:<order_id>`(16.13). 거절이면 공급자에 한 번 더 물어 확정한다(앞 호출이 승인됐는데 이번 답만 거절인 경우)
    - 결과: `paid`면 지급하고 `/iap/purchases`와 같은 모양으로 응답한다(`status: granted`). `waiting_deposit`이면 `202 {status: "waiting_deposit", depositDue}`. 시간 초과면 `unknown`으로 두고 `202 {status: "pending"}`(앱은 `/iap/me`를 다시 읽는다). 거절이면 `failed`, `402 iap_payment_failed`
    - 이미 `paid`인 주문을 다시 confirm하면 승인을 부르지 않고 같은 응답(`status: already`)
 4. 웹훅과 대조 작업도 같은 결제를 볼 수 있다. 누가 먼저 오든 한 번만 지급한다(16.4 전이, 5.5 유일 키)
@@ -1284,7 +1289,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 
 ### 16.9 대조와 결과 모르는 호출 닫기
 
-- 정기 작업(9장 정기 대조와 같은 잠금)이 `check_after`가 지난 `pending`·`unknown`·`waiting_deposit` 결제를 `id` 순으로 100건씩 공급자에 다시 묻는다. 어댑터가 수단마다 `check_after` 간격을 정한다(카드 승인 결과 모름 1분, 가상 계좌 1시간 등)
+- 정기 작업(9장 정기 대조와 같은 잠금)이 `check_after`가 지난 `pending`·`unknown`·`waiting_deposit` 결제를 `id` 순으로 100건씩 공급자에 다시 묻는다. `unknown`은 조회 대신 같은 멱등 키로 승인을 다시 부른다(처리됐으면 같은 답, 안 됐으면 지금 처리). 결제 키가 없는 `pending`(승인을 부른 적 없음)은 공급자를 부르지 않고 기한이 지나면 `expired`로 닫는다. 간격: 결과 모름은 1분에서 시작해 최대 1시간, 입금 대기는 1시간(입금 기한이 더 이르면 기한 5분 뒤). 결과 모름은 24시간 안에 닫히지 않으면 경보를 내고 `expired`로 둔다. 어댑터가 수단마다 `check_after` 간격을 정한다(카드 승인 결과 모름 1분, 가상 계좌 1시간 등)
 - 묻는 결과로 16.4 전이를 한다. `expires_at`이 지나도록 정해지지 않으면 `expired`(입금 기한, 결제창 방치)
 - `expired`·`failed`인데 공급자가 나중에 `DONE`을 알리면 지급한다(돈을 받았으면 권한을 준다). 운영 경보를 함께 낸다
 - 정산 대사(#108): 공급자 정산 파일·목록을 임시 테이블로 올려 원장과 맞춘다. 결과는 우리만 있음, 공급자만 있음, 금액·상태가 다름 세 가지. 자동으로 고치지 않는다. 금액이 다르면 단위 혼동을 먼저 의심한다
@@ -1329,7 +1334,8 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
   3. 바로 2xx(토스 10초, PortOne 30초 제한)
   4. 처리: 주문 번호로 결제를 찾고, 사용자 잠금 → 공급자 조회 → 16.4 전이 → 같은 트랜잭션에서 원장·이벤트
 - 모르는 이벤트 종류와 칸은 무시한다(공급자가 알리지 않고 더한다)
-- 가상 계좌 입금 알림(토스 `DEPOSIT_CALLBACK`)은 결제 객체가 아니다. 본문의 `secret`을 승인 응답의 `secret`과 대조한 뒤 조회로 확정한다
+- 가상 계좌 입금 알림(토스 `DEPOSIT_CALLBACK`)은 결제 객체가 아니다. 받을 때 주문 번호로 결제 키를 찾아 공급자에 조회하고, 본문의 `secret`을 조회한 결제의 `secret`과 시간이 같은 비교로 맞춘 뒤에 넣는다(틀리면 401). `secret`은 저장하지 않는다(`raw`에서도 지운다)
+- 서명 키를 주지 않으면(토스 `IAP_TOSS_WEBHOOK_KEYS`) 서명을 보지 않는다. 본문을 믿지 않고 조회로 정하므로 위조 본문으로는 지급되지 않는다. 서명이 틀리면 401(공급자가 다시 보낸다), 풀 수 없는 본문은 200으로 받고 버린다
 
 ### 16.15 결제 증적
 
