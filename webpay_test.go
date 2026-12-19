@@ -699,3 +699,39 @@ func TestWebPayKeyAfterConfirm(t *testing.T) {
 		t.Fatalf("주문 번호 조회 뒤 %s %v", st, pur)
 	}
 }
+
+func TestWebPayNoticeByOtherID(t *testing.T) {
+	// 공급자 쪽 환불 알림이 우리 결제 키가 아닌 번호(Stripe PaymentIntent)를 가리킨다 → 공급자에 물어 주문을 찾는다
+	w := newWebEnv(t)
+	w.prepared(false)
+	w.pg.SessionTTL = 2 * time.Hour
+	token, _ := w.user()
+	order, key := w.checkoutKey(token, 2026)
+	// 세션이 우리 기한(30분)보다 길면 줄의 기한도 세션에 맞춘다
+	var due time.Time
+	if err := w.db.QueryRow(w.ctx, `SELECT expires_at FROM iap_payments WHERE order_id=$1`, order).Scan(&due); err != nil || time.Until(due) < 90*time.Minute {
+		t.Fatalf("세션 기한 %v %v", due, err)
+	}
+	w.pg.PayPrepared(order)
+	if code, body := w.call("POST", "/iap/web/confirm", token, map[string]any{"route": "toss", "orderId": order}); code != 200 || body["status"] != "granted" {
+		t.Fatalf("confirm %d %v", code, body)
+	}
+	w.pg.SetState(key, iap.PayCanceled)
+	w.pg.Alias = map[string]string{"pi_other": key}
+	if code := w.webhook("evt_refund", "pi_other"); code != 200 {
+		t.Fatalf("웹훅 %d", code)
+	}
+	w.sweep()
+	if st, _, _ := w.payState(order); st != "canceled" {
+		t.Fatalf("다른 번호 알림 뒤 %s", st)
+	}
+	// 우리 것이 아닌 번호는 버린다
+	if code := w.webhook("evt_foreign", "pi_nobody"); code != 200 {
+		t.Fatalf("남의 웹훅 %d", code)
+	}
+	w.sweep()
+	var result string
+	if err := w.db.QueryRow(w.ctx, `SELECT result FROM iap_notifications WHERE route='toss' AND target_id='pi_nobody' ORDER BY id DESC LIMIT 1`).Scan(&result); err != nil || result != "ignored" {
+		t.Fatalf("남의 알림 %q %v", result, err)
+	}
+}
