@@ -57,6 +57,8 @@ describe('웹 결제', () => {
     expect(calls[0]).toEqual({ path: '/iap/web/apple/tokens', body: { token: 'eyJ0b2tlbiI6MX0' } });
     await iap.webPay.checkout({ route: 'stripe', productId: 'plus.year', target: '', externalPurchaseId: id });
     expect(calls[1]!.body).toEqual({ route: 'stripe', productId: 'plus.year', externalPurchaseId: 'ext_1' });
+    await iap.webPay.checkout({ route: 'stripe', productId: 'plus.year', target: '', googleExternalToken: 'gtok' });
+    expect(calls[2]!.body).toEqual({ route: 'stripe', productId: 'plus.year', googleExternalToken: 'gtok' });
   });
 
   test('결과 모름 · 통신 실패는 남겨 두고 resume이 다시 낸다. 실패는 지운다', async () => {

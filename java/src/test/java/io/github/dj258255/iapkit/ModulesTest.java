@@ -28,7 +28,7 @@ class ModulesTest {
 
     @Test
     void modulesFileIsTheSameAsGo() {
-        assertEquals(Map.of(9, "ledger", 10, "ledger", 11, "ledger", 15, "events", 16, "events", 18, "events", 19, "web", 20, "web"), IapMigrator.moduleOf());
+        assertEquals(Map.of(9, "ledger", 10, "ledger", 11, "ledger", 15, "events", 16, "events", 18, "events", 19, "web", 20, "web", 21, "web"), IapMigrator.moduleOf());
     }
 
     @Test
@@ -86,8 +86,8 @@ class ModulesTest {
             assertEquals(all.jdbc().queryForList(q), later.jdbc().queryForList(q));
             String fn = "SELECT p.proname, md5(p.prosrc) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=current_schema() ORDER BY 1";
             assertEquals(all.jdbc().queryForList(fn), later.jdbc().queryForList(fn));
-            assertEquals(35, iapTables(later.jdbc()));
-            assertTrue(later.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class) == 20);
+            assertEquals(37, iapTables(later.jdbc()));
+            assertTrue(later.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class) == 21);
         }
     }
 }

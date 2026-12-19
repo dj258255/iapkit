@@ -137,6 +137,7 @@ await iap.webPay.resume();
 - 결과 `status`: `granted`, `already`, `pending`, `waitingDeposit`, `failed`, `rejected`, `retryLater`. 문구는 `message`
 - 주소 쿼리는 직접 읽는다(React Native의 `URLSearchParams`는 판에 따라 `get`이 없다)
 - 애플 외부 구매 토큰: `iap.webPay.sendAppleExternalToken(token)` → `checkout({ ..., externalPurchaseId })`. Flutter판과 같다
+- 구글 대체 결제·외부 혜택: `checkout({ ..., googleExternalToken })`
 
 정기 결제(빌링키)는 `iap.webBilling`이다. Flutter판의 "정기 결제" 절과 같다.
 

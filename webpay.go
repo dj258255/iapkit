@@ -131,6 +131,7 @@ func (s *Kit) routeWebPay(m *http.ServeMux) {
 	s.routeWebPayAdmin(m)
 	s.routeBilling(m)
 	s.routeExternal(m)
+	s.routeGoogleExternal(m)
 	for route := range s.Payments {
 		if s.IAP[route] != nil {
 			continue // 스토어와 같은 경로 이름은 쓰지 않는다(New가 경보를 낸다)
@@ -188,15 +189,18 @@ func (s *Kit) iapWebCheckout(w http.ResponseWriter, r *http.Request) error {
 		Currency  string `json:"currency"`
 		Method    string `json:"method"`
 		PlanID    string `json:"planId"` // 구독 상품의 요금제(여럿일 때)
-		// ExternalPurchaseID는 애플 외부 구매 토큰이다(16.16). 앱이 /iap/web/apple/tokens로 먼저 보낸 것
+		// ExternalPurchaseID는 애플 외부 구매 토큰이다(16.20). 앱이 /iap/web/apple/tokens로 먼저 보낸 것
 		ExternalPurchaseID string `json:"externalPurchaseId"`
+		// GoogleExternalToken은 Play Billing Library가 준 externalTransactionToken이다(16.21)
+		GoogleExternalToken string `json:"googleExternalToken"`
 	}
 	if err = decode(r, &body); err != nil {
 		return err
 	}
 	prov := s.Payments[iap.Route(body.Route)]
 	target, ok := s.IAPRules.target(body.Target)
-	if prov == nil || body.ProductID == "" || !ok || len(body.Method) > 32 || len(body.ExternalPurchaseID) > 128 {
+	if prov == nil || body.ProductID == "" || !ok || len(body.Method) > 32 || len(body.ExternalPurchaseID) > 128 ||
+		len(body.GoogleExternalToken) > 4096 || (body.ExternalPurchaseID != "" && body.GoogleExternalToken != "") {
 		return bad
 	}
 	prep, _ := prov.(iap.Preparer)
@@ -273,6 +277,9 @@ func (s *Kit) iapWebCheckout(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
+	if body.GoogleExternalToken != "" && s.GoogleExternal == nil {
+		return iapExternalOff
+	}
 	if period != "" {
 		if err = s.iapBillGuard(ctx, tx, user, iapBillPlan{productID: body.ProductID, entitlement: product.Entitlement}); err != nil {
 			return err // 잠근 뒤 한 번 더
@@ -312,9 +319,10 @@ func (s *Kit) iapWebCheckout(w http.ResponseWriter, r *http.Request) error {
 	}
 	orderID := "o_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	expires := time.Now().Add(iapWebCheckoutTTL)
-	if _, err = tx.Exec(ctx, `INSERT INTO iap_payments(route, order_id, user_id, product_id, target, units, env, amount, currency, state, check_after, expires_at, external_purchase_id)
-		VALUES($1,$2,$3,$4,nullif($5,''),$6,$7,$8,$9,'pending',$10,$10,nullif($11,''))`,
-		string(route), orderID, user, body.ProductID, target, units, string(prov.Env()), amount, currency, expires, body.ExternalPurchaseID); err != nil {
+	if _, err = tx.Exec(ctx, `INSERT INTO iap_payments(route, order_id, user_id, product_id, target, units, env, amount, currency, state, check_after, expires_at, external_purchase_id, google_external_token)
+		VALUES($1,$2,$3,$4,nullif($5,''),$6,$7,$8,$9,'pending',$10,$10,nullif($11,''),nullif($12,''))`,
+		string(route), orderID, user, body.ProductID, target, units, string(prov.Env()), amount, currency, expires, body.ExternalPurchaseID,
+		body.GoogleExternalToken); err != nil {
 		return err
 	}
 	if err = tx.Commit(ctx); err != nil {
