@@ -407,9 +407,9 @@ func (s *Kit) iapExternalBuyLine(ctx context.Context, l iapExternalLedger) error
 		}
 		var startID string
 		var startAt time.Time
-		err = tx.QueryRow(ctx, `SELECT l.line_item_id::text, (l.body->>'subscriptionStartDate')::bigint FROM iap_external_lines l
-			JOIN iap_purchases pu ON pu.id=l.purchase_id WHERE pu.route=$1 AND pu.original_id=$2 AND l.event_type='BUY'
-			ORDER BY pu.id LIMIT 1`, l.route, l.orig).Scan(&startID, iapMilliTime{&startAt})
+		// 원장 줄을 JOIN하지 않는다: 탈퇴한 사용자의 구독 시작 원장 줄은 보관 정리로 옮겨졌을 수 있다(#146)
+		err = tx.QueryRow(ctx, `SELECT line_item_id::text, (body->>'subscriptionStartDate')::bigint FROM iap_external_lines
+			WHERE route=$1 AND original_id=$2 AND event_type='BUY' ORDER BY purchase_id LIMIT 1`, l.route, l.orig).Scan(&startID, iapMilliTime{&startAt})
 		start, end := l.at, l.at
 		if l.periodStart != nil && l.periodEnd != nil {
 			start, end = *l.periodStart, *l.periodEnd
@@ -432,8 +432,12 @@ func (s *Kit) iapExternalBuyLine(ctx context.Context, l iapExternalLedger) error
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO iap_external_lines(line_item_id, external_purchase_id, event_type, purchase_id, reference_line_id, body)
-		VALUES($1,$2,'BUY',$3,$4::uuid,$5) ON CONFLICT DO NOTHING`, item.LineItemID, l.token, l.id, ref, body); err != nil {
+	var orig *string
+	if l.kind == string(iap.KindSubscription) {
+		orig = &l.orig
+	}
+	if _, err = tx.Exec(ctx, `INSERT INTO iap_external_lines(line_item_id, external_purchase_id, event_type, purchase_id, route, original_id, reference_line_id, body)
+		VALUES($1,$2,'BUY',$3,$4,$5,$6::uuid,$7) ON CONFLICT DO NOTHING`, item.LineItemID, l.token, l.id, l.route, orig, ref, body); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
