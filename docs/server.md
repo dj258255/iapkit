@@ -1,5 +1,7 @@
 # iapkit (서버 쪽 결제 키트)
 
+[English](server.en.md)
+
 앱 안 결제(Apple App Store, Google Play)를 처리하는 서버 패키지다. 책장한켠에서 떼어 냈고, 다른 앱에도 같은 방식으로 붙인다.
 
 - 다른 언어로 서버를 만들 때의 규격(경로, 테이블, 잠금, 지급 판정): [`spec.md`](spec.md). 앱 쪽 패키지가 지키는 규칙: [`client-spec.md`](client-spec.md)

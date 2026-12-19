@@ -4,7 +4,7 @@
 
 A library that connects in-app purchases (App Store, Google Play) to your server and app.
 
-The documentation of this repository is mainly written in Korean. This page is an English summary of the top-level README. Other documents are linked below; they are in Korean.
+The documentation of this repository is mainly written in Korean. This page is an English summary of the top-level README. The server guide, the server spec and the MSA guide have English versions (linked below); other documents are in Korean. Where a translation and the Korean original differ, the Korean original is authoritative.
 
 ## What it does
 - Purchase verification: asks the store directly whether a transaction is genuine
@@ -42,19 +42,20 @@ The documentation of this repository is mainly written in Korean. This page is a
   - The React Native package and its `react-native-iap` adapter have not been run on a real device
   - The settlement report parsers were built from the column names in the stores' help pages and tested with made-up files. They have not been checked against real settlement files
 - The legal checklist ([`docs/LEGAL.md`](docs/LEGAL.md), Korean law as of November 2026) is not legal advice and has not been reviewed by a lawyer
-- Remaining work is tracked in the issues and milestones. Plans: [`docs/roadmap.md`](docs/roadmap.md); microservices and Kafka: [`docs/msa.md`](docs/msa.md) (Korean)
+- Remaining work is tracked in the issues and milestones. Plans: [`docs/roadmap.md`](docs/roadmap.md); microservices and Kafka: [`docs/msa.en.md`](docs/msa.en.md)
 
 ## Installation
-- Server (Go): `go get github.com/dj258255/iapkit@v0.12.0`. See [`docs/server.md`](docs/server.md) (Korean)
+- Server (Go): `go get github.com/dj258255/iapkit@v0.12.0`. See [`docs/server.en.md`](docs/server.en.md)
 - App (Flutter): a git dependency. Set `url`, `path: flutter` and `ref` in `pubspec.yaml` ([`flutter/README.md`](flutter/README.md)). It is not published on pub.dev
 - App (React Native): not published on npm. Copy the folder or use a `file:` dependency ([`react-native/README.md`](react-native/README.md))
 - Server (Java): not published anywhere. Run `./gradlew publishToMavenLocal` locally ([`java/README.md`](java/README.md))
 
-## Documents (Korean)
-- [`docs/spec.md`](docs/spec.md): language-independent server spec (HTTP routes, tables, locking, grant rules)
-- [`docs/client-spec.md`](docs/client-spec.md): rules for the app-side packages
-- [`docs/server.md`](docs/server.md): how to wire the Go server
-- [`docs/LEGAL.md`](docs/LEGAL.md): legal checklist (Korea)
+## Documents
+- [`docs/spec.en.md`](docs/spec.en.md): language-independent server spec (HTTP routes, tables, locking, grant rules)
+- [`docs/server.en.md`](docs/server.en.md): how to wire the Go server
+- [`docs/msa.en.md`](docs/msa.en.md): microservices and Kafka
+- [`docs/client-spec.md`](docs/client-spec.md): rules for the app-side packages (Korean)
+- [`docs/LEGAL.md`](docs/LEGAL.md): legal checklist (Korea, Korean)
 
 ## License
 Apache License 2.0 ([`LICENSE`](LICENSE)). Dependency licenses are listed in [`docs/licenses.md`](docs/licenses.md) (Korean).
