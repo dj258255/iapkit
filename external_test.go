@@ -361,3 +361,24 @@ func TestExternalNoticedThenClaimed(t *testing.T) {
 		t.Fatalf("보고 %+v (%d건)", rep, e.apple.count())
 	}
 }
+
+// 지어낸 토큰을 쏟아붓지 못하게 결제 없는 보고 전 토큰 수를 묶는다
+func TestExternalTokenCap(t *testing.T) {
+	e := newExtEnv(t)
+	token, _ := e.user()
+	now := time.Now()
+	for i := 0; i < iapExternalIdleMax; i++ {
+		if code, _ := e.sendToken(token, externalToken(fmt.Sprintf("ext_cap%d", i), "com.example.app", now, nil)); code != 200 {
+			t.Fatalf("%d번째 %d", i, code)
+		}
+	}
+	if code, body := e.sendToken(token, externalToken("ext_cap_over", "com.example.app", now, nil)); code != 429 || errCode(body) != "iap_external_too_many" {
+		t.Fatalf("상한 %d %v", code, body)
+	}
+	if code, _ := e.sendToken(token, externalToken("ext_cap0", "com.example.app", now, nil)); code != 200 {
+		t.Fatal("이미 가진 토큰은 다시 보내도 된다")
+	}
+	if code, _ := e.sendToken(token, externalToken("ext_future", "com.example.app", now.Add(48*time.Hour), nil)); code != 400 {
+		t.Fatal("앞날짜 토큰")
+	}
+}

@@ -1439,6 +1439,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
   - `ExternalTax`가 없으면 거래 줄을 만들지 않는다(세율·환율을 키트가 모른다). 거래 없음·모르는 토큰 보고만 한다
 - 토큰: 서명 없는 base64url JSON(`externalPurchaseId`, `bundleId`, `appAppleId`, `tokenCreationDate`, 커스텀 링크만 `tokenType`·`tokenExpirationDate`). `externalPurchaseId`가 `SANDBOX`로 시작하면 샌드박스이고 샌드박스 주소로만 보낸다
   - 앱: `POST /iap/web/apple/tokens` `{token}` → `{externalPurchaseId, tokenType, expiresAt?}`. 우리 앱(번들 ID)의 토큰만 받는다. 같은 토큰을 다시 보내도 된다. 다른 계정의 토큰이면 `409 iap_external_token_taken`. 주인 없는 토큰(알림으로 먼저 알았거나 계정을 지움)은 보낸 사람에게 붙는다
+  - 토큰은 서명이 없고 애플에 조회할 API도 없다. 그래서 지어낸 토큰이 거절 보고·경보를 넘치게 하지 못하게 묶는다: 제출 속도(1분 30번), 결제 없이 보고를 기다리는 토큰은 사용자마다 20개(넘으면 `429 iap_external_too_many`), 만든 시각이 한 시간 넘게 앞날짜면 400
   - 애플 알림 `EXTERNAL_PURCHASE_TOKEN`(서명됨): 토큰을 주인 없이 넣고(`source=notification`) 알림을 닫는다
 - 결제: `POST /iap/web/checkout`의 `externalPurchaseId`. 이 사용자의 토큰이고, 결제 환경과 같고, 만료 전이고, 아직 거래 없음·모르는 토큰으로 보고하지 않은 것이어야 한다(아니면 400·409). 결제 줄 `external_purchase_id`에 적는다. 구독 회차(Stripe 인보이스, 빌링키 회차)는 그 구독 첫 결제의 토큰을 따른다
 - 거래 줄(`iap_external_lines`, 정기 처리)

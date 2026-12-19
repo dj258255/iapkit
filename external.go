@@ -56,6 +56,7 @@ func init() {
 
 const (
 	iapExternalBatch      = 50
+	iapExternalIdleMax    = 20                 // 한 사용자가 결제 없이 쌓아 둘 수 있는 보고 전 토큰
 	iapExternalMaxLines   = 100                // 보고 한 건에 담는 줄
 	iapExternalNoSale     = 7 * 24 * time.Hour // 거래 없이 이만큼 지난 토큰은 NO_LINE_ITEM(애플은 10일 뒤 UNREPORTED 알림을 보낸다)
 	iapExternalUnknownAge = 24 * time.Hour     // 알림으로만 안 토큰을 앱이 보내 줄 때까지 기다리는 시간
@@ -183,11 +184,27 @@ func (s *Kit) iapExternalToken(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	t, err := iap.DecodeExternalPurchaseToken(body.Token)
-	if err != nil || t.BundleID != s.AppleExternal.BundleID() {
+	if err != nil || t.BundleID != s.AppleExternal.BundleID() || t.CreatedAt.After(time.Now().Add(time.Hour)) {
 		return iapExternalBad
 	}
+	// 토큰은 서명이 없고 애플에 물어볼 길도 없다. 지어낸 토큰을 쏟아부어 거절 보고 · 경보를 넘치게 하지 못하게
+	// 제출 속도와, 결제가 걸리지 않은 채 보고를 기다리는 토큰 수를 묶는다
+	ctx := r.Context()
+	if ok, err := s.iapAllow(ctx, user); err != nil {
+		return err
+	} else if !ok {
+		return iapTooMany
+	}
+	var idle int
+	if err = s.DB.QueryRow(ctx, `SELECT count(*) FROM iap_external_tokens t WHERE t.user_id=$1 AND t.report_state='open' AND t.external_purchase_id<>$2
+		AND NOT EXISTS (SELECT 1 FROM iap_payments p WHERE p.external_purchase_id=t.external_purchase_id)`, user, t.ExternalPurchaseID).Scan(&idle); err != nil {
+		return err
+	}
+	if idle >= iapExternalIdleMax {
+		return apiError{429, "iap_external_too_many", "외부 구매 토큰이 너무 많아요. 잠시 뒤 다시 해 주세요"}
+	}
 	var owner userID
-	err = s.DB.QueryRow(r.Context(), `INSERT INTO iap_external_tokens(external_purchase_id, user_id, env, token_type, token_created_at, token_expires_at, source)
+	err = s.DB.QueryRow(ctx, `INSERT INTO iap_external_tokens(external_purchase_id, user_id, env, token_type, token_created_at, token_expires_at, source)
 		VALUES($1,$2,$3,nullif($4,''),$5,$6,'app')
 		ON CONFLICT (external_purchase_id) DO UPDATE SET user_id=coalesce(iap_external_tokens.user_id, EXCLUDED.user_id),
 			-- 알림으로 먼저 안 토큰을 앱이 가져가면 앱 토큰이다(거래가 없으면 NO_LINE_ITEM으로 보고한다)
