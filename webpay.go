@@ -50,6 +50,7 @@ const (
 //   - PortOne V2: IAP_PORTONE_API_SECRET, IAP_PORTONE_STORE_ID, IAP_PORTONE_CHANNEL_KEY, IAP_PORTONE_TEST(true면 테스트 채널), IAP_PORTONE_WEBHOOK_SECRETS
 //   - Stripe: IAP_STRIPE_SECRET_KEY(sk_test_…면 샌드박스), IAP_STRIPE_SUCCESS_URL, IAP_STRIPE_CANCEL_URL, IAP_STRIPE_WEBHOOK_SECRETS, IAP_STRIPE_API_VERSION
 //   - PayPal: IAP_PAYPAL_CLIENT_ID, IAP_PAYPAL_CLIENT_SECRET, IAP_PAYPAL_SANDBOX, IAP_PAYPAL_RETURN_URL, IAP_PAYPAL_CANCEL_URL, IAP_PAYPAL_WEBHOOK_ID, IAP_PAYPAL_BRAND
+//   - 나이스페이: IAP_NICEPAY_CLIENT_KEY, IAP_NICEPAY_SECRET_KEY, IAP_NICEPAY_SANDBOX, IAP_NICEPAY_RETURN_URL
 //
 // 돌아올 주소의 {ORDER_ID}는 주문 번호로 바뀐다
 func PaymentsFromEnv() map[iap.Route]iap.PaymentProvider {
@@ -82,6 +83,10 @@ func PaymentsFromEnv() map[iap.Route]iap.PaymentProvider {
 	if id := env("IAP_PAYPAL_CLIENT_ID"); id != "" {
 		out[iap.RoutePayPal] = iap.NewPayPal(iap.PayPalConfig{ClientID: id, ClientSecret: env("IAP_PAYPAL_CLIENT_SECRET"), Sandbox: env("IAP_PAYPAL_SANDBOX") == "true",
 			ReturnURL: env("IAP_PAYPAL_RETURN_URL"), CancelURL: env("IAP_PAYPAL_CANCEL_URL"), WebhookID: env("IAP_PAYPAL_WEBHOOK_ID"), BrandName: env("IAP_PAYPAL_BRAND")})
+	}
+	if ck := env("IAP_NICEPAY_CLIENT_KEY"); ck != "" {
+		out[iap.RouteNicePay] = iap.NewNicePay(iap.NicePayConfig{ClientKey: ck, SecretKey: env("IAP_NICEPAY_SECRET_KEY"),
+			Sandbox: env("IAP_NICEPAY_SANDBOX") == "true", ReturnURL: env("IAP_NICEPAY_RETURN_URL")})
 	}
 	return out
 }
@@ -820,11 +825,11 @@ func (s *Kit) iapWebNotify(route iap.Route) handler {
 			// 풀 수 없는 본문은 다시 받아도 못 푼다. 200을 줘 재시도를 멈춘다
 			s.iapCountRejected(route, "malformed")
 			s.iapLogRejected(route, "malformed", err)
-			w.WriteHeader(http.StatusOK)
+			iapWebAck(w, prov)
 			return nil
 		}
 		if hint.ProviderKey == "" && hint.OrderID == "" {
-			w.WriteHeader(http.StatusOK) // 결제와 상관없는 종류
+			iapWebAck(w, prov) // 결제와 상관없는 종류
 			return nil
 		}
 		key := hint.ProviderKey
@@ -833,7 +838,7 @@ func (s *Kit) iapWebNotify(route iap.Route) handler {
 			if err = s.DB.QueryRow(ctx, `SELECT coalesce(provider_key,'') FROM iap_payments WHERE route=$1 AND order_id=$2`,
 				string(route), hint.OrderID).Scan(&key); errors.Is(err, pgx.ErrNoRows) || (err == nil && key == "") {
 				s.iapCountRejected(route, "unknownOrder")
-				w.WriteHeader(http.StatusOK)
+				iapWebAck(w, prov)
 				return nil
 			} else if err != nil {
 				return err
@@ -867,12 +872,24 @@ func (s *Kit) iapWebNotify(route iap.Route) handler {
 			s.iapWakeUp()
 		}
 		s.metricInc(MetricNotifyReceived, map[string]string{"route": string(route), "result": result})
-		w.WriteHeader(http.StatusOK)
+		iapWebAck(w, prov)
 		return nil
 	}
 }
 
 // iapWebProcessNotice는 받아 둔 공급자 알림 한 건을 처리한다: 결제를 찾고, 공급자에 다시 묻고, 전이한다.
+// iapWebAck은 웹훅을 받았다고 답한다. 정해진 본문을 요구하는 PG(나이스 "OK", 이니시스 "OK", KCP "result=0000")는 iap.WebhookAcker로 준다
+func iapWebAck(w http.ResponseWriter, prov iap.PaymentProvider) {
+	if a, ok := prov.(iap.WebhookAcker); ok {
+		ct, body := a.WebhookAck()
+		w.Header().Set("Content-Type", ct)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, body)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 func (s *Kit) iapWebProcessNotice(ctx context.Context, prov iap.PaymentProvider, n iapNoticeRow) (result, note string) {
 	find := func(key, order string) (iapPayRow, error) {
 		return iapScanPay(s.DB.QueryRow(ctx, `SELECT `+iapPayCols+` FROM iap_payments

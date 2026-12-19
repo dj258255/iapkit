@@ -119,6 +119,11 @@ type Preparer interface {
 	Prepare(ctx context.Context, req CheckoutRequest) (Checkout, error)
 }
 
+// WebhookAcker는 웹훅을 받았다는 답에 정해진 본문을 요구하는 공급자다(나이스 "OK" 등). 없으면 빈 200이다
+type WebhookAcker interface {
+	WebhookAck() (contentType, body string)
+}
+
 // OrderLookup은 주문 번호로 결제를 찾을 수 있는 공급자다. 결제 키를 모르는 채 결과를 모르게 된 결제를 대조가 닫는 데 쓴다.
 type OrderLookup interface {
 	GetByOrder(ctx context.Context, orderID string) (Payment, error)

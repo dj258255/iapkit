@@ -57,6 +57,8 @@
 - PG 어댑터 셋: PortOne V2(`iap.NewPortOne`), Stripe Checkout(`iap.NewStripe`), PayPal Orders v2(`iap.NewPayPal`). `PaymentsFromEnv`가 `IAP_PORTONE_*`, `IAP_STRIPE_*`, `IAP_PAYPAL_*`로 켠다. 차이는 spec.md 16.19
   - 웹훅이 우리 결제 키가 아닌 번호를 가리키면 공급자에 물어 주문을 찾는다. 공급자 세션이 우리 기한보다 길면 줄의 기한도 늘린다
   - 실제 계정 시험은 하지 않았다(가짜 서버 시험만). 샌드박스 키로 한 번 돌려 본 뒤 쓴다
+- 나이스페이먼츠 Start API 어댑터(`iap.NewNicePay`, 경로 `nicepay`, `IAP_NICEPAY_*`). 결제창 인증 서명을 확인한 뒤 서버가 승인한다. 결과를 모르면 tid나 주문 번호로 조회한다
+  - `iap.WebhookAcker`: 웹훅 답 본문을 정하는 공급자(나이스 `OK`). 키트 웹훅이 받은 뒤 이 본문으로 답한다
 - 요청 ID(#102). **DB 변경: `018_event_request_id`**(`iap_events.request_id`, 트리거 함수 `iap_event` 교체)
   - `X-Request-Id`를 받고(없으면 `traceparent`의 trace-id, 그것도 없으면 새로) 응답 헤더로 돌려준다. 키트 경로와 단독 서버 전체
   - 키트가 여는 트랜잭션에 심어 이벤트 `requestId`로 싣는다. 웹훅 본문, Kafka 헤더 `request-id`에도 간다

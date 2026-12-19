@@ -1371,6 +1371,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | PortOne V2 `portone` | 결제 번호 = 주문 번호 | 부르지 않음. SDK 값(`storeId`, `channelKey`, `paymentId`, `payMethod`) | 조회. 수동 승인 채널이면 `params.paymentToken`으로 `/confirm` | 없음. 같은 결제 번호는 한 번만 성공, 취소는 `currentCancellableAmount` | Standard Webhooks(선택) | 최소 단위 정수 |
 | Stripe `stripe` | Checkout Session ID(`cs_…`) | 세션 만들기, `url`로 보냄 | 조회(`payment_status=paid`) | `Idempotency-Key` | `Stripe-Signature`(선택) | 최소 단위 정수(3자리 통화는 끝자리 0) |
 | PayPal `paypal` | PayPal 주문 ID | 주문 만들기, 승인 `url`로 보냄 | 승인된 주문만 capture(`NeedsConfirm`) | `PayPal-Request-Id` | 검증 API(선택, 실패하면 401로 다시 받음) | 10진 글자. KRW 없음 |
+| 나이스페이 `nicepay` | `tid`(인증 뒤 생김) | 부르지 않음. SDK 값(`clientId`, `orderId`, `amount`, `method`, `returnUrl`) | 인증 서명 확인 뒤 `POST /v1/payments/{tid}`. 다시 부르면 조회만. 키 없는 결과 모름은 주문 번호(오늘·어제 KST)로 조회 | 없음. 취소는 요청마다 고유한 `orderId` | 본문 `signature`(필수), 답은 `OK` | KRW |
 
 - 웹훅이 우리 결제 키가 아닌 번호를 가리키면(Stripe 환불·분쟁의 PaymentIntent, PayPal capture) 그 번호로 공급자에 물어 주문을 찾는다
 - 키 오류(401·403)는 결과 모름으로 둔다. 우리 설정 실수라 고칠 때까지 같은 답이고, 실패로 닫으면 결제된 돈을 놓친다
