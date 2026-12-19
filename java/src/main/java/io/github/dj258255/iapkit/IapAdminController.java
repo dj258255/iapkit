@@ -231,4 +231,16 @@ public class IapAdminController {
                 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3""", env, from, to));
         return ok(out);
     }
+
+    /**
+     * 지금 유효한 구독의 기간을 스토어에서 늘린다(서비스 장애 보상, Go판 extend.go). POST /admin/iap/extend?request=이름&days=N[&user=번호][&dry=1]
+     * 자세한 규칙은 {@link IapExtend}. 응답: {"request","days","targets","extended","already","failed","remaining"}, dry=1이면 {"request","days","targets","dry":true}
+     */
+    @PostMapping("/admin/iap/extend")
+    ResponseEntity<Object> extend(HttpServletRequest req, @RequestParam(name = "request", required = false) String request,
+                                  @RequestParam(name = "days", required = false) String days, @RequestParam(name = "user", required = false) String user,
+                                  @RequestParam(name = "dry", required = false) String dry) {
+        require(req);
+        return ok(new IapExtend(svc).run(request, days, user, "1".equals(dry)));
+    }
 }

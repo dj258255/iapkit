@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /** 시험용 스토어. 스토어에 "있는" 거래를 미리 넣어 두고 쓴다. 스레드에 안전하다. */
-public class FakeIapStore implements IapStore, IapNoticeParser, IapNoticeHistory, IapVoidedLister {
+public class FakeIapStore implements IapStore, IapNoticeParser, IapNoticeHistory, IapVoidedLister, IapExtender {
     private final String route;
     private final String appId;
     /** Ref.id → 거래 */
@@ -27,6 +27,12 @@ public class FakeIapStore implements IapStore, IapNoticeParser, IapNoticeHistory
     public final List<VoidedPurchase> voidedList = new CopyOnWriteArrayList<>();
     /** 값이 있으면 목록 조회(이력, 환불 목록)가 이 오류로 실패한다 */
     public volatile RuntimeException listError;
+    /** 값이 있으면 extend가 이 오류로 실패한다(스토어 거절 흉내) */
+    public volatile RuntimeException extendError;
+    /** 참이면 extend가 구독은 늘려 놓고 오류를 던진다(스토어는 처리했는데 응답을 못 받은 경우 흉내). 한 번 쓰고 꺼진다 */
+    public volatile boolean extendLost;
+    /** extend가 성공한 "원 거래 ID+날수", 순서대로 */
+    public final List<String> extended = new CopyOnWriteArrayList<>();
     /** 목록 조회가 불린 횟수 */
     public final java.util.concurrent.atomic.AtomicInteger listCalls = new java.util.concurrent.atomic.AtomicInteger();
     /** lookup·subscription이 불린 횟수 */
@@ -143,6 +149,25 @@ public class FakeIapStore implements IapStore, IapNoticeParser, IapNoticeHistory
         listCalls.incrementAndGet();
         if (listError != null) throw listError;
         return new ArrayList<>(voidedList);
+    }
+
+    /** 그 구독의 거래들의 만료일을 days일 늘린다 */
+    @Override
+    public synchronized void extend(String originalId, int days, String requestId) {
+        if (extendError != null) throw extendError;
+        boolean found = false;
+        for (Purchase p : purchases.values()) {
+            if (p.originalTransactionId.equals(originalId) && p.expiresAt != null) {
+                p.expiresAt = p.expiresAt.plus(days, java.time.temporal.ChronoUnit.DAYS);
+                found = true;
+            }
+        }
+        if (!found) throw new StoreException(StoreException.Type.NOT_FOUND, "fake extend " + originalId);
+        if (extendLost) {
+            extendLost = false;
+            throw new StoreException(StoreException.Type.UNAVAILABLE, "fake extend: 응답을 받지 못함");
+        }
+        extended.add(originalId + "+" + days);
     }
 
     /** 환불할 수 있는 스토어(구글)를 흉내 낸다. */

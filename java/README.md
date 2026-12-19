@@ -62,7 +62,7 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 
 `GET /iap/me`, `GET /iap/purchases`, `POST /iap/intent`, `POST /iap/intent/release`, `POST /iap/purchases`, `GET /iap/notices`, `POST /iap/notices/read`, `POST /iap/notifications/apple`, `POST /iap/notifications/google`
 
-운영자 경로(`IapAdminCheck`가 true일 때만, 아니면 404): `GET /admin/iap/stats`, `GET /admin/iap/users/{id}`, `GET /admin/iap/lookup?order=`, `GET /admin/iap/monthly?month=YYYY-MM[&env=sandbox]`, `POST /admin/iap/purchases/{id}/resync`. 거래 ID·구매 토큰은 응답에 내지 않는다.
+운영자 경로(`IapAdminCheck`가 true일 때만, 아니면 404): `GET /admin/iap/stats`, `GET /admin/iap/users/{id}`, `GET /admin/iap/lookup?order=`, `GET /admin/iap/monthly?month=YYYY-MM[&env=sandbox]`, `POST /admin/iap/purchases/{id}/resync`, `POST /admin/iap/extend?request=&days=[&user=][&dry=1]`(장애 보상으로 구독 기간 늘리기, `IapExtender`를 구현한 스토어만. 애플·구글 어댑터는 구현했지만 실제 호출은 시험하지 못했다). 거래 ID·구매 토큰은 응답에 내지 않는다.
 
 - 오류는 `{"error":{"code","message"}}`. 코드와 상태는 `docs/server.md`와 같다
 - 요청 본문은 1MiB까지. 넘으면 400(Go판의 `MaxBytesReader`와 같다). 구글 알림은 본문을 읽기 전에 인증부터 한다
@@ -178,4 +178,5 @@ TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/db?sslmode=disable' ./gradlew 
 - `FeaturesTest`: 구매 내역·사업자 정보, 갱신 예정 고지, 보관 기간 삭제, 한도 쉬기, 빠진 알림·환불 메우기, 경보, 단계 마감, 운영자 경로
 - `AppleOwnershipTest`: 가족 공유 등 본인 것이 아닌 거래는 지급하지 않는다(거래 조회와 구독 상태 조회 모두)
 - `EdgeCasesTest`, `EdgeAdaptersTest`: 구독 예외 상황(결제 재시도, 무료 체험·할인, 가격 인상 동의)과 통계 두 값. Go `edge_test.go`의 사례
+- `ExtendTest`: 구독 기간 연장(한 번만 늘리기, 응답 유실 뒤 재실행, 날수 불일치, 5번 실패 후 중단, 날수 검사). 가짜 스토어 기준이다
 - `MigrationTest`, `ChecksTest`, `StoreAdaptersTest`, `BodyLimitTest`
