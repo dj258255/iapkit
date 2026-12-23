@@ -84,7 +84,7 @@ jobs:
           if grep "^--- SKIP" chaos.log; then echo "건너뛴 시험이 있다"; exit 1; fi
           if ! grep -q "^--- PASS: TestIAPChaos" chaos.log; then echo "장애 시험이 돌지 않았다"; exit 1; fi
 
-  # Kafka 출구 모듈(kafka/, 따로 된 Go 모듈). 진짜 브로커 하나(KRaft)와 PostgreSQL로
+  # Kafka 출구 모듈(kafka/, 따로 된 Go 모듈)과 Java판(java/iapkit-kafka). 진짜 브로커 하나(KRaft)와 PostgreSQL로
   # 이벤트를 넣는 동안 중계기를 죽였다 살려도 빠지는 이벤트가 없는지 본다(kafka_test.go)
   kafka:
     runs-on: ubuntu-latest
@@ -140,6 +140,19 @@ jobs:
           if ! grep -q "^--- PASS: TestRelaySurvivesRestarts" test.log; then echo "중계기 시험이 돌지 않았다"; exit 1; fi
       - run: docker build -f kafka/Dockerfile -t iapkit-kafka-relay .
         working-directory: .
+      # Java판 출구(java/iapkit-kafka)의 같은 사례. 같은 브로커와 DB를 쓴다
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Java Kafka 출구 시험
+        working-directory: java
+        run: |
+          ./gradlew :iapkit-kafka:test --console=plain > java.log 2>&1 || { tail -80 java.log; exit 1; }
+          grep -E "(PASSED|FAILED|SKIPPED)$|^BUILD" java.log
+          if grep "SKIPPED$" java.log; then echo "건너뛴 시험이 있다"; exit 1; fi
+          if ! grep -q "relaySurvivesRestarts() PASSED" java.log; then echo "중계기 시험이 돌지 않았다"; exit 1; fi
 
   # MSA compose 시험(examples/msa, #103): 사용자 서비스 + 주문 서비스 셋(꺼내 가기·웹훅·Kafka) + 단독 서버 + 중계기.
   # 구매 → 이벤트 → 캐시 무효화 → 주문 서비스를 죽인 채 권한 변경 → 다시 켜면 이어 받기 → 계정 삭제

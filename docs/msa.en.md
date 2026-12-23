@@ -105,15 +105,22 @@
     kit.StartWorker(ctx)
     ```
 
-  - Standalone server (C) and the Java version (until a Kafka module exists): run the relay `iapkit-kafka-relay` alongside (`docker build -f kafka/Dockerfile .`). It connects only to the payment DB and opens no HTTP. Environment variables: `DATABASE_URL`, `IAPKIT_KAFKA_BROKERS`, `IAPKIT_KAFKA_TOPIC`, `IAPKIT_KAFKA_NAME` (default `kafka`)
-  - There is no Java module (`iapkit-kafka`) yet. The Java version has `IapEventPublisher`, the `IapPublisher` bean and `IapPublishers#run` (the counterpart of `Kit.RunPublisher`), so the slot for that module exists. For now Java apps also use the relay
-- Message: the key is the user ID (the same user goes to the same partition, in order), the value is the event JSON from 14.1, and the headers are `event-id` and `event-type`. The producer is idempotent (franz-go default) with `acks=all`. Create the topic in advance
+  - Java apps (A, B): separate Gradle module `java/iapkit-kafka` (coordinates `io.github.dj258255:iapkit-kafka`, not published yet, `kafka-clients`). The core starter has no Kafka dependency
+
+    ```java
+    @Bean IapKafkaPublisher kafkaOut() { return new IapKafkaPublisher(List.of("kafka:9092"), "iapkit.entitlements"); }
+    @Bean IapPublisher kafka(IapKafkaPublisher out) { return new IapPublisher("kafka", out); }
+    ```
+
+  - Standalone server (C): run the relay `iapkit-kafka-relay` alongside (`docker build -f kafka/Dockerfile .`). It connects only to the payment DB and opens no HTTP. Environment variables: `DATABASE_URL`, `IAPKIT_KAFKA_BROKERS`, `IAPKIT_KAFKA_TOPIC`, `IAPKIT_KAFKA_NAME` (default `kafka`)
+- Message: the key is the user ID (the same user goes to the same partition, in order), the value is the event JSON from 14.1, and the headers are `event-id`, `event-type` and, if present, `request-id`. The producer is idempotent (franz-go default in Go, `enable.idempotence=true` in Java) with `acks=all`. Create the topic in advance
 - The publishing job runs on only one of the multiple servers per name (`pg_try_advisory_lock`). It reads `iap_events` in cursor order, 100 rows at a time, publishes them, and once all are accepted it records the cursor in the DB (`iap_webhook_state`, the same table as webhooks)
   - A cursor name must not collide with a webhook name
   - An exit that is switched on for the first time starts from the end visible at that moment. A consumer reads all entitlements once when it first attaches
 - If it dies after publishing but before recording the cursor, the same batch is published again. That is why it is at-least-once. Consumers filter by `event-id`
 - If the broker is down, it does not give up and retries at intervals from 1 second to 5 minutes. It raises an alert for every 8 consecutive failures
 - Test (`kafka/kafka_test.go`, CI `kafka` job, real broker): while 300 events were fed in for 7 users, the relays were killed and restarted 10 times, some of them right after publishing and before recording the cursor. All 300 events were in the topic (410 to 440 including re-published ones), and the order within each user matched the cursor order
+  - The same cases for the Java version: `IapKafkaRelayTest` (same CI job)
 - If you already use a change data capture tool such as Debezium, you can read `iap_events` directly. In that case, turn off the publishing job
 
 ## 5. Telling the payment side about account deletion

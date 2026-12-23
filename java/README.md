@@ -138,13 +138,29 @@ tx.execute(st -> {
 - 요청 ID(`spec.md` 2.6): `/iap/**`·`/admin/iap/**`에 필터 `IapRequestIdFilter`가 `X-Request-Id`를 받아 응답에 돌려주고, 키트의 트랜잭션이 심어 이벤트의 `requestId`로 간다. 앱의 트랜잭션에서는 `IapRequestId.tag(jdbcTemplate)`
 - 웹훅 보내기는 받는 곳마다 스레드 하나가 1초마다 돈다(1분짜리 정기 대조와 따로). 서버가 여러 대여도 받는 곳 이름마다 한 대만 보낸다(DB 잠금)
 
+## Kafka로 내기: `iapkit-kafka` 모듈
+
+- 별도 Gradle 모듈(`java/iapkit-kafka`, 좌표 `io.github.dj258255:iapkit-kafka`, 아직 배포 전). 핵심 starter는 Kafka에 의존하지 않는다
+- `IapKafkaPublisher`가 `IapEventPublisher`를 `kafka-clients`로 구현한다. spring-kafka는 쓰지 않는다
+
+```java
+@Bean IapKafkaPublisher kafkaOut() { return new IapKafkaPublisher(List.of("kafka:9092"), "iapkit.entitlements"); }
+@Bean IapPublisher kafka(IapKafkaPublisher out) { return new IapPublisher("kafka", out); }
+```
+
+- 메시지(Go판 `kafka/`와 같다): 키는 사용자 번호, 값은 이벤트 JSON, 헤더 `event-id`·`event-type`·`request-id`(있으면)
+- `acks=all`, 멱등 생산자, `linger.ms=0`. TLS·SASL은 셋째 인자(`Map<String, Object>`, `ProducerConfig` 키)로 준다
+- 하나라도 실패하면 예외를 던지고 키트가 같은 묶음을 다시 낸다(최소 한 번). 토픽은 미리 만든다
+- `iapkit.worker=true`와 이벤트 모듈(`iapkit.modules=events`)이 있어야 낸다
+- 시험: `./gradlew :iapkit-kafka:test`. 브로커 시험은 `TEST_KAFKA_BROKERS`와 `TEST_DATABASE_URL`이 둘 다 있을 때만 돈다
+
 ## 옮기지 않은 것
 
 - 알림 연결 시험(Probe: 애플 테스트 알림)과 그 실패 경보(`notificationProbeProblems`)
 - 거절한 알림 로그 제한(Go판의 `iapRejectLine`)
 - `Rules.Messages` 외 앱별 문구 연결 예시
 - 지급 이벤트(`IapGrantedEvent`)는 만들지 않기로 했다(위 `IapLedger`로 대신)
-- 이벤트를 꺼내 가는 HTTP 경로(Go 단독 서버의 `GET /v1/events`): `IapEvents` 빈으로 앱이 만든다. Kafka 모듈(`iapkit-kafka`)은 아직 없다
+- 이벤트를 꺼내 가는 HTTP 경로(Go 단독 서버의 `GET /v1/events`): `IapEvents` 빈으로 앱이 만든다.
 - 오류 로그 끝의 `req=<ID>`
 
 ## 사용자 번호가 UUID인 앱
