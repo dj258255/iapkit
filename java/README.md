@@ -71,6 +71,23 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 
 붙인 앱의 전체 예: [`example/`](example/README.md)(가짜 스토어, `X-User` 인증, 코인 쓰기, curl 순서, 시험)
 
+## 스토어 밖 결제(`spec.md` 16장)
+
+`iapkit.modules=web`을 켜고 결제 공급자(`PaymentProvider` 빈)가 있으면 경로가 생긴다. 상품은 `iap_products`, 가격은 `iap_web_prices`에 넣는다. 금액과 통화는 이 표에서만 정한다.
+
+| 설정 | 뜻 |
+|---|---|
+| `iapkit.toss.secret-key` (없으면 환경 변수 `IAP_TOSS_SECRET_KEY`) | 토스 시크릿 키. 있으면 `toss` 경로가 켜진다. `test_`로 시작하면 샌드박스 |
+| `iapkit.toss.webhook-keys` (`IAP_TOSS_WEBHOOK_KEYS`) | 웹훅 서명 키(쉼표로 둘까지). 비면 서명을 보지 않고 조회로만 확인한다 |
+| `iapkit.billing-keys` (`IAP_BILLING_KEYS`) | 빌링키를 암호화하는 키 `ID:base64(32바이트)`(쉼표로 여럿, 맨 앞이 새로 쓰는 키). 형식은 Go판과 같다. 없으면 정기 결제 등록을 받지 않는다 |
+
+- 경로: `POST /iap/web/checkout`, `POST /iap/web/confirm`, `POST /iap/notifications/{route}`, `POST /iap/web/billing/start`, `POST /iap/web/billing/confirm`, `GET /iap/web/billing`, `POST /iap/web/billing/cancel`, `POST /iap/web/billing/resume`, `DELETE /iap/web/billing/cards/{id}`, `POST /iap/web/consents`. 운영자: `GET /admin/iap/web/payments`, `GET /admin/iap/web/payments/{id}`, `POST /admin/iap/web/payments/{id}/cancel`
+- 결과 모름 대조와 갱신 청구는 `iapkit.worker`의 정기 작업이 한다
+- 같은 DB에 Go판이 붙어도 되게 행 상태, 멱등 키, 잠금 이름, 빌링키 암호문 형식을 맞췄다
+- 카드 번호와 CVC는 받지 않는다. 결제 키, 빌링키, 공급자 응답 본문은 로그와 오류 문구에 싣지 않는다
+- 공급자: 토스(`TossPaymentProvider`)만 있다. PortOne, Stripe, PayPal, 나이스페이, KG이니시스, NHN KCP는 아직 Java판에 없다. 앱이 `io.github.dj258255.iapkit.pay`의 인터페이스를 구현한 빈을 주면 그 경로가 켜진다. 시험에는 `FakePaymentProvider`, `FakeBiller`, `FakeSubscriptionProvider`를 쓴다
+- PG 정산 대사와 외부 구매 보고(16.20, 16.21)는 없다
+
 ## 지급 후 앱 쪽 처리: 원장을 읽는 `IapLedger`
 
 이벤트로 지급을 알려 주지 않는다. 지급·회수 경로가 여러 갈래(제출, 알림이 먼저 온 경우, 대상을 나중에 채움, 환불, 애플의 환불 되돌림, 상한 넘김)라서 "정확히 한 번, 정확한 증감"을 보장하는 이벤트를 만들기 어렵다.
@@ -106,7 +123,7 @@ tx.execute(st -> {
 ## Go판과 같은 것
 
 - 테이블: 저장소 맨 위 `migrations/*.sql`과 `modules.txt` 한 벌을 빌드가 리소스로 넣는다(복사하지 않는다). 번호만 `iapkit_schema_history`에 기록, `{{users}}` 치환, 트랜잭션 advisory lock(`iapkit.migrate`), 새 번호가 있으면 시작 거부
-- 선택 모듈(`spec.md` 6.1): 핵심 테이블은 늘 만들고 `iapkit.modules=ledger,events,web` 중 켠 것과 이미 깔린 것만 만든다. Java판이 쓰는 모듈은 `events`(트리거가 이벤트를 쌓고, 정기 작업이 만료·정리를 하고, 꺼내 가기·웹훅·출구가 읽는다)뿐이다. 모듈이 없으면 그 정기 단계를 건너뛴다
+- 선택 모듈(`spec.md` 6.1): 핵심 테이블은 늘 만들고 `iapkit.modules=ledger,events,web` 중 켠 것과 이미 깔린 것만 만든다. Java판이 쓰는 모듈은 `events`(트리거가 이벤트를 쌓고, 정기 작업이 만료·정리를 하고, 꺼내 가기·웹훅·출구가 읽는다)와 `web`(스토어 밖 결제)이다. `ledger` 테이블은 만들기만 하고 쓰지 않는다. 모듈이 없으면 그 정기 단계를 건너뛴다
 - Go판이 적용한 DB에 Java판을, Java판이 적용한 DB에 Go판을 붙일 수 있게 만들었다(기록 모양이 같다는 것까지만 시험했다. Go 프로세스와 실제로 섞어 돌려 보지는 않았다)
 - 동시성: 사용자 줄 `FOR NO KEY UPDATE`, 구독 단위 `pg_advisory_xact_lock(hashtextextended(...))`(키 문자열도 Go와 같다), 유일 제약 + `ON CONFLICT DO NOTHING`, `lock_timeout 5s`/`statement_timeout 10s`/`idle_in_transaction_session_timeout 30s`를 `set_config(..., true)`로 트랜잭션에만
 - 순서: 스토어 조회(트랜잭션 밖) → 짧은 트랜잭션(잠금, 원장, 지급) → 커밋 뒤 스토어 확인(acknowledge/consume)
@@ -158,6 +175,8 @@ tx.execute(st -> {
 
 ## 옮기지 않은 것
 
+- 스토어 밖 결제의 토스 밖 어댑터(PortOne, Stripe, PayPal, 나이스페이, KG이니시스, NHN KCP), PG 정산 대사, 외부 구매 보고(16.20, 16.21)
+
 - 거절한 알림 로그 제한(Go판의 `iapRejectLine`)
 - `Rules.Messages` 외 앱별 문구 연결 예시
 - 지급 이벤트(`IapGrantedEvent`)는 만들지 않기로 했다(위 `IapLedger`로 대신)
@@ -177,6 +196,7 @@ tx.execute(st -> {
 
 ## 확인 안 된 것
 
+- 토스와 실제로 통신한 적이 없다. 어댑터는 로컬 가짜 서버로만 시험했다
 - 애플·구글과 실제로 통신한 적이 없다. 어댑터는 컴파일과 변환 규칙 단위 시험(`StoreAdaptersTest`)만 했다. 어댑터 안에 `확인 필요:` 주석으로 표시했다
   - 애플: `SignedDataVerifier` 생성자 인자 순서와 환경 처리, 운영 확인기가 샌드박스 JWS를 거부할 때의 오류로 가르는 방법, 운영에 거래가 없을 때 샌드박스로 넘기는 조건(404/`TRANSACTION_ID_NOT_FOUND`), 가격 단위, 알림의 환경 문자열
   - 애플 알림 이력(`getNotificationHistory`의 인자와 쪽 나누기, 운영 401일 때 샌드박스만 쓰는 판정), 429 응답을 `APIException`의 상태 코드로 가르는 것
@@ -204,5 +224,6 @@ TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/db?sslmode=disable' ./gradlew 
 - `AppleOwnershipTest`: 가족 공유 등 본인 것이 아닌 거래는 지급하지 않는다(거래 조회와 구독 상태 조회 모두)
 - `EdgeCasesTest`, `EdgeAdaptersTest`: 구독 예외 상황(결제 재시도, 무료 체험·할인, 가격 인상 동의)과 통계 두 값. Go `edge_test.go`의 사례
 - `ExtendTest`: 구독 기간 연장(한 번만 늘리기, 응답 유실 뒤 재실행, 날수 불일치, 5번 실패 후 중단, 날수 검사). 가짜 스토어 기준이다
+- `WebPayTest`, `WebBillingTest`, `WebProviderSubTest`, `WebSchemaTest`, `WebTossFlowTest`, `BillingCipherTest`, `CurrenciesTest`, `TossPaymentProviderTest`: 스토어 밖 결제. 가짜 공급자와 로컬 가짜 서버를 쓴다
 - `MigrationTest`, `ChecksTest`, `StoreAdaptersTest`, `BodyLimitTest`
 - `EventsTest`, `RequestIdTest`, `WebhookTest`, `PublisherTest`: 권한 변경 이벤트 꺼내 가기·커서·보존·거꾸로 커밋, `userDeleted`, 요청 ID(헤더·이벤트·지급·회수), 웹훅(서명 값, 재시도, 포기·다시 보내기, 한 대만 보내기, 본문이 멈춘 받는 쪽의 마감), 출구(재시도, 커서 적기 전에 죽기, 한 대만 내기). Go `events_test.go`·`requestid_test.go`·`webhook_test.go`·`publish_test.go`의 사례. 받는 쪽은 로컬 HTTP 서버
