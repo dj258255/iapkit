@@ -69,6 +69,10 @@ func NewInicis(c InicisConfig) *Inicis {
 }
 
 func (n *Inicis) Route() Route { return RouteInicis }
+
+// KeyFromApprovalOnly: tid는 승인 응답에만 있다(ApprovalKeyed)
+func (n *Inicis) KeyFromApprovalOnly() {}
+
 func (n *Inicis) Env() Env {
 	if n.c.Sandbox {
 		return EnvSandbox
@@ -193,6 +197,9 @@ func (n *Inicis) Confirm(ctx context.Context, r ConfirmRequest) (Payment, error)
 	if o := r.Params["orderNumber"]; o != "" && o != r.OrderID {
 		return fail("BAD_ORDER", "주문 번호가 맞지 않는다")
 	}
+	if r.ProviderKey != "" {
+		return fail("INVALID_REQUEST", "authToken과 결제 번호를 같이 보낼 수 없다") // tid는 승인 응답으로만 안다
+	}
 	idc := r.Params["idc_name"]
 	authURL, ok := n.checkURL(r.Params["authUrl"], idc)
 	if !ok {
@@ -246,6 +253,9 @@ func (n *Inicis) netCancel(ctx context.Context, ncURL, tok string, cause error) 
 	if ncURL == "" {
 		return fmt.Errorf("%w: inicis approval unknown and no valid netCancelUrl: %v", ErrPaymentUnknown, cause)
 	}
+	// 승인이 시간 초과로 끝났으면 ctx의 마감도 지났다. 되돌리는 호출에는 새 마감을 준다
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
 	ts := strconv.FormatInt(n.c.Now().UnixMilli(), 10)
 	sig, ver := n.authSigns(tok, ts)
 	data, err := n.postForm(ctx, ncURL, url.Values{"mid": {n.c.MID}, "authToken": {tok}, "timestamp": {ts}, "signature": {sig},

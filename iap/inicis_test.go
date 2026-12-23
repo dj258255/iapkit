@@ -256,6 +256,20 @@ func TestInicisUnknownApprovalNetCancels(t *testing.T) {
 	}
 }
 
+// 승인이 마감을 넘겨도 망취소는 새 마감으로 나간다. 앱이 보낸 결제 번호와 authToken은 같이 받지 않는다
+func TestInicisNetCancelAfterDeadline(t *testing.T) {
+	n, f, srv := newFakeInicis(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	f.approve = func(w http.ResponseWriter, _ url.Values) { cancel(); w.WriteHeader(504) }
+	f.netCan = func(w http.ResponseWriter, _ url.Values) { io.WriteString(w, `{"resultCode":"0000"}`) }
+	if _, err := n.Confirm(ctx, ConfirmRequest{OrderID: "o_abc", Amount: 4900, Currency: "KRW", Params: authParams(srv)}); !IsPaymentFinal(err) {
+		t.Fatalf("망취소가 나가지 않았다: %v", err)
+	}
+	if _, err := n.Confirm(context.Background(), ConfirmRequest{OrderID: "o_abc", ProviderKey: "남의번호", Amount: 4900, Currency: "KRW", Params: authParams(srv)}); !IsPaymentFinal(err) {
+		t.Fatalf("앱이 보낸 결제 번호를 받았다: %v", err)
+	}
+}
+
 func TestInicisUnknownWhenNetCancelFails(t *testing.T) {
 	n, f, srv := newFakeInicis(t)
 	f.approve = func(w http.ResponseWriter, _ url.Values) { w.WriteHeader(504) }

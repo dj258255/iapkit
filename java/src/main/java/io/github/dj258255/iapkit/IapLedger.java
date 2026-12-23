@@ -6,6 +6,7 @@ import io.github.dj258255.iapkit.store.Purchase;
 import io.github.dj258255.iapkit.store.State;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -76,6 +77,21 @@ public class IapLedger {
             // 사용자 줄이 없으면 잠글 것이 없다. Go판은 pgx.ErrNoRows 오류가 되어 요청이 404로 끝난다
             throw new IapUserNotFoundException(user, e);
         }
+    }
+
+    /** 사용자에게 지금 유효한 운영자 지급(GET /iap/me의 grants). 칸: entitlement, expiresAt(null이면 기한 없음), grantedAt. 사유와 준 사람은 운영자 메모라 싣지 않는다 */
+    List<Map<String, Object>> userGrants(Object user) {
+        return jdbc.query("""
+                SELECT g.entitlement, g.expires_at, g.created_at FROM iap_grants g
+                WHERE g.user_id=? AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at > now())
+                ORDER BY g.entitlement, g.created_at DESC""", (rs, i) -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("entitlement", rs.getString(1));
+            Timestamp expires = rs.getTimestamp(2);
+            m.put("expiresAt", expires == null ? null : stamp(expires.toInstant()));
+            m.put("grantedAt", stamp(rs.getTimestamp(3).toInstant()));
+            return m;
+        }, user);
     }
 
     /** 이 키트가 쓰는 사용자 테이블 설정 */

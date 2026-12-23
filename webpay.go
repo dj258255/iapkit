@@ -52,6 +52,7 @@ const (
 //   - PayPal: IAP_PAYPAL_CLIENT_ID, IAP_PAYPAL_CLIENT_SECRET, IAP_PAYPAL_SANDBOX, IAP_PAYPAL_RETURN_URL, IAP_PAYPAL_CANCEL_URL, IAP_PAYPAL_WEBHOOK_ID, IAP_PAYPAL_BRAND
 //   - 나이스페이: IAP_NICEPAY_CLIENT_KEY, IAP_NICEPAY_SECRET_KEY, IAP_NICEPAY_SANDBOX, IAP_NICEPAY_RETURN_URL
 //   - KG이니시스: IAP_INICIS_MID, IAP_INICIS_SIGN_KEY, IAP_INICIS_API_KEY, IAP_INICIS_CLIENT_IP, IAP_INICIS_SANDBOX, IAP_INICIS_RETURN_URL, IAP_INICIS_CLOSE_URL
+//   - NHN KCP: IAP_KCP_SITE_CODE, IAP_KCP_CERT, IAP_KCP_PRIVATE_KEY, IAP_KCP_PRIVATE_KEY_PASSWORD, IAP_KCP_SANDBOX, IAP_KCP_RETURN_URL, IAP_KCP_MOBILE
 //
 // 돌아올 주소의 {ORDER_ID}는 주문 번호로 바뀐다
 func PaymentsFromEnv() map[iap.Route]iap.PaymentProvider {
@@ -93,6 +94,11 @@ func PaymentsFromEnv() map[iap.Route]iap.PaymentProvider {
 		out[iap.RouteInicis] = iap.NewInicis(iap.InicisConfig{MID: mid, SignKey: env("IAP_INICIS_SIGN_KEY"), APIKey: env("IAP_INICIS_API_KEY"),
 			ClientIP: env("IAP_INICIS_CLIENT_IP"), Sandbox: env("IAP_INICIS_SANDBOX") == "true", ReturnURL: env("IAP_INICIS_RETURN_URL"),
 			CloseURL: env("IAP_INICIS_CLOSE_URL")})
+	}
+	if k, err := iap.KCPFromEnv(env); err != nil { // NHN KCP: 인증서·개인키가 틀리면 그 PG만 켜지 않는다
+		log.Printf("iap alert: kcp config ignored: %v", err)
+	} else if k != nil {
+		out[iap.RouteKCP] = k
 	}
 	return out
 }
@@ -439,6 +445,9 @@ func (s *Kit) iapWebConfirm(w http.ResponseWriter, r *http.Request) error {
 	}
 	if row.State != "pending" && row.State != "unknown" {
 		return s.iapWebReplyState(ctx, w, user, row)
+	}
+	if _, ok := prov.(iap.ApprovalKeyed); ok && body.ProviderKey != "" && row.ProviderKey == "" {
+		return bad // 결제 키가 승인 응답에만 있는 공급자다. 앱이 보낸 키는 저장하지 않는다
 	}
 	if body.ProviderKey == "" {
 		body.ProviderKey = row.ProviderKey
@@ -795,8 +804,13 @@ func (s *Kit) iapWebAutoCancel(ctx context.Context, row iapPayRow, tag string) b
 		log.Printf("iap web auto cancel held by daily cap: route=%s order=%s", row.Route, row.OrderID)
 		return false
 	}
+	base, err := s.iapCancelBase(ctx, row)
+	if err != nil {
+		log.Printf("iap web auto cancel failed (will retry): route=%s order=%s err=%v", row.Route, row.OrderID, err)
+		return false
+	}
 	callCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), iapStoreTimeout)
-	p, err := prov.Cancel(callCtx, iap.CancelRequest{ProviderKey: row.ProviderKey, Currency: row.Currency,
+	p, err := prov.Cancel(callCtx, iap.CancelRequest{ProviderKey: row.ProviderKey, Currency: row.Currency, Payment: base,
 		Reason: "주지 않은 결제 자동 환불", IdempotencyKey: fmt.Sprintf("cancel:%d:%s", row.ID, tag)})
 	cancel()
 	ok := err == nil
