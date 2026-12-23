@@ -133,6 +133,11 @@ func TestBillingSubscribeRenewCancel(t *testing.T) {
 	if n := b.count(`SELECT count(*) FROM iap_consents WHERE user_id=$1 AND kind='terms' AND version='2026-12'`, user); n != 1 {
 		t.Fatalf("약관 증적 %d", n)
 	}
+	// 결제 완료 고지의 만료 시각은 구독의 만료 시각이다
+	if n := b.count(`SELECT count(*) FROM iap_notices n JOIN iap_subscriptions s ON s.user_id=n.user_id AND s.original_id=$2
+		WHERE n.user_id=$1 AND n.kind='purchase_done' AND (n.params->>'expiresAt')::timestamptz = date_trunc('second', s.expires_at)`, user, orig); n != 1 {
+		t.Fatalf("결제 완료 고지의 만료 시각 %d", n)
+	}
 	// 빌링키는 잠가 둔다(평문이 DB에 없다)
 	if n := b.count(`SELECT count(*) FROM iap_billing_keys WHERE user_id=$1 AND position('bk_'::bytea in key_cipher) > 0`, user); n != 0 {
 		t.Fatal("빌링키가 평문으로 들어갔다")

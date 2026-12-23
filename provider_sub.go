@@ -85,7 +85,7 @@ func (s *Kit) iapProviderSubLedger(ctx context.Context, tx pgx.Tx, user userID, 
 		milli /= 10
 	}
 	pur := iap.Purchase{Route: route, TransactionID: txn, OriginalTransactionID: subID, ProductID: productID, State: iap.StatePaid, Env: env,
-		PurchasedAt: at, Currency: currency, PriceMilli: milli, Acknowledged: true, Quantity: 1}
+		PurchasedAt: at, Currency: currency, PriceMilli: milli, Acknowledged: true, Quantity: 1, ExpiresAt: end}
 	// DB는 마이크로초까지 둔다. 자른 뒤에도 시작 < 끝일 때만 적는다(iap_purchase_service_period)
 	if start, end = start.Truncate(time.Microsecond), end.Truncate(time.Microsecond); end.After(start) {
 		pur.ServicePeriodStart, pur.ServicePeriodEnd = start, end

@@ -87,6 +87,11 @@ func TestProviderSubLifecycle(t *testing.T) {
 	if s.state != "paid" || !s.autoRenew || s.ledger != 1 {
 		t.Fatalf("시작 뒤 %+v", s)
 	}
+	var noticed bool
+	if err := p.db.QueryRow(p.ctx, `SELECT (n.params->>'expiresAt')::timestamptz = date_trunc('second', s.expires_at) FROM iap_notices n
+		JOIN iap_subscriptions s ON s.user_id=n.user_id AND s.original_id=$2 WHERE n.user_id=$1 AND n.kind='purchase_done'`, user, subID).Scan(&noticed); err != nil || !noticed {
+		t.Fatalf("결제 완료 고지의 만료 시각 %v %v", noticed, err)
+	}
 	var linked string
 	if err := p.db.QueryRow(p.ctx, `SELECT coalesce(subscription_id,'') FROM iap_payments WHERE route='stripe' AND user_id=$1`, user).Scan(&linked); err != nil || linked != subID {
 		t.Fatalf("결제 줄의 구독 %q %v", linked, err)

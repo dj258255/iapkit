@@ -517,7 +517,7 @@ func (s *Kit) iapPaySubGrant(ctx context.Context, tx pgx.Tx, row iapPayRow, p ia
 	}
 	pur := iap.Purchase{Route: row.Route, TransactionID: p.ProviderKey, OriginalTransactionID: row.SubscriptionID, ProductID: row.ProductID,
 		State: iap.StatePaid, Env: row.Env, PurchasedAt: at, Currency: row.Currency, PriceMilli: milli, Acknowledged: true, Quantity: 1,
-		ServicePeriodStart: start, ServicePeriodEnd: end}
+		ExpiresAt: end, ServicePeriodStart: start, ServicePeriodEnd: end}
 	inserted, err := iapRecordPurchase(ctx, tx, row.User, iap.KindSubscription, pur, false)
 	if err != nil {
 		return nil, err
