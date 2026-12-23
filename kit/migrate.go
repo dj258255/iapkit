@@ -2,7 +2,6 @@ package iapkit
 
 import (
 	"context"
-	"embed"
 	"fmt"
 	"regexp"
 	"slices"
@@ -10,14 +9,13 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dj258255/iapkit/migrations"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // 키트의 테이블(iap_*)은 키트가 만든다. 앱의 마이그레이션과 번호를 나눠 쓰지 않는다(키트를 다른 앱에 붙여도 번호가 부딪히지 않게).
 // 적용한 파일은 iapkit_schema_history에 남는다. 앱은 자기 마이그레이션(users 테이블을 만드는 것) 뒤에 Migrate를 부른다.
-//
-//go:embed migrations/*.sql migrations/modules.txt
-var migrations embed.FS
+// 파일은 저장소 맨 위 migrations/ 한 벌이고 Java판과 함께 쓴다
 
 // Module은 앱이 켤 때만 테이블을 만드는 기능 묶음이다(spec.md 6.1). 핵심 테이블(원장, 구독, 알림, 상품, 고지, 지급 등)은 늘 만든다.
 type Module string
@@ -39,7 +37,7 @@ func WithModules(m ...Module) Option {
 
 // migrationModules는 modules.txt를 읽어 번호 → 모듈을 준다. 없는 번호는 핵심이다.
 func migrationModules() (map[int]Module, error) {
-	data, err := migrations.ReadFile("migrations/modules.txt")
+	data, err := migrations.FS.ReadFile("modules.txt")
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +70,7 @@ func migrationModules() (map[int]Module, error) {
 
 // migrationFiles는 migrations/<번호>_<설명>.sql 파일을 번호 순으로 준다. 번호는 1부터 빈틈없이 이어져야 한다.
 func migrationFiles() ([]string, error) {
-	entries, err := migrations.ReadDir("migrations")
+	entries, err := migrations.FS.ReadDir(".")
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +168,7 @@ func Migrate(ctx context.Context, db *pgxpool.Pool, opts ...Option) error {
 	}
 	for _, v := range migrationPlan(len(files), modOf, done, want) {
 		name := files[v-1]
-		data, err := migrations.ReadFile("migrations/" + name)
+		data, err := migrations.FS.ReadFile(name)
 		if err != nil {
 			return err
 		}

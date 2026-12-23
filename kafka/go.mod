@@ -3,7 +3,7 @@ module github.com/dj258255/iapkit/kafka
 go 1.27.3
 
 require (
-	github.com/dj258255/iapkit v0.12.0
+	github.com/dj258255/iapkit v0.14.0
 	github.com/jackc/pgx/v5 v5.11.0
 	github.com/twmb/franz-go v1.22.4
 	github.com/twmb/franz-go/pkg/kadm v1.20.1

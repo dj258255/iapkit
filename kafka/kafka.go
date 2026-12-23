@@ -20,7 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/dj258255/iapkit"
+	"github.com/dj258255/iapkit/kit"
 	"github.com/twmb/franz-go/pkg/kgo"
 )
 

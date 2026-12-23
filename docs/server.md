@@ -30,7 +30,7 @@
 
 ### 1. 요구 사항
 
-- 모듈: `github.com/dj258255/iapkit`. 자기 `go.mod`를 가진 독립 모듈이다(앱 서버의 코드를 가져다 쓰지 않는다). 같은 저장소의 서버는 `replace ./iapkit`으로, 다른 저장소는 `go get`으로 쓴다
+- 모듈: `github.com/dj258255/iapkit`, 패키지는 `kit/`(위 표의 Go 파일도 여기). 예전 주소(맨 위)도 별칭으로 계속 된다. 자기 `go.mod`를 가진 독립 모듈이다(앱 서버의 코드를 가져다 쓰지 않는다). 같은 저장소의 서버는 `replace ./iapkit`으로, 다른 저장소는 `go get`으로 쓴다
 - Go: 키트 `go.mod`의 판(1.27). `net/http`의 메서드 경로 패턴(`"POST /iap/purchases"`)을 쓴다
 - PostgreSQL: CI는 14로 시험한다. `hashtextextended`를 쓰므로 11 이상
 - 앱 DB에 사용자 테이블. 기본은 `users (id BIGINT PRIMARY KEY)`. 키트 테이블이 이 테이블을 가리키고, 유저 단위 잠금에 `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`를 쓴다(FK를 가진 다른 테이블의 쓰기는 막지 않음)
@@ -44,7 +44,7 @@
 ### 2. 코드
 
 ```go
-import "github.com/dj258255/iapkit"
+import "github.com/dj258255/iapkit/kit" // 패키지 이름은 iapkit
 
 // 사용자 테이블이 users(id BIGINT)가 아니면 Migrate와 New에 같은 옵션을 준다:
 //   users := iapkit.WithUsers(iapkit.Users{Table: "members", ID: "member_id"})            // 이름이 다름

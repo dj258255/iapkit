@@ -20,8 +20,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/dj258255/iapkit"
 	"github.com/dj258255/iapkit/kafka"
+	"github.com/dj258255/iapkit/kit"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 

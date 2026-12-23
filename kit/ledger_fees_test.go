@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dj258255/iapkit/migrations"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -648,7 +649,7 @@ func TestMigration011OnLedgerDB(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i, name := range files[:10] { // v0.8.0까지
-		data, err := migrations.ReadFile("migrations/" + name)
+		data, err := migrations.FS.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}

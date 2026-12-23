@@ -5,7 +5,7 @@
 서버 구현(Go, Java, 그 밖의 언어)이 지켜야 할 HTTP 경로, 테이블, 동시성, 지급 판정 규칙. 앱 쪽 패키지(Flutter, React Native)는 이 규격만 보고 서버와 맞물린다.
 
 - 기준: `main`의 `22315f3`(2026-12-10). 열린 PR #38(사용자 테이블 설정을 Kit 단위로), #39(Java판 고침), #40(사용자 번호 UUID 지원)이 머지되면 2장, 5장, 11장이 달라질 수 있다. 이 문서는 그 PR들을 반영하지 않았다
-- 원본: Go판. `docs/server.md`, `purchase.go`, `notify.go`, `store.go`, `kit.go`, `rules.go`, `migrate.go`, `iap/`, `migrations/*.sql`
+- 원본: Go판. 이 문서의 `*.go`는 따로 적지 않으면 `kit/` 아래 파일이다. `docs/server.md`, `purchase.go`, `notify.go`, `store.go`, `kit.go`, `rules.go`, `migrate.go`, `iap/`, `migrations/*.sql`
 - 이 문서는 위 파일을 직접 읽고 적었다. 각 절 끝의 "근거"에 파일을 적었다. 실행해서 확인한 것이 아니라 코드를 읽은 결과다
 - Java판(`java/`)과 다른 곳은 [11. 구현 간 차이](#11-구현-간-차이)에 모았다
 - 앱 쪽 규칙은 [`client-spec.md`](client-spec.md)

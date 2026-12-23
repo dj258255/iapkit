@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/dj258255/iapkit"
+	"github.com/dj258255/iapkit/kit"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kgo"
