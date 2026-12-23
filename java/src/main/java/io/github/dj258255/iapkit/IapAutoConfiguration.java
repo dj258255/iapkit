@@ -1,6 +1,7 @@
 package io.github.dj258255.iapkit;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.dj258255.iapkit.pay.PaymentProvider;
 import io.github.dj258255.iapkit.store.IapStore;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -98,6 +99,23 @@ public class IapAutoConfiguration {
 
     @Bean
     IapNotifications iapNotifications(IapService svc) { return new IapNotifications(svc); }
+
+    /** 스토어 밖 결제(16장). 앱이 PaymentProvider 빈을 주면 그 경로가 켜진다 */
+    @Bean
+    IapWeb iapWeb(IapService svc, ObjectProvider<PaymentProvider> providers) {
+        Map<String, PaymentProvider> byRoute = new LinkedHashMap<>();
+        providers.orderedStream().forEach(p -> byRoute.put(p.route(), p));
+        for (String route : byRoute.keySet()) {
+            if (svc.stores.containsKey(route)) {
+                String problem = "payment provider route " + route + " is also a store route: its notifications route is off";
+                LoggerFactory.getLogger(IapAutoConfiguration.class).error("iap alert: {}", problem);
+                svc.configProblems = java.util.stream.Stream.concat(svc.configProblems.stream(), java.util.stream.Stream.of(problem)).toList();
+            }
+        }
+        IapWeb web = new IapWeb(svc, byRoute);
+        svc.web = web;
+        return web;
+    }
 
     /** 권한 변경 이벤트 꺼내 가기와 UserDeleted(spec.md 14장). 앱이 주입받아 쓴다 */
     @Bean
