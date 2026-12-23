@@ -210,7 +210,7 @@ public class IapController {
 
     /** 이 컨트롤러의 오류를 Go판 오류 모양으로 바꾼다 */
     @RestControllerAdvice(assignableTypes = {IapController.class, IapAdminController.class, IapWebhookAdminController.class, IapLedgerAdminController.class,
-            IapReconAdminController.class, IapWebController.class})
+            IapReconAdminController.class, IapWebController.class, IapAdminListsController.class})
     static class Errors {
         private final IapRules rules;
 

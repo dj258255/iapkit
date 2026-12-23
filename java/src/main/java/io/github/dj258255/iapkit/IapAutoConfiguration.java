@@ -224,6 +224,13 @@ public class IapAutoConfiguration {
         return new IapReconAdminController(books, job, admin.getIfAvailable(), names.getIfAvailable(), settlers.orderedStream().toList(), json);
     }
 
+    /** 운영 화면용 조회(거래 장부, 날짜별, 구독 현황, 알림 목록) */
+    @Bean
+    @ConditionalOnWebApplication
+    IapAdminListsController iapAdminListsController(IapService svc, ObjectProvider<IapAdminCheck> admin) {
+        return new IapAdminListsController(svc, admin.getIfAvailable());
+    }
+
     /** 스토어 밖 결제 경로(/iap/web/**, /admin/iap/web/**). 공급자 빈이 없으면 없는 경로처럼 404다 */
     @Bean
     @ConditionalOnWebApplication
