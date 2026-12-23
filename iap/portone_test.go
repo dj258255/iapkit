@@ -62,7 +62,7 @@ func TestPortOnePrepareAndConfirm(t *testing.T) {
 
 	// 자동 승인 채널: 조회만 한다
 	got, err := p.Confirm(context.Background(), ConfirmRequest{OrderID: "o_abc123", Amount: 4900, Currency: "KRW"})
-	if err != nil || got.State != PayPaid || got.Amount != 4900 || got.Balance != 4900 || got.OrderID != "o_abc123" || got.ProviderKey != "o_abc123" {
+	if err != nil || got.State != PayPaid || got.Env != EnvSandbox || got.Amount != 4900 || got.Balance != 4900 || got.OrderID != "o_abc123" || got.ProviderKey != "o_abc123" {
 		t.Fatalf("Confirm %+v %v", got, err)
 	}
 	if len(f.reqs) != 1 || f.reqs[0].Method != "GET" || f.reqs[0].URL.Path != "/payments/o_abc123" || f.reqs[0].URL.Query().Get("storeId") != "store-1" {
@@ -123,10 +123,10 @@ func TestPortOneErrors(t *testing.T) {
 }
 
 func TestPortOneCancel(t *testing.T) {
-	state := `{"status":"PAID","id":"o_1","currency":"KRW","amount":{"total":4900,"cancelled":0}}`
+	state := `{"status":"PAID","channel":{"type":"LIVE"},"id":"o_1","currency":"KRW","amount":{"total":4900,"cancelled":0}}`
 	p, f := newFakePortOne(t, func(r *http.Request, body string) (int, string) {
 		if r.Method == "POST" {
-			state = `{"status":"PARTIAL_CANCELLED","id":"o_1","currency":"KRW","amount":{"total":4900,"cancelled":1000},
+			state = `{"status":"PARTIAL_CANCELLED","channel":{"type":"LIVE"},"id":"o_1","currency":"KRW","amount":{"total":4900,"cancelled":1000},
 				"cancellations":[{"status":"SUCCEEDED","id":"c1","totalAmount":1000,"reason":"r","cancelledAt":"2026-12-19T00:00:00Z"},
 				{"status":"REQUESTED","id":"c2","totalAmount":500}]}`
 			return 200, `{"cancellation":{"status":"SUCCEEDED"}}`
@@ -151,7 +151,7 @@ func TestPortOneCancel(t *testing.T) {
 		if r.Method == "POST" {
 			return 409, `{"type":"CANCELLABLE_AMOUNT_CONSISTENCY_BROKEN"}`
 		}
-		return 200, `{"status":"CANCELLED","id":"o_2","currency":"KRW","amount":{"total":4900,"cancelled":4900}}`
+		return 200, `{"status":"CANCELLED","channel":{"type":"LIVE"},"id":"o_2","currency":"KRW","amount":{"total":4900,"cancelled":4900}}`
 	})
 	if got, err := p2.Cancel(context.Background(), CancelRequest{ProviderKey: "o_2"}); err != nil || got.State != PayCanceled {
 		t.Fatalf("다 취소된 결제 %+v %v", got, err)
@@ -159,7 +159,7 @@ func TestPortOneCancel(t *testing.T) {
 }
 
 func TestPortOneDecodeStates(t *testing.T) {
-	va := `{"status":"VIRTUAL_ACCOUNT_ISSUED","id":"o_3","currency":"KRW","amount":{"total":10000},
+	va := `{"status":"VIRTUAL_ACCOUNT_ISSUED","channel":{"type":"LIVE"},"id":"o_3","currency":"KRW","amount":{"total":10000},
 		"method":{"type":"PaymentMethodVirtualAccount","accountNumber":"110-123","expiredAt":"2026-12-20T14:59:59Z"}}`
 	got, err := portOneDecode([]byte(va))
 	if err != nil || got.State != PayWaitingDeposit || got.DepositDue.IsZero() || strings.Contains(string(got.Raw), "110-123") {
@@ -168,7 +168,7 @@ func TestPortOneDecodeStates(t *testing.T) {
 	if _, err := portOneDecode([]byte(`{"status":"WHO_KNOWS","id":"o","amount":{"total":1}}`)); err == nil {
 		t.Fatal("모르는 상태")
 	}
-	got, err = portOneDecode([]byte(`{"status":"FAILED","id":"o_4","currency":"USD","amount":{"total":1050},"failure":{"pgCode":"LIMIT"}}`))
+	got, err = portOneDecode([]byte(`{"status":"FAILED","channel":{"type":"LIVE"},"id":"o_4","currency":"USD","amount":{"total":1050},"failure":{"pgCode":"LIMIT"}}`))
 	if err != nil || got.State != PayFailed || got.FailCode != "LIMIT" || got.Amount != 1050 || got.Currency != "USD" {
 		t.Fatalf("실패 %+v %v", got, err)
 	}
@@ -224,5 +224,19 @@ func TestPortOneWebhook(t *testing.T) {
 	hint, err = open.ParseWebhook(http.Header{}, []byte(`{"type":"BillingKey.Issued","data":{"billingKey":"bk"}}`))
 	if err != nil || hint.ProviderKey != "" || hint.Kind != "BillingKey.Issued" {
 		t.Fatalf("빌링키 이벤트 %+v %v", hint, err)
+	}
+}
+
+// 결제창은 앱에서 열린다. 어느 채널로 결제했는지는 조회 응답의 channel.type으로만 안다
+func TestPortOneChannelEnv(t *testing.T) {
+	for channel, want := range map[string]Env{`,"channel":{"type":"LIVE"}`: EnvProduction, `,"channel":{"type":"TEST"}`: EnvSandbox,
+		`,"channel":{"type":"X"}`: "", `,"channel":{}`: "", ``: ""} {
+		p, _ := newFakePortOne(t, func(*http.Request, string) (int, string) {
+			return 200, `{"status":"PAID","id":"o_1","currency":"KRW","amount":{"total":4900}` + channel + `}`
+		})
+		got, err := p.Get(context.Background(), "o_1")
+		if want == "" && err == nil || want != "" && (err != nil || got.Env != want) {
+			t.Errorf("%q: %q %v", channel, got.Env, err)
+		}
 	}
 }
