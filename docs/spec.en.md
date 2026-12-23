@@ -1354,7 +1354,7 @@ Verified by tests: submission success, failure (by reason), and duration; the fo
 
 - A payment attempt is tied to the user who was logged in at the start. Approval and the webhook find that user by the order number. The user does not change inside the checkout window
 - Entitlements are the union across routes: a store subscription, a web subscription, a one-time product, or an operator grant, any of which being valid means the entitlement exists (3.1 `entitlements`)
-- When the checkout window is opened, if the same entitlement is already valid (through any route), it is blocked with `409 iap_already_entitled`. Even so, if subscriptions on two routes overlap (simultaneously on different devices), `duplicates` in `/iap/me` reports it and the app guides the user to cancel one side. It is not canceled automatically
+- When the checkout window is opened, if the same entitlement is already valid (through any route), it is blocked with `409 iap_already_entitled`. Even so, if subscriptions on two routes overlap (simultaneously on different devices), an operator alert (`duplicate web subscription paid`) is raised when the later one is renewed by the provider (16.6.1), and the operator cancels or refunds one side. It is not canceled automatically
 - A web subscription does not appear in the Apple or Google subscription management screens. For cancellation, the app guides the user to `/iap/web/billing/cancel` or the provider's customer screen (Stripe Customer Portal)
 - If the expiry time has passed but there is no renewal result yet, it is not revoked immediately; it is re-queried and confirmed (the case where the provider's renewal confirmation arrives late)
 
