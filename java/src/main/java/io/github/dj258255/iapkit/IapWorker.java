@@ -31,6 +31,7 @@ public class IapWorker {
     private final java.util.function.Consumer<IapAlertEvent> alerts;
     final IapCatchUp catchUp;
     final IapRetention retention;
+    final IapProbe probe;
 
     private final IapEvents events;
 
@@ -45,6 +46,7 @@ public class IapWorker {
         this.dataSource = dataSource;
         this.alerts = alerts;
         this.catchUp = new IapCatchUp(svc, notifications);
+        this.probe = new IapProbe(svc);
         this.retention = events == null ? new IapRetention(svc.ledger.jdbc) : new IapRetention(svc.ledger.jdbc, events, webhooks);
     }
 
@@ -279,10 +281,10 @@ public class IapWorker {
         }
         Ref ref = new Ref(kind, u.originalId());
         try {
-            Purchase cur = store.lookup(ref);
+            Purchase cur = svc.calls.call("lookup", () -> store.lookup(ref));
             boolean done = consume && store.route().equals("google") ? cur.consumed : cur.acknowledged;
             if (!done) svc.confirm(store, ref, u.productId(), consume);
-            svc.ledger.markConfirmed(u.route(), u.key());
+            IapStoreCalls.uninterrupted(() -> svc.ledger.markConfirmed(u.route(), u.key()));
             return true;
         } catch (RuntimeException e) {
             svc.rest.note(u.route(), e);
@@ -309,7 +311,7 @@ public class IapWorker {
         if (!(store instanceof IapRefunder)) return false;
         Purchase p;
         try {
-            p = store.lookup(new Ref(Kind.PRODUCT, r.key()));
+            p = svc.calls.call("lookup", () -> store.lookup(new Ref(Kind.PRODUCT, r.key())));
         } catch (RuntimeException e) {
             log.warn("iap refund retry: lookup failed route={} err={}", r.route(), e.toString());
             if (svc.rest.note(r.route(), e)) return false; // 한도는 이 거래의 실패가 아니다

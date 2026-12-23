@@ -28,9 +28,9 @@ import java.util.function.Function;
  *
  * <p>이 클래스는 실제 애플 서버로 시험하지 못했다(키·루트 인증서·계정이 필요하다). 라이브러리 호출 중 문서로 확정하지 못한 곳은
  * "확인 필요" 주석으로 표시했다.
- * 한도(429)는 {@link StoreException.Type#RATE_LIMITED}로 올린다. 옮기지 않은 것: 테스트 알림 요청(Probe).
+ * 한도(429)는 {@link StoreException.Type#RATE_LIMITED}로 올린다.
  */
-public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistory, IapExtender {
+public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistory, IapExtender, IapProber {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AppleIapStore.class);
     /** 운영·샌드박스 클라이언트와 서명 확인기 한 쌍 */
     public record Side(AppStoreServerAPIClient client, SignedDataVerifier verifier) {}
@@ -39,6 +39,10 @@ public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistor
     private final Side production;
     private final Side sandbox; // 없을 수 있다
     private final ObjectMapper json = new ObjectMapper();
+    /** 이 프로세스에서 운영 이력 조회가 한 번이라도 성공했는지. 성공한 뒤의 운영 401은 출시 전이 아니라 고장이다(Go판 prodHistoryOK) */
+    private volatile boolean productionHistoryOk;
+    /** 샌드박스에 요청한 테스트 알림의 표 앞에 붙는다. 애플의 표에는 ':'가 없다 */
+    private static final String SANDBOX_PROBE = "sandbox:";
 
     public AppleIapStore(String bundleId, Side production, Side sandbox) {
         this.bundleId = bundleId;
@@ -318,8 +322,9 @@ public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistor
         boolean unreleased = false;
         try {
             signed.addAll(historyOf(production, since, now));
+            productionHistoryOk = true;
         } catch (APIException e) {
-            if (sandbox == null || e.getHttpStatusCode() != 401) throw fail("notification history", e);
+            if (sandbox == null || productionHistoryOk || e.getHttpStatusCode() != 401) throw fail("notification history", e);
             unreleased = true;
         } catch (IOException e) {
             throw fail("notification history", e);
@@ -369,6 +374,70 @@ public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistor
         }
         return out;
     }
+
+    /**
+     * 애플에 테스트 알림을 요청한다(POST /inApps/v1/notifications/test). 운영에 요청하면 애플은 운영 알림 주소로 보낸다.
+     * 출시 전(운영이 401이고 운영 조회가 된 적 없음)에는 샌드박스에 요청하고, 표 앞에 표시를 붙여 결과도 샌드박스에 묻는다.
+     * 확인 필요: 라이브러리 타입으로만 확인했고 실제 호출은 하지 못했다.
+     */
+    @Override
+    public String probe() {
+        Side side = production;
+        String prefix = "";
+        try {
+            com.apple.itunes.storekit.model.SendTestNotificationResponse r;
+            try {
+                r = side.client().requestTestNotification();
+            } catch (APIException e) {
+                if (e.getHttpStatusCode() != 401 || productionHistoryOk) throw e;
+                if (sandbox == null) throw new NotReadyException("apple test notification: status 401", e);
+                prefix = SANDBOX_PROBE;
+                try {
+                    r = sandbox.client().requestTestNotification();
+                } catch (APIException s) {
+                    // 샌드박스도 401이면 키가 아직 이 앱에 통하지 않는다. 시험할 수 없는 상태로 본다
+                    if (s.getHttpStatusCode() == 401) throw new NotReadyException("apple sandbox test notification: status 401", s);
+                    throw s;
+                }
+            }
+            if (r == null || r.getTestNotificationToken() == null || r.getTestNotificationToken().isEmpty()) {
+                throw new StoreException(StoreException.Type.UNAVAILABLE, "apple test notification: no token");
+            }
+            return prefix + r.getTestNotificationToken();
+        } catch (APIException | IOException e) {
+            throw fail("test notification", e);
+        }
+    }
+
+    /** 테스트 알림의 전달 결과를 묻는다. 전달 시도 중 마지막 것의 결과다. 404는 아직 결과가 없는 것으로 본다 */
+    @Override
+    public ProbeResult probeResult(String token) {
+        Side side = production;
+        if (token.startsWith(SANDBOX_PROBE)) {
+            if (sandbox == null) throw new IllegalStateException("apple: sandbox probe not configured");
+            side = sandbox;
+            token = token.substring(SANDBOX_PROBE.length());
+        }
+        try {
+            var r = side.client().getTestNotificationStatus(token);
+            com.apple.itunes.storekit.model.SendAttemptItem last = null;
+            if (r.getSendAttempts() != null) {
+                for (var a : r.getSendAttempts()) {
+                    if (last == null || nz(a.getAttemptDate()) > nz(last.getAttemptDate())) last = a;
+                }
+            }
+            if (last == null) return ProbeResult.NONE;
+            String result = nz(last.getRawSendAttemptResult());
+            return new ProbeResult(result, result.equals("SUCCESS"), true);
+        } catch (APIException e) {
+            if (e.getHttpStatusCode() == 404) return ProbeResult.NONE;
+            throw fail("test notification status", e);
+        } catch (IOException e) {
+            throw fail("test notification status", e);
+        }
+    }
+
+    private static long nz(Long v) { return v == null ? 0 : v; }
 
     /** 애플은 개발자가 확인(acknowledge)하지 않는다. 앱이 거래를 끝낸다 */
     @Override

@@ -39,6 +39,9 @@ class IapCatchUp {
         this.notifications = notifications;
     }
 
+    /** 목록 조회의 한도는 거래 조회와 따로 센다(Go판 ListRester). 목록이 한도에 걸려도 기한이 있는 구글 확인은 쉬지 않는다 */
+    static String listKey(String route) { return route + ":list"; }
+
     /** 한 번 돈 결과 */
     static final class Result {
         int backfilled, voided, resting, cut;
@@ -87,8 +90,8 @@ class IapCatchUp {
             IapNoticeHistory history = store instanceof IapNoticeHistory h ? h : null;
             IapVoidedLister voided = store instanceof IapVoidedLister v ? v : null;
             if ((history == null && voided == null) || !wouldRun(route, now)) continue;
-            if (svc.rest.resting(route)) {
-                // 한도에 걸려 쉬는 중. 차례를 쓰지 않았으니 쉬기가 끝난 다음 바퀴에 바로 돈다
+            if (svc.rest.resting(listKey(route))) {
+                // 목록 조회가 한도에 걸려 쉬는 중. 차례를 쓰지 않았으니 쉬기가 끝난 다음 바퀴에 바로 돈다
                 res.resting++;
                 continue;
             }
@@ -96,7 +99,7 @@ class IapCatchUp {
             if (history != null) {
                 try {
                     Instant since = since(route, now);
-                    IapNoticeHistory.History past = history.noticeHistory(since);
+                    IapNoticeHistory.History past = svc.calls.callList("notification history", () -> history.noticeHistory(since));
                     if (past.skipped() > 0) log.warn("iap notification history: route={} unreadable={}", route, past.skipped());
                     for (IapNoticeHistory.PastNotice p : past.notices()) {
                         boolean inserted;
@@ -114,17 +117,17 @@ class IapCatchUp {
                 } catch (RuntimeException ex) {
                     // 일부만 받고 실패하면 받은 것이 없다. 곧 다시 해 본다
                     log.warn("iap notification history failed: route={} err={}", route, ex.toString());
-                    svc.rest.note(route, ex);
+                    svc.rest.note(listKey(route), ex);
                     failed(route, now);
                 }
             }
             if (voided != null) {
                 List<IapVoidedLister.VoidedPurchase> list = List.of();
                 try {
-                    list = voided.voided(now.minus(VOIDED_WINDOW));
+                    list = svc.calls.callList("voided list", () -> voided.voided(now.minus(VOIDED_WINDOW)));
                 } catch (RuntimeException ex) {
                     log.warn("iap voided list failed: route={} err={}", route, ex.toString());
-                    svc.rest.note(route, ex);
+                    svc.rest.note(listKey(route), ex);
                     failed(route, now);
                 }
                 for (IapVoidedLister.VoidedPurchase v : list) {

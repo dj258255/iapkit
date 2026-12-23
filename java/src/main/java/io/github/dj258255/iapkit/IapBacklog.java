@@ -10,7 +10,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 /**
  * 밀린 일의 숫자와 경보(Go판 history.go의 iapBacklog, iapAlerts). 계속 크면 알림이 안 오거나 스토어 조회가 실패하고 있다는 신호다.
  * 키 이름은 Go판 /admin/iap/stats의 JSON과 같다.
- * 옮기지 않은 것: 알림 연결 시험(애플 테스트 알림) 실패(notificationProbeProblems).
  */
 final class IapBacklog {
     /** 확인 못 한 구글 구매는 3일(72시간)이 지나면 구글이 환불하므로 하루를 남기고 알린다 */
@@ -88,6 +87,11 @@ final class IapBacklog {
         if (cap > 0 && num(b, "refundsRequested24Hours") >= cap) {
             out.add(new IapAlertEvent("refund cap", num(b, "refundsRequested24Hours") + " refunds requested in 24h, daily cap " + cap
                     + " reached: automatic refunds paused (look for a bug before raising iapkit.refund-daily-cap)"));
+        }
+        Object probes = b.get("notificationProbeProblems");
+        if (probes instanceof Map<?, ?> m) {
+            m.forEach((r, why) -> out.add(new IapAlertEvent("probe:" + r,
+                    r + " test notification did not reach this server: " + why + " (check the notification URL in the store console)")));
         }
         Object silent = b.get("silentRoutes");
         if (silent instanceof List<?> l) {
