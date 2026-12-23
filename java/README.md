@@ -80,14 +80,22 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 |---|---|
 | `iapkit.toss.secret-key` (없으면 환경 변수 `IAP_TOSS_SECRET_KEY`) | 토스 시크릿 키. 있으면 `toss` 경로가 켜진다. `test_`로 시작하면 샌드박스 |
 | `iapkit.toss.webhook-keys` (`IAP_TOSS_WEBHOOK_KEYS`) | 웹훅 서명 키(쉼표로 둘까지). 비면 서명을 보지 않고 조회로만 확인한다 |
+| `iapkit.portone.api-secret` (`IAP_PORTONE_API_SECRET`) | PortOne V2. 나머지: `store-id`, `channel-key`, `test`, `webhook-secrets` |
+| `iapkit.stripe.secret-key` (`IAP_STRIPE_SECRET_KEY`) | Stripe. `sk_test_`면 샌드박스. 나머지: `success-url`, `cancel-url`, `webhook-secrets`, `api-version` |
+| `iapkit.paypal.client-id` (`IAP_PAYPAL_CLIENT_ID`) | PayPal. 나머지: `client-secret`, `sandbox`, `return-url`, `cancel-url`, `webhook-id`, `brand` |
+| `iapkit.nicepay.client-key` (`IAP_NICEPAY_CLIENT_KEY`) | 나이스페이먼츠. 나머지: `secret-key`, `sandbox`, `return-url` |
+| `iapkit.inicis.mid` (`IAP_INICIS_MID`) | KG이니시스. 나머지: `sign-key`, `api-key`, `client-ip`, `sandbox`, `return-url`, `close-url` |
+| `iapkit.kcp.site-code` (`IAP_KCP_SITE_CODE`) | NHN KCP. 나머지: `cert`, `private-key`, `private-key-password`, `sandbox`, `mobile`, `return-url`. 키가 틀리면 KCP만 끄고 `iap alert:` 로그를 남긴다 |
 | `iapkit.billing-keys` (`IAP_BILLING_KEYS`) | 빌링키를 암호화하는 키 `ID:base64(32바이트)`(쉼표로 여럿, 맨 앞이 새로 쓰는 키). 형식은 Go판과 같다. 없으면 정기 결제 등록을 받지 않는다 |
 
+- 공급자마다 첫 줄의 값이 있으면 그 경로가 켜진다. 나머지 이름도 같은 규칙으로 환경 변수가 된다(`iapkit.stripe.success-url` = `IAP_STRIPE_SUCCESS_URL`)
+- `sandbox`, `test`, `mobile`은 정확히 `true`일 때만 켜진다. 비면 운영이다
 - 경로: `POST /iap/web/checkout`, `POST /iap/web/confirm`, `POST /iap/notifications/{route}`, `POST /iap/web/billing/start`, `POST /iap/web/billing/confirm`, `GET /iap/web/billing`, `POST /iap/web/billing/cancel`, `POST /iap/web/billing/resume`, `DELETE /iap/web/billing/cards/{id}`, `POST /iap/web/consents`. 운영자: `GET /admin/iap/web/payments`, `GET /admin/iap/web/payments/{id}`, `POST /admin/iap/web/payments/{id}/cancel`
 - 결과 모름 대조와 갱신 청구는 `iapkit.worker`의 정기 작업이 한다
 - 같은 DB에 Go판이 붙어도 되게 행 상태, 멱등 키, 잠금 이름, 빌링키 암호문 형식을 맞췄다
 - 카드 번호와 CVC는 받지 않는다. 결제 키, 빌링키, 공급자 응답 본문은 로그와 오류 문구에 싣지 않는다
-- 공급자: 토스(`TossPaymentProvider`)만 있다. PortOne, Stripe, PayPal, 나이스페이, KG이니시스, NHN KCP는 아직 Java판에 없다. 앱이 `io.github.dj258255.iapkit.pay`의 인터페이스를 구현한 빈을 주면 그 경로가 켜진다. 시험에는 `FakePaymentProvider`, `FakeBiller`, `FakeSubscriptionProvider`를 쓴다
-- PG 정산 대사는 아래 장부 절의 `IapSettler` 빈으로 한다
+- 공급자: Go판과 같은 일곱(토스, PortOne, Stripe, PayPal, 나이스페이, KG이니시스, NHN KCP). 앱이 `io.github.dj258255.iapkit.pay`의 인터페이스를 구현한 빈을 줘도 그 경로가 켜진다. 같은 경로면 앱의 것을 쓴다. 시험에는 `FakePaymentProvider`, `FakeBiller`, `FakeSubscriptionProvider`를 쓴다
+- PG 정산 대사: 토스, Stripe, PayPal은 공급자를 켜면 된다. 그 밖은 아래 장부 절의 `IapSettler` 빈을 앱이 준다
 
 ### 외부 구매 보고(`spec.md` 16.20, 16.21)
 
@@ -133,7 +141,7 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 |---|---|
 | `WithAccounting(Accounting{…})` | `IapAccounting` 빈(`IapAccounting.builder()`). 빈이 없으면 UTC, 부가세·수수료 줄 없음 |
 | `Kit.AdminName` | `IapAdminName` 빈 |
-| `iap.Settler`(PG 정산 대사) | `IapSettler` 빈을 결제 경로마다 하나. PG 클라이언트는 앱이 만든다 |
+| `iap.Settler`(PG 정산 대사) | `IapSettler` 빈을 결제 경로마다 하나. 토스, Stripe, PayPal은 키트가 만든다 |
 | 정기 대조의 7번째 단계 | 같다(`worker`가 켜져 있을 때) |
 
 - 경로: `/admin/iap/ledger/*`, `/admin/iap/recon/*`(`IapAdminCheck`가 true일 때만)
@@ -227,8 +235,6 @@ tx.execute(st -> {
 
 ## 옮기지 않은 것
 
-- 스토어 밖 결제의 토스 밖 어댑터(PortOne, Stripe, PayPal, 나이스페이, KG이니시스, NHN KCP), PG 정산 대사
-
 - 거절한 알림 로그 제한(Go판의 `iapRejectLine`)
 - `Rules.Messages` 외 앱별 문구 연결 예시
 - 지급 이벤트(`IapGrantedEvent`)는 만들지 않기로 했다(위 `IapLedger`로 대신)
@@ -248,7 +254,7 @@ tx.execute(st -> {
 
 ## 확인 안 된 것
 
-- 토스와 실제로 통신한 적이 없다. 어댑터는 로컬 가짜 서버로만 시험했다
+- 결제 공급자 일곱과 실제로 통신한 적이 없다. 어댑터는 로컬 가짜 서버로만 시험했다. 이니시스의 서명 문자열은 문서로 추정했다
 - 외부 구매 보고(16.20, 16.21)는 애플·구글과 실제로 통신한 적이 없다. 로컬 가짜 서버로만 시험했다. 같은 DB를 Go 프로세스와 실제로 섞어 돌려 보지는 않았다
 - 애플·구글과 실제로 통신한 적이 없다. 어댑터는 컴파일과 변환 규칙 단위 시험(`StoreAdaptersTest`)만 했다. 어댑터 안에 `확인 필요:` 주석으로 표시했다
   - 애플: `SignedDataVerifier` 생성자 인자 순서와 환경 처리, 운영 확인기가 샌드박스 JWS를 거부할 때의 오류로 가르는 방법, 운영에 거래가 없을 때 샌드박스로 넘기는 조건(404/`TRANSACTION_ID_NOT_FOUND`), 가격 단위, 알림의 환경 문자열
@@ -277,7 +283,7 @@ TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/db?sslmode=disable' ./gradlew 
 - `AppleOwnershipTest`: 가족 공유 등 본인 것이 아닌 거래는 지급하지 않는다(거래 조회와 구독 상태 조회 모두)
 - `EdgeCasesTest`, `EdgeAdaptersTest`: 구독 예외 상황(결제 재시도, 무료 체험·할인, 가격 인상 동의)과 통계 두 값. Go `edge_test.go`의 사례
 - `ExtendTest`: 구독 기간 연장(한 번만 늘리기, 응답 유실 뒤 재실행, 날수 불일치, 5번 실패 후 중단, 날수 검사). 가짜 스토어 기준이다
-- `WebPayTest`, `WebBillingTest`, `WebProviderSubTest`, `WebSchemaTest`, `WebTossFlowTest`, `BillingCipherTest`, `CurrenciesTest`, `TossPaymentProviderTest`: 스토어 밖 결제. 가짜 공급자와 로컬 가짜 서버를 쓴다
+- `WebPayTest`, `WebBillingTest`, `WebProviderSubTest`, `WebSchemaTest`, `WebTossFlowTest`, `BillingCipherTest`, `CurrenciesTest`, `PgConfigTest`, `PgContextTest`, 공급자마다 `*PaymentProviderTest`, `*SettlerTest`: 스토어 밖 결제. 가짜 공급자와 로컬 가짜 서버를 쓴다
 - `ExternalReportTest`, `GoogleExternalReportTest`, `ExternalAdaptersTest`, `ExternalConfigTest`: 외부 구매 보고. Go `external_test.go`·`google_external_test.go`·`iap/*external_test.go`의 사례. 애플·구글은 로컬 가짜 서버
 - `MigrationTest`, `ChecksTest`, `StoreAdaptersTest`, `BodyLimitTest`
 - `EventsTest`, `RequestIdTest`, `WebhookTest`, `PublisherTest`: 권한 변경 이벤트 꺼내 가기·커서·보존·거꾸로 커밋, `userDeleted`, 요청 ID(헤더·이벤트·지급·회수), 웹훅(서명 값, 재시도, 포기·다시 보내기, 한 대만 보내기, 본문이 멈춘 받는 쪽의 마감), 출구(재시도, 커서 적기 전에 죽기, 한 대만 내기). Go `events_test.go`·`requestid_test.go`·`webhook_test.go`·`publish_test.go`의 사례. 받는 쪽은 로컬 HTTP 서버

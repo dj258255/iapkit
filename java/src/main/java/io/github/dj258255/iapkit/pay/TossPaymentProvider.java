@@ -107,13 +107,14 @@ public class TossPaymentProvider implements PaymentProvider, Preparer, OrderLook
     static String logPath(String path) {
         if (path.startsWith("/v1/billing/authorizations/") || path.equals("/v1/payments/confirm")) return path;
         if (path.startsWith("/v1/billing/")) return "/v1/billing/{billingKey}";
+        if (path.startsWith("/v1/settlements?")) return "/v1/settlements";
         if (path.startsWith("/v1/payments/orders/")) return "/v1/payments/orders/{orderId}";
         return path.endsWith("/cancel") ? "/v1/payments/{paymentKey}/cancel" : "/v1/payments/{paymentKey}";
     }
 
     private static String segment(String s) { return URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20"); }
 
-    private byte[] call(String method, String path, Map<String, Object> body, String idempotencyKey) {
+    byte[] call(String method, String path, Map<String, Object> body, String idempotencyKey) {
         String what = "toss " + method + " " + logPath(path);
         HttpRequest.Builder req = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(65)).header("Authorization", authorization);
         if (body != null) {
@@ -133,7 +134,7 @@ public class TossPaymentProvider implements PaymentProvider, Preparer, OrderLook
         try {
             res = http.send(req.build(), info -> HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofInputStream(), in -> {
                 try (in) {
-                    return in.readNBytes(1 << 20);
+                    return in.readNBytes(path.startsWith("/v1/settlements?") ? 32 << 20 : 1 << 20); // 정산은 한 쪽에 5000건까지 온다
                 } catch (IOException e) {
                     return null;
                 }

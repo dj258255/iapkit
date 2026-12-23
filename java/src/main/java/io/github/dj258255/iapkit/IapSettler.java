@@ -5,7 +5,7 @@ import java.util.List;
 
 /**
  * PG 정산 내역을 주는 앱의 빈(Go판 iap.Settler). 결제 경로마다 하나씩 만든다. PG 정산 대사(/admin/iap/recon/pg/{route})가 부른다.
- * Java판에는 PG 클라이언트가 없어 앱이 구현한다. 호출 시간 제한도 구현에 둔다.
+ * 토스, Stripe, PayPal은 공급자를 설정하면 키트가 만든다. 그 밖의 공급자는 앱이 구현한다(호출 시간 제한도 구현에 둔다). 같은 경로면 앱의 것을 쓴다.
  */
 public interface IapSettler {
     String PAYMENT = "payment", CANCEL = "cancel", DISPUTE = "dispute";

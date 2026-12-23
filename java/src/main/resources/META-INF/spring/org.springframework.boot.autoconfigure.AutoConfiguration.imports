@@ -1,2 +1,3 @@
 io.github.dj258255.iapkit.IapAutoConfiguration
 io.github.dj258255.iapkit.IapStoreAutoConfiguration
+io.github.dj258255.iapkit.IapPgAutoConfiguration
