@@ -1,0 +1,87 @@
+package io.github.dj258255.iapkit.pay;
+
+import static io.github.dj258255.iapkit.pay.PgHttp.text;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.github.dj258255.iapkit.IapSettler;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * PayPal 거래 검색으로 보는 정산 내역(Go판 iap/settle.go). 한 번에 31일까지라 나눠 부른다. 주문 번호는 custom_field(우리가 custom_id로
+ * 넣었다)에서 읽고, 없으면(환불 줄) 같은 응답의 원 거래(paypal_reference_id)에서 이어받는다. 금액 부호로 결제(+)와 환불(−)을 나누고,
+ * 이벤트 코드 T12 · T15는 분쟁으로 본다
+ */
+public class PayPalSettler implements IapSettler {
+    private static final int MAX_LINES = 200_000;
+    private static final DateTimeFormatter SECONDS = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT).withZone(ZoneOffset.UTC);
+
+    private final PayPalPaymentProvider paypal;
+
+    public PayPalSettler(PayPalPaymentProvider paypal) { this.paypal = paypal; }
+
+    @Override public String route() { return paypal.route(); }
+
+    @Override public String env() { return paypal.env().value(); }
+
+    /** 부호 있는 금액. 빈 값이면 0 */
+    private record Money(long minor, boolean negative) {
+        static Money of(JsonNode n) {
+            String v = text(n, "value").strip();
+            if (v.isEmpty()) return new Money(0, false);
+            boolean negative = v.startsWith("-");
+            return new Money(Currencies.minorFrom(negative ? v.substring(1) : v, text(n, "currency_code")), negative);
+        }
+    }
+
+    @Override public List<Line> settlements(Instant from, Instant to) {
+        List<Line> out = new ArrayList<>();
+        Map<String, String> orderOf = new HashMap<>(); // 거래 번호 → 주문 번호
+        for (Instant start = from; start.isBefore(to); ) {
+            Instant end = start.plus(Duration.ofDays(31));
+            if (end.isAfter(to)) end = to;
+            for (int page = 1; ; page++) {
+                String path = "/v1/reporting/transactions?start_date=" + PgHttp.query(SECONDS.format(start))
+                        + "&end_date=" + PgHttp.query(SECONDS.format(end.minusSeconds(1))) + "&fields=transaction_info&page_size=500&page=" + page;
+                ObjectNode res = PgHttp.body(paypal.call("/v1/reporting/transactions", "GET", path, null, null), "paypal transactions");
+                for (JsonNode d : res.path("transaction_details")) {
+                    Line line = line(d.path("transaction_info"), orderOf);
+                    if (line != null) out.add(line);
+                }
+                if (out.size() > MAX_LINES) throw new IllegalStateException("iap: paypal settlements: too many lines, use a shorter range");
+                if (page >= res.path("total_pages").asInt(0)) break;
+            }
+            start = end;
+        }
+        return out;
+    }
+
+    private static Line line(JsonNode i, Map<String, String> orderOf) {
+        Money amount = Money.of(i.path("transaction_amount"));
+        Money charged = Money.of(i.path("fee_amount"));
+        // PayPal은 뗀 수수료를 음수로 적는다(우리는 +). 양수면 돌려받은 수수료다(우리는 −)
+        long fee = charged.negative() ? charged.minor() : -charged.minor();
+        String code = text(i, "transaction_event_code");
+        String kind;
+        if (code.startsWith("T12") || code.startsWith("T15")) kind = DISPUTE;
+        else if (amount.negative()) kind = CANCEL;
+        else if (amount.minor() > 0) kind = PAYMENT;
+        else return null;
+        String id = text(i, "transaction_id"), ref = text(i, "paypal_reference_id");
+        String order = text(i, "custom_field");
+        if (order.isEmpty()) order = text(i, "invoice_id");
+        if (order.isEmpty()) order = orderOf.getOrDefault(ref, "");
+        if (!order.isEmpty()) orderOf.put(id, order);
+        long net = (amount.negative() ? -amount.minor() : amount.minor()) - fee; // 잔액이 바뀐 만큼
+        return new Line(kind, order, "", ref.isEmpty() ? id : ref, amount.minor(), fee, net,
+                text(i.path("transaction_amount"), "currency_code"), "", PgHttp.instant(text(i, "transaction_initiation_date")), null);
+    }
+}
