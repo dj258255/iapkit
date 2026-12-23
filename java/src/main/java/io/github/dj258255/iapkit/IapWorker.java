@@ -32,13 +32,20 @@ public class IapWorker {
     final IapCatchUp catchUp;
     final IapRetention retention;
 
+    private final IapEvents events;
+
     IapWorker(IapService svc, IapNotifications notifications, DataSource dataSource, java.util.function.Consumer<IapAlertEvent> alerts) {
+        this(svc, notifications, dataSource, alerts, null, null);
+    }
+
+    IapWorker(IapService svc, IapNotifications notifications, DataSource dataSource, java.util.function.Consumer<IapAlertEvent> alerts, IapEvents events, IapWebhooks webhooks) {
+        this.events = events;
         this.svc = svc;
         this.notifications = notifications;
         this.dataSource = dataSource;
         this.alerts = alerts;
         this.catchUp = new IapCatchUp(svc, notifications);
-        this.retention = new IapRetention(svc.ledger.jdbc);
+        this.retention = events == null ? new IapRetention(svc.ledger.jdbc) : new IapRetention(svc.ledger.jdbc, events, webhooks);
     }
 
     /** 한 번 돈다. 다른 서버가 돌고 있으면 건너뛴다. 단계 하나가 실패해도 다음 단계는 돈다. 돈 일의 요약을 돌려준다. */
@@ -197,7 +204,8 @@ public class IapWorker {
         // 5b. 시각이 지나 끝난 구독·지급의 만료 이벤트(spec.md 14.4, DB 함수 iap_events_expire). 넣는 일은 트리거가 하므로 Java도 이벤트를 쓴다
         try {
             // 이벤트 모듈이 없는 DB(핵심만 깐 DB)는 건너뛴다(spec.md 6.1)
-            if (Boolean.TRUE.equals(svc.ledger.jdbc.queryForObject("SELECT to_regclass('iap_events') IS NOT NULL", Boolean.class)))
+            if (events != null) events.expire();
+            else if (Boolean.TRUE.equals(svc.ledger.jdbc.queryForObject("SELECT to_regclass('iap_events') IS NOT NULL", Boolean.class)))
                 svc.ledger.jdbc.queryForObject("SELECT iap_events_expire()", Integer.class);
         } catch (RuntimeException e) {
             log.warn("iap sweep expire events failed: {}", e.toString());

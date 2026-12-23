@@ -99,9 +99,49 @@ public class IapAutoConfiguration {
     @Bean
     IapNotifications iapNotifications(IapService svc) { return new IapNotifications(svc); }
 
+    /** 권한 변경 이벤트 꺼내 가기와 UserDeleted(spec.md 14장). 앱이 주입받아 쓴다 */
     @Bean
-    IapWorker iapWorker(IapService svc, IapNotifications notifications, DataSource ds, org.springframework.context.ApplicationEventPublisher events) {
-        return new IapWorker(svc, notifications, ds, events::publishEvent);
+    @ConditionalOnMissingBean
+    IapEvents iapEvents(JdbcTemplate jdbc, IapUsers users, IapProperties props, org.springframework.context.ApplicationEventPublisher events) {
+        IapEvents e = new IapEvents(jdbc, users, props.getEvents().getKeep());
+        e.onAlert(events::publishEvent);
+        return e;
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    IapWebhooks iapWebhooks(JdbcTemplate jdbc, IapEvents events, IapProperties props) {
+        return new IapWebhooks(jdbc, events, new IapOutlet(jdbc.getDataSource(), events), props.getWebhooks());
+    }
+
+    /** 이벤트를 밖으로 내는 출구({@link IapPublisher} 빈). 없으면 아무것도 하지 않는다 */
+    @Bean
+    @ConditionalOnMissingBean
+    IapPublishers iapPublishers(JdbcTemplate jdbc, IapEvents events, ObjectProvider<IapPublisher> publishers) {
+        return new IapPublishers(events, new IapOutlet(jdbc.getDataSource(), events), publishers.orderedStream().toList());
+    }
+
+    @Bean
+    IapWorker iapWorker(IapService svc, IapNotifications notifications, DataSource ds, org.springframework.context.ApplicationEventPublisher events,
+                        IapEvents iapEvents, IapWebhooks webhooks) {
+        return new IapWorker(svc, notifications, ds, events::publishEvent, iapEvents, webhooks);
+    }
+
+    /** 키트 경로(/iap/**, /admin/iap/**)의 요청 ID(spec.md 2.6) */
+    @Bean
+    @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
+    org.springframework.boot.web.servlet.FilterRegistrationBean<IapRequestIdFilter> iapRequestIdFilter() {
+        var reg = new org.springframework.boot.web.servlet.FilterRegistrationBean<>(new IapRequestIdFilter());
+        reg.addUrlPatterns("/*");
+        reg.setOrder(org.springframework.core.Ordered.HIGHEST_PRECEDENCE + 10);
+        return reg;
+    }
+
+    /** 웹훅 운영자 경로(GET /admin/iap/webhooks, POST /admin/iap/webhooks/failed/{id}/resend) */
+    @Bean
+    @ConditionalOnWebApplication
+    IapWebhookAdminController iapWebhookAdminController(IapService svc, IapEvents events, IapWebhooks webhooks, ObjectProvider<IapAdminCheck> admin) {
+        return new IapWebhookAdminController(svc, events, webhooks, admin.getIfAvailable());
     }
 
     /** 앱이 제공한 IapUserResolver(BIGINT) 또는 IapUserIdResolver(UUID도 됨, 둘 다 있으면 이쪽). 없으면 모든 요청이 401이다 */
@@ -153,6 +193,61 @@ public class IapAutoConfiguration {
             @Override public void stop() { if (pool != null) pool.shutdownNow(); }
 
             @Override public boolean isRunning() { return pool != null && !pool.isShutdown(); }
+        };
+    }
+
+    /**
+     * 웹훅 보내기와 출구 내기. 받는 곳·출구마다 스레드 하나가 1초마다 돈다(Go판 StartWorker가 고루틴을 띄우는 것과 같다).
+     * 1분마다 도는 정기 대조와 따로 도는 것은 첫 재시도가 5초라서다. 서버가 여러 대여도 이름마다 한 대만 보낸다(DB 잠금).
+     */
+    @Bean
+    @ConditionalOnProperty(prefix = "iapkit", name = "worker", havingValue = "true", matchIfMissing = true)
+    SmartLifecycle iapEventsLifecycle(IapEvents events, IapWebhooks webhooks, IapPublishers publishers) {
+        return new SmartLifecycle() {
+            private final java.util.List<Thread> threads = new java.util.ArrayList<>();
+            private volatile boolean running;
+
+            @Override public void start() {
+                running = true;
+                for (IapWebhook w : webhooks.usable()) {
+                    spawn("iapkit-webhook-" + w.name(), () -> loop(() -> webhooks.roundAll(java.util.List.of(w)), IapWebhooks.POLL.toMillis()));
+                }
+                for (IapPublisher p : publishers.publishers()) {
+                    spawn("iapkit-publisher-" + p.name(), () -> {
+                        try {
+                            publishers.run(p);
+                        } catch (RuntimeException e) {
+                            events.alert("publisher:" + p.name(), "publisher off: " + e.getMessage());
+                        }
+                    });
+                }
+            }
+
+            private void spawn(String name, Runnable r) {
+                Thread t = new Thread(r, name);
+                t.setDaemon(true);
+                threads.add(t);
+                t.start();
+            }
+
+            private void loop(Runnable round, long pollMs) {
+                while (!Thread.currentThread().isInterrupted()) {
+                    round.run();
+                    try {
+                        Thread.sleep(pollMs);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                }
+            }
+
+            @Override public void stop() {
+                running = false;
+                threads.forEach(Thread::interrupt);
+                threads.clear();
+            }
+
+            @Override public boolean isRunning() { return running; }
         };
     }
 }

@@ -43,7 +43,9 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 |---|---|---|
 | `enabled` | 켠다. 꺼져 있으면 빈도 경로도 없다 | false |
 | `migrate` | 시작할 때 마이그레이션을 돌린다 | true |
-| `worker` | 1분마다 정기 대조를 돌린다 | true |
+| `worker` | 1분마다 정기 대조를 돌리고, 웹훅·출구 보내기 스레드를 띄운다 | true |
+| `events.keep` | 권한 변경 이벤트 보존 기간(`Duration`, 예 `45d`). 1일보다 짧으면 1일(Go판 `Kit.EventKeep`). 이벤트 모듈이 있어야 쓰인다 | 30일 |
+| `webhooks[].name`, `url`, `secrets[]` | 이벤트를 밀어 줄 받는 곳(Go판 `Kit.Webhooks`). 이름은 소문자·숫자·`-`·`_` 63자까지, 서명 키는 `whsec_<base64>` 24바이트 이상(여럿이면 모두로 서명). 틀린 받는 곳은 경보만 남기고 건너뛴다 | |
 | `sales-paused` | 새 판매만 막는다(`sales: false`, 결제 의도 `409 iap_sales_paused`). 이미 결제한 거래의 제출·알림·대조는 그대로 | false |
 | `allow-sandbox` | 샌드박스 거래에도 지급(TestFlight, 심사). 켜 두면 결제하지 않은 사람도 권한을 받는다 | false |
 | `seller-json` | 앱에 보여 줄 사업자 정보(JSON 객체: name, owner, address, phone, email, bizNo, saleNo, host). 없으면 환경 변수 `IAP_SELLER_JSON`. 저장소에 적지 않는다 | |
@@ -104,7 +106,7 @@ tx.execute(st -> {
 ## Go판과 같은 것
 
 - 테이블: 저장소 맨 위 `migrations/*.sql`과 `modules.txt` 한 벌을 빌드가 리소스로 넣는다(복사하지 않는다). 번호만 `iapkit_schema_history`에 기록, `{{users}}` 치환, 트랜잭션 advisory lock(`iapkit.migrate`), 새 번호가 있으면 시작 거부
-- 선택 모듈(`spec.md` 6.1): 핵심 테이블은 늘 만들고 `iapkit.modules=ledger,events,web` 중 켠 것과 이미 깔린 것만 만든다. Java판이 쓰는 모듈은 `events`(트리거가 이벤트를 쌓고 정기 작업이 만료·정리를 한다)뿐이다. 모듈이 없으면 그 정기 단계를 건너뛴다
+- 선택 모듈(`spec.md` 6.1): 핵심 테이블은 늘 만들고 `iapkit.modules=ledger,events,web` 중 켠 것과 이미 깔린 것만 만든다. Java판이 쓰는 모듈은 `events`(트리거가 이벤트를 쌓고, 정기 작업이 만료·정리를 하고, 꺼내 가기·웹훅·출구가 읽는다)뿐이다. 모듈이 없으면 그 정기 단계를 건너뛴다
 - Go판이 적용한 DB에 Java판을, Java판이 적용한 DB에 Go판을 붙일 수 있게 만들었다(기록 모양이 같다는 것까지만 시험했다. Go 프로세스와 실제로 섞어 돌려 보지는 않았다)
 - 동시성: 사용자 줄 `FOR NO KEY UPDATE`, 구독 단위 `pg_advisory_xact_lock(hashtextextended(...))`(키 문자열도 Go와 같다), 유일 제약 + `ON CONFLICT DO NOTHING`, `lock_timeout 5s`/`statement_timeout 10s`/`idle_in_transaction_session_timeout 30s`를 `set_config(..., true)`로 트랜잭션에만
 - 순서: 스토어 조회(트랜잭션 밖) → 짧은 트랜잭션(잠금, 원장, 지급) → 커밋 뒤 스토어 확인(acknowledge/consume)
@@ -132,6 +134,9 @@ tx.execute(st -> {
 - 경보(`IapAlertEvent`, 종류마다 한 시간에 한 번)와 설정 문제 경보(구글 알림 인증 없음, 스토어 설정 일부만 있음)
 - 스토어 한도(429) 쉬기(`StoreException.Type.RATE_LIMITED`. 쉬는 동안 부르지 않고 시도 횟수도 쓰지 않는다), 단계 마감
 - 운영자 경로 5개, 운영자 지급 경로 3개와 `/iap/me`의 `grants`(UUID 사용자 포함)
+- 권한 변경 이벤트 출구(`spec.md` 14장, 18행): 꺼내 가기 `IapEvents#events(after, limit)`(`Kit.Events`, 오류는 `BadCursorException`·`ExpiredException`·`ModuleOffException`), `IapEvents#userDeleted(user)`(`Kit.UserDeleted`, 앱의 트랜잭션에 참여), 웹훅(`iapkit.webhooks[]`, Standard Webhooks 서명, 약 27시간 재시도, 포기 기록 `iap_webhook_failed`와 경보, `IapWebhooks#resend(id)`, 운영자 경로 `GET /admin/iap/webhooks`·`POST /admin/iap/webhooks/failed/{id}/resend`), 출구 `IapEventPublisher`(`IapPublisher(name, out)` 빈으로 끼우면 정기 작업이 낸다. 따로 돌리려면 `IapPublishers#run`)
+- 요청 ID(`spec.md` 2.6): `/iap/**`·`/admin/iap/**`에 필터 `IapRequestIdFilter`가 `X-Request-Id`를 받아 응답에 돌려주고, 키트의 트랜잭션이 심어 이벤트의 `requestId`로 간다. 앱의 트랜잭션에서는 `IapRequestId.tag(jdbcTemplate)`
+- 웹훅 보내기는 받는 곳마다 스레드 하나가 1초마다 돈다(1분짜리 정기 대조와 따로). 서버가 여러 대여도 받는 곳 이름마다 한 대만 보낸다(DB 잠금)
 
 ## 옮기지 않은 것
 
@@ -139,6 +144,8 @@ tx.execute(st -> {
 - 거절한 알림 로그 제한(Go판의 `iapRejectLine`)
 - `Rules.Messages` 외 앱별 문구 연결 예시
 - 지급 이벤트(`IapGrantedEvent`)는 만들지 않기로 했다(위 `IapLedger`로 대신)
+- 이벤트를 꺼내 가는 HTTP 경로(Go 단독 서버의 `GET /v1/events`): `IapEvents` 빈으로 앱이 만든다. Kafka 모듈(`iapkit-kafka`)은 아직 없다
+- 오류 로그 끝의 `req=<ID>`
 
 ## 사용자 번호가 UUID인 앱
 
@@ -181,3 +188,4 @@ TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/db?sslmode=disable' ./gradlew 
 - `EdgeCasesTest`, `EdgeAdaptersTest`: 구독 예외 상황(결제 재시도, 무료 체험·할인, 가격 인상 동의)과 통계 두 값. Go `edge_test.go`의 사례
 - `ExtendTest`: 구독 기간 연장(한 번만 늘리기, 응답 유실 뒤 재실행, 날수 불일치, 5번 실패 후 중단, 날수 검사). 가짜 스토어 기준이다
 - `MigrationTest`, `ChecksTest`, `StoreAdaptersTest`, `BodyLimitTest`
+- `EventsTest`, `RequestIdTest`, `WebhookTest`, `PublisherTest`: 권한 변경 이벤트 꺼내 가기·커서·보존·거꾸로 커밋, `userDeleted`, 요청 ID(헤더·이벤트·지급·회수), 웹훅(서명 값, 재시도, 포기·다시 보내기, 한 대만 보내기, 본문이 멈춘 받는 쪽의 마감), 출구(재시도, 커서 적기 전에 죽기, 한 대만 내기). Go `events_test.go`·`requestid_test.go`·`webhook_test.go`·`publish_test.go`의 사례. 받는 쪽은 로컬 HTTP 서버

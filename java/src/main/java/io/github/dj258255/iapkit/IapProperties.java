@@ -23,12 +23,27 @@ public class IapProperties {
     private String sellerJson;
     /** 갱신일 며칠 전부터 연 구독에 갱신 예정 고지(T4)를 쓸지. 2~60, 기본 14(한국). 벗어나면 14 */
     private int renewalNoticeDays = 14;
+    /** 이벤트를 밀어 줄 받는 곳(spec.md 14.7). iapkit.webhooks[0].name/url/secrets[0]. 이벤트 모듈(iapkit.modules=events)이 있어야 한다 */
+    private java.util.List<IapWebhook> webhooks = new java.util.ArrayList<>();
+    private final Events events = new Events();
     private final Messages messages = new Messages();
     private final Users users = new Users();
     private final Apple apple = new Apple();
     private final Google google = new Google();
 
     public Messages getMessages() { return messages; }
+
+    public java.util.List<IapWebhook> getWebhooks() { return webhooks; }
+    public void setWebhooks(java.util.List<IapWebhook> v) { webhooks = v == null ? new java.util.ArrayList<>() : v; }
+    public Events getEvents() { return events; }
+
+    /** 권한 변경 이벤트 설정(iapkit.events.*) */
+    public static class Events {
+        /** 이벤트 보존 기간. 기본 30일, 1일보다 짧게 적으면 1일(Go판 Kit.EventKeep) */
+        private java.time.Duration keep = java.time.Duration.ofDays(30);
+        public java.time.Duration getKeep() { return keep; }
+        public void setKeep(java.time.Duration v) { keep = v; }
+    }
 
     /** 오류 문구 설정(iapkit.messages.*) */
     public static class Messages {

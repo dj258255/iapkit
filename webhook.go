@@ -134,7 +134,7 @@ func (s *Kit) startWebhooks(ctx context.Context) {
 type webhookState struct {
 	cursor   string
 	attempts int
-	nextAt   time.Time
+	wait     bool // 다음 시도 시각 전이다. next_at을 DB 시계로 적으니 비교도 DB가 한다
 }
 
 // webhookRound는 한 바퀴다: 잠금을 잡고, 보낼 때가 되었으면 쌓인 이벤트를 차례로 보낸다. 실패하면 다음 시각을 적고 멈춘다.
@@ -193,7 +193,7 @@ func (s *Kit) webhookLoad(ctx context.Context, conn interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, name string) (webhookState, error) {
 	var st webhookState
-	err := conn.QueryRow(ctx, `SELECT cursor, attempts, next_at FROM iap_webhook_state WHERE name=$1`, name).Scan(&st.cursor, &st.attempts, &st.nextAt)
+	err := conn.QueryRow(ctx, `SELECT cursor, attempts, next_at > now() FROM iap_webhook_state WHERE name=$1`, name).Scan(&st.cursor, &st.attempts, &st.wait)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return st, err
 	}
@@ -202,7 +202,7 @@ func (s *Kit) webhookLoad(ctx context.Context, conn interface {
 		return st, err
 	}
 	err = conn.QueryRow(ctx, `INSERT INTO iap_webhook_state(name, cursor) VALUES ($1,$2)
-		ON CONFLICT (name) DO UPDATE SET name=EXCLUDED.name RETURNING cursor, attempts, next_at`, name, tail).Scan(&st.cursor, &st.attempts, &st.nextAt)
+		ON CONFLICT (name) DO UPDATE SET name=EXCLUDED.name RETURNING cursor, attempts, next_at > now()`, name, tail).Scan(&st.cursor, &st.attempts, &st.wait)
 	return st, err
 }
 

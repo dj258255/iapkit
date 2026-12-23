@@ -105,8 +105,8 @@
     kit.StartWorker(ctx)
     ```
 
-  - 단독 서버(C)와 Java판: 중계기 `iapkit-kafka-relay`를 옆에 띄운다(`docker build -f kafka/Dockerfile .`). 결제 DB에만 붙고 HTTP를 열지 않는다. 환경 변수 `DATABASE_URL`, `IAPKIT_KAFKA_BROKERS`, `IAPKIT_KAFKA_TOPIC`, `IAPKIT_KAFKA_NAME`(기본 `kafka`)
-  - Java 모듈(`iapkit-kafka`)은 아직 없다. Java 앱도 중계기를 쓴다
+  - 단독 서버(C)와 Java판(Kafka 모듈이 나오기 전): 중계기 `iapkit-kafka-relay`를 옆에 띄운다(`docker build -f kafka/Dockerfile .`). 결제 DB에만 붙고 HTTP를 열지 않는다. 환경 변수 `DATABASE_URL`, `IAPKIT_KAFKA_BROKERS`, `IAPKIT_KAFKA_TOPIC`, `IAPKIT_KAFKA_NAME`(기본 `kafka`)
+  - Java 모듈(`iapkit-kafka`)은 아직 없다. Java판에는 `IapEventPublisher`·`IapPublisher` 빈·`IapPublishers#run`(`Kit.RunPublisher`에 해당)이 있어 나중에 그 모듈이 끼울 자리가 있다. 지금은 Java 앱도 중계기를 쓴다
 - 메시지: 키는 사용자 번호(같은 사용자는 같은 파티션에 차례대로), 값은 14.1의 이벤트 JSON, 헤더 `event-id`, `event-type`. 생산자는 멱등(franz-go 기본), `acks=all`. 토픽은 미리 만든다
 - 보내기 작업은 서버 여러 대 중 이름마다 한 대만 돈다(`pg_try_advisory_lock`). `iap_events`를 커서 순서대로 100건씩 읽어 내고, 모두 받아들여지면 커서를 DB(`iap_webhook_state`, 웹훅과 같은 테이블)에 적는다
   - 커서 이름은 웹훅 이름과 겹치면 안 된다

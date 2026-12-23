@@ -105,7 +105,7 @@
   - 정기 작업(만료, 정기 대조)이 바꾼 것, 키트 밖에서 연 트랜잭션은 비어 있다. 앱이 연 트랜잭션에서 키트 함수를 부르면 `iapkit.TagTx(ctx, tx)`로 심는다
   - 트랜잭션 범위 설정이라 끝나면 사라진다. 같은 연결의 다음 트랜잭션에 남지 않는다(빈 글자는 `NULL`로 넣는다)
 - 넘길 때: 앱 서버·다른 서비스는 받은 ID를 다음 호출의 `X-Request-Id`로 그대로 넘긴다
-- Java판은 아직 받지 않는다(11장 18번). Java판으로 쓴 이벤트의 `requestId`는 늘 없다
+- Java판: 서블릿 필터 `IapRequestIdFilter`가 `/iap/**`, `/admin/iap/**`에 같은 규칙으로 정하고, 키트의 `inTx`가 트랜잭션에 심는다. 앱의 트랜잭션에서는 `IapRequestId.tag(jdbcTemplate)`(`TagTx`)를 쓴다. 바깥 필터가 정한 값은 `IapRequestId.with(id)`로 넘긴다. 오류 로그 끝의 `req=<ID>`는 아직 붙이지 않는다(11장 18번)
 
 근거: `requestid.go`, `store.go`(`iapBegin`), `migrations/018_event_request_id.sql`, `requestid_test.go`
 
@@ -905,8 +905,8 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | 13 | 사용자 번호가 UUID인 앱(이슈 #6, #45) | `Users{IDType: "UUID"}`, `Kit.AuthID`. 내부 `userID`는 정수·UUID·없음 세 종류, 인자는 `any`. 정수 번호는 0도 정상 번호 | `iapkit.users.id-type=UUID`, `IapUserIdResolver`(`Optional<?>`). 내부 번호는 `Long`·`UUID`, 없음은 `null`. 앱이 부르는 `lockUser`·`units`·`entitlements`는 `long` 인자(기존)와 `Object` 인자(`Long`, `UUID`, UUID 글자) 둘 다 있다 | 같은 테이블 모양(`user_id`가 `uuid`), 같은 기록, 같은 HTTP 규격이라 서로의 DB에 붙는다. 번호 종류가 설정과 다르면 둘 다 거절한다(Go는 500, Java는 `IllegalArgumentException`과 HTTP 500). 다른 점: 기본(BIGINT)에서 Java는 거래를 넣을 때 번호 0을 "주인 없음"으로 다루는 예전 SQL을 그대로 둔다(Go는 0도 번호). UUID 설정은 NULL을 그대로 쓴다. Java는 `Integer`·`Short`도 정수 번호로 받는다 |
 | 14 | 구독 예외 상황 칸(006, 이슈 #49) | `billing_retry`, `offer_kind`, `price_change`, `price_change_deadline`을 애플·구글 어댑터가 읽어 구독 줄과 거래 줄에 남긴다. 결제 수단 확인 고지(`T16`), 재시도 뒤 만료 고지, 통계 두 값(`priceIncreasePending`, `billingRetrySubscriptions`)을 쓴다 | Go판과 같은 규칙으로 같은 칸을 채운다(`AppleIapStore`, `GoogleIapStore`, `IapNotices`, `IapBacklog`). 시험은 `EdgeCasesTest`, `EdgeAdaptersTest`가 Go `edge_test.go`, `iap/edge_test.go`의 사례를 옮겼다 | 같은 DB를 쓰는 두 구현의 결과가 같다. 다른 점은 두 가지다. 애플의 구독 상태 조회 전체(`subscription()`)는 라이브러리 클라이언트가 필요해 시험하지 못하고, 그 안의 갱신 정보 읽기(`applyRenewal`)만 시험한다. 구글 가격 변경 기한 시각을 읽지 못하면 Go는 zero, Java는 `null`(둘 다 NULL로 저장). 스토어 응답 모양은 Go판과 마찬가지로 실제로 확인하지 못했다(코드의 `확인 필요:` 주석) |
 | 15 | 구독 기간 연장(008) | `POST /admin/iap/extend`, `iap.Extender`(애플 갱신일 연장, 구글 `subscriptionsv2.defer`) | 있음(`IapExtend`, `IapExtender`). 요청·응답·`iap_extensions` 기록은 같다. 다른 점: 스토어가 한도로 쉬는 중이면 부르지 않고 시도 횟수를 쓰지 않는다(Go판은 시도 횟수를 쓴다). 실제 애플·구글 호출은 시험하지 못했다 | 없음 |
-| 17 | 운영자 지급(014) | `POST /admin/iap/users/{id}/grants`, `POST /admin/iap/grants/{id}/revoke`, `GET /admin/iap/grants`, `/iap/me`의 `grants` | 같다. 지급 경로 셋, `/iap/me`의 `grants`, `GET /admin/iap/users/{id}`의 `grants`를 Java판도 낸다. 차이 둘: `granted_by`·`revoked_by`는 늘 `admin`(`Kit.AdminName`에 해당하는 길이 없다), 이벤트의 요청 ID는 `NULL`(18행) | `iap_grants.granted_by`로 누가 줬는지 구별할 수 없다. 이름이 필요하면 Go판을 쓴다 |
-| 18 | 권한 변경 이벤트(015, 016, 018) | 넣기(트리거), `Kit.Events`, `Kit.UserDeleted`, 만료(정기 대조), 정리(`Kit.EventKeep`), 웹훅(`Kit.Webhooks`) | 넣기는 같다(트리거). 만료와 정리는 정기 작업이 같은 DB 함수를 부른다(정리는 30일 고정). 꺼내 가기 API, `UserDeleted`, 웹훅, `EventPublisher`, 요청 ID(2.6, 이벤트의 `request_id`는 늘 `NULL`)는 없다(016 테이블만 생긴다). Kafka로 내려면 중계기 `iapkit-kafka-relay`를 띄운다 | Java판으로 돌리는 앱도 이벤트가 쌓인다. 꺼내 가려면 `iap_events`를 14.3의 SQL로 직접 읽는다 |
+| 17 | 운영자 지급(014) | `POST /admin/iap/users/{id}/grants`, `POST /admin/iap/grants/{id}/revoke`, `GET /admin/iap/grants`, `/iap/me`의 `grants` | 같다. 지급 경로 셋, `/iap/me`의 `grants`, `GET /admin/iap/users/{id}`의 `grants`를 Java판도 낸다. 차이 하나: `granted_by`·`revoked_by`는 늘 `admin`(`Kit.AdminName`에 해당하는 길이 없다). 지급·회수 이벤트의 요청 ID는 Go판처럼 실린다(18행) | `iap_grants.granted_by`로 누가 줬는지 구별할 수 없다. 이름이 필요하면 Go판을 쓴다 |
+| 18 | 권한 변경 이벤트(015, 016, 018) | 넣기(트리거), `Kit.Events`, `Kit.UserDeleted`, 만료(정기 대조), 정리(`Kit.EventKeep`), 웹훅(`Kit.Webhooks`, `Kit.ResendWebhook`, 운영자 경로 둘), `EventPublisher`·`Kit.RunPublisher`, 요청 ID(2.6, `TagTx`) | 같다. 넣기(트리거), 만료·정리(정기 작업이 같은 DB 함수를 부른다, 보존 기간은 `iapkit.events.keep`)는 물론, 꺼내 가기 `IapEvents#events`(`Kit.Events`), `IapEvents#userDeleted`(`Kit.UserDeleted`), 웹훅 `iapkit.webhooks[]`(`IapWebhooks`, 같은 헤더·서명·재시도 간격·포기 기록·경보, 운영자 경로 `GET /admin/iap/webhooks`와 `POST /admin/iap/webhooks/failed/{id}/resend`), 출구 `IapEventPublisher`와 `IapPublishers#run`(`Kit.RunPublisher`), 요청 ID(필터 `IapRequestIdFilter`, `IapRequestId#tag`가 `TagTx`)를 모두 낸다. 차이: 이벤트를 꺼내는 HTTP 경로는 없다(앱이 `IapEvents`로 만든다. Go 단독 서버의 `GET /v1/events`에 해당하는 것은 Java에 없다), 오류 로그 끝에 `req=<ID>`를 붙이지 않는다, 웹훅·출구는 정기 대조(1분)가 아니라 받는 곳마다 따로 도는 스레드(1초)가 보낸다. Java 모듈 `iapkit-kafka`는 아직 없다(`IapPublisher` 빈으로 끼울 자리만 있다). Kafka로 내려면 중계기 `iapkit-kafka-relay`를 띄운다 | Java판 앱도 Go판과 같게 이벤트를 꺼내 가고 웹훅으로 받을 수 있다. 같은 DB를 Go판과 함께 쓰면 받는 곳 이름이 겹치지 않게 한다(잠금과 커서가 같은 테이블이다) |
 | 19 | 스토어 밖 결제(019, 16장) | 구현 중(#106부터) | 없음. 테이블만 생긴다. Go판이 규격 시험을 통과한 뒤 따라간다 | Java판으로 돌리는 앱은 PG 결제를 받지 못한다 |
 | 16 | 회계 장부와 정산 대사(009, 010) | 정기 대조의 장부 단계, `/admin/iap/ledger/*`, `/admin/iap/recon/*`, `WithAccounting`, `Kit.AdminName` | 없음. 테이블만 생긴다(마이그레이션을 같이 쓴다) | Java판으로 돌리는 DB에는 분개가 적히지 않는다. 나중에 Go판으로 옮기면 첫 실행이 지금까지의 거래를 모두 채운다 |
 
@@ -1050,7 +1050,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 
 ### 14.5 보존과 정리
 
-- 기본 30일. Go판은 `Kit.EventKeep`으로 바꾼다(최소 1일, DB 함수도 1일보다 짧으면 거절한다). Java판은 30일 고정
+- 기본 30일. Go판은 `Kit.EventKeep`으로 바꾼다(최소 1일, DB 함수도 1일보다 짧으면 거절한다). Java판은 `iapkit.events.keep`(기본 30일, 같은 최소값)
 - 정기 대조가 하루에 한 번(보관 기간 삭제와 같은 때) 지난 줄을 지운다. `(tx_id, seq)` 순서로 앞에서부터, 끝난 트랜잭션의 줄만 지우고, 아직 보존할 줄을 처음 만나면 멈춘다. 그래서 지운 범위는 늘 앞쪽 한 덩어리다
 - 지운 끝을 `iap_event_marks`의 `purged`에 적는다. 그보다 앞의 커서는 `410`(Go `ErrEventsExpired`)이다. 커서 확인과 읽기는 한 스냅숏(REPEATABLE READ)에서 한다
 
@@ -1064,7 +1064,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 
 ### 14.7 웹훅
 
-- 상태: Go판(`Kit.Webhooks`, 단독 서버 `IAPKIT_WEBHOOK_URL`). Java판은 보내지 않는다(11장 18번). 근거: `webhook.go`, `webhook_test.go`, `migrations/016_webhooks.sql`
+- 상태: Go판(`Kit.Webhooks`, 단독 서버 `IAPKIT_WEBHOOK_URL`)과 Java판(`iapkit.webhooks[]`, `IapWebhooks`, 11장 18번). 근거: `webhook.go`, `webhook_test.go`, `migrations/016_webhooks.sql`
 - 출구일 뿐이다. 진실은 `iap_events`이고, 받는 곳마다 14.3의 꺼내 가기를 서버가 대신 돈다
   - 받는 곳마다 커서 하나(`iap_webhook_state`). 이벤트마다 전달 상태를 두지 않는다
   - 이벤트를 차례로 하나씩 보내고 2xx를 받으면 커서를 넘긴다. 실패하면 그 이벤트에서 멈춰 다시 보낸다(뒤 이벤트는 기다린다)
