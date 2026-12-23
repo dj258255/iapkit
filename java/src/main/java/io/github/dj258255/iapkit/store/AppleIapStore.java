@@ -30,7 +30,7 @@ import java.util.function.Function;
  * "확인 필요" 주석으로 표시했다.
  * 한도(429)는 {@link StoreException.Type#RATE_LIMITED}로 올린다. 옮기지 않은 것: 테스트 알림 요청(Probe).
  */
-public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistory {
+public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistory, IapExtender {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(AppleIapStore.class);
     /** 운영·샌드박스 클라이언트와 서명 확인기 한 쌍 */
     public record Side(AppStoreServerAPIClient client, SignedDataVerifier verifier) {}
@@ -110,6 +110,32 @@ public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistor
         }
         if (e instanceof APIException a && notFound(a)) return new StoreException(StoreException.Type.NOT_FOUND, "apple " + what + ": not found", e);
         return new StoreException(StoreException.Type.UNAVAILABLE, "apple " + what + " failed: " + e.getMessage(), e);
+    }
+
+    /**
+     * 구독 갱신일을 days일 미룬다(Go판 Apple.Extend). 사유 코드는 서비스 장애(SERVICE_ISSUE_OR_OUTAGE).
+     * 운영에 없는 구독(404)이나 출시 전 앱(401)이면 샌드박스에 다시 요청한다(심사·TestFlight 구독). 라이브러리는 200이 아니면 APIException을 던진다.
+     * 403은 대상이 아닌 구독이다(무료 체험 중, 결제 재시도 중, 365일에 2번을 넘김, 가족 공유로 받은 구독). 샌드박스로 넘기지 않고 실패다.
+     */
+    @Override
+    public void extend(String originalId, int days, String requestId) {
+        if (days < 1 || days > MAX_DAYS) throw new IllegalArgumentException("apple extend: days must be 1~" + MAX_DAYS);
+        var body = new com.apple.itunes.storekit.model.ExtendRenewalDateRequest()
+                .extendByDays(days)
+                .extendReasonCode(com.apple.itunes.storekit.model.ExtendReasonCode.SERVICE_ISSUE_OR_OUTAGE)
+                .requestIdentifier(requestId);
+        try {
+            com.apple.itunes.storekit.model.ExtendRenewalDateResponse r;
+            try {
+                r = production.client().extendSubscriptionRenewalDate(originalId, body);
+            } catch (APIException e) {
+                if (sandbox == null || !(e.getHttpStatusCode() == 404 || e.getHttpStatusCode() == 401 || notFound(e))) throw e;
+                r = sandbox.client().extendSubscriptionRenewalDate(originalId, body);
+            }
+            if (!Boolean.TRUE.equals(r.getSuccess())) throw new StoreException(StoreException.Type.UNAVAILABLE, "apple extend: success=false");
+        } catch (APIException | IOException e) {
+            throw fail("extend", e);
+        }
     }
 
     @Override

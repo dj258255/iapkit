@@ -117,6 +117,12 @@ class IapRetention {
                 DELETE FROM iap_notifications WHERE id IN (SELECT id FROM iap_notifications
                     WHERE received_at < now() - make_interval(years => ?) AND result <> 'received'
                     ORDER BY id LIMIT ?)""", KEEP_YEARS, BATCH);
+        // 구독 기간 연장 기록(008): Go판과 같이 5년 뒤 지운다
+        int x = jdbc.update("""
+                DELETE FROM iap_extensions WHERE id IN (SELECT id FROM iap_extensions
+                    WHERE created_at < now() - make_interval(years => ?)
+                    ORDER BY id LIMIT ?)""", KEEP_YEARS, BATCH);
+        if (x > 0) log.info("iap purge: extensions={} (older than {} years)", x, KEEP_YEARS);
         // 권한 변경 이벤트(015): 기록 보존이 아니라 전달용이라 설정한 기간만 둔다(iapkit.events.keep, 기본 30일, Go판의 EventKeep과 같다)
         long ev = 0;
         if (events != null) {

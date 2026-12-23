@@ -40,7 +40,7 @@ func (s *Kit) outletBegin(ctx context.Context, kind, name string, batch int) (co
 		unlock()
 		return nil, st, page, nil, e
 	}
-	if st, err = s.webhookLoad(ctx, c, name); err != nil || time.Now().Before(st.nextAt) {
+	if st, err = s.webhookLoad(ctx, c, name); err != nil || st.wait {
 		return done(err)
 	}
 	page, err = s.Events(ctx, st.cursor, batch)
