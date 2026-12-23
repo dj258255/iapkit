@@ -37,7 +37,7 @@ import java.util.zip.ZipFile;
 /**
  * 정산 보고서 파서(Go판 recon_parse.go). 실제 정산 파일로는 확인하지 못했다(칸 이름과 형식은 스토어 공식 도움말을 따랐다).
  * 칸은 이름으로 읽고(대소문자·띄어쓰기 차이는 무시), 꼭 필요한 칸이 없거나 금액·날짜를 읽지 못하면 파일 전체를 거절한다.
- * 금액은 1/1000 단위 정수로 바꾼다. zip(구글)과 gzip(애플)을 풀고 UTF-8 BOM과 UTF-16을 처리한다. 푼 크기와 줄 수에 상한이 있다.
+ * 금액은 1/1000 단위 정수로 바꾼다. zip(구글)과 gzip(애플)을 풀고 UTF-8 BOM과 UTF-16을 처리한다. 푼 크기, 줄 수, 한 줄의 칸 수에 상한이 있다.
  */
 final class IapReconParser {
     static final String GOOGLE_EARNINGS = "google_earnings", GOOGLE_SALES = "google_sales",
@@ -48,6 +48,7 @@ final class IapReconParser {
     static int maxBody = 32 << 20;          // 올리는 파일(압축된 채)
     static long maxPlain = 256L << 20;      // 푼 크기
     static int maxLines = 1_000_000;        // 줄 수
+    static final int MAX_COLUMNS = 500;     // 한 줄의 칸 수(머리 줄 포함)
 
     private IapReconParser() {}
 
@@ -319,11 +320,11 @@ final class IapReconParser {
                 if (at >= line.length() || line.charAt(at) != '"') {
                     int comma = line.indexOf(',', at);
                     if (comma >= 0) {
-                        row.add(line.substring(at, comma));
+                        addColumn(row, line.substring(at, comma));
                         at = comma + 1;
                         continue;
                     }
-                    row.add(line.substring(at, line.endsWith("\n") ? line.length() - 1 : line.length()));
+                    addColumn(row, line.substring(at, line.endsWith("\n") ? line.length() - 1 : line.length()));
                     break;
                 }
                 at++;
@@ -355,13 +356,42 @@ final class IapReconParser {
                         break;
                     }
                 }
-                row.add(field.toString());
+                addColumn(row, field.toString());
                 if (!more) break;
             }
+            if (rows.size() > maxLines) throw tooManyLines();
             rows.add(row.toArray(String[]::new));
-            if (rows.size() > maxLines + 1) throw tooManyLines();
         }
         return rows;
+    }
+
+    private static void addColumn(List<String> row, String field) {
+        if (row.size() >= MAX_COLUMNS) throw tooManyColumns();
+        row.add(field);
+    }
+
+    /** 탭 구분 표. 한 줄씩 읽고, 담기 전에 줄 수와 칸 수를 본다 */
+    private static List<String[]> tsv(String text) {
+        List<String[]> rows = new ArrayList<>();
+        int from = 0;
+        while (from <= text.length()) {
+            int nl = text.indexOf('\n', from);
+            int next = nl < 0 ? text.length() + 1 : nl + 1;
+            int end = nl < 0 ? text.length() : nl;
+            while (end > from && text.charAt(end - 1) == '\r') end--;
+            if (rows.size() > maxLines + 1) throw tooManyLines();
+            int columns = 1;
+            for (int i = from; i < end; i++) {
+                if (text.charAt(i) == '\t' && ++columns > MAX_COLUMNS) throw tooManyColumns();
+            }
+            rows.add(text.substring(from, end).split("\t", -1));
+            from = next;
+        }
+        return rows;
+    }
+
+    private static IapApiException tooManyColumns() {
+        return IapService.api(413, "recon_too_large", "칸이 너무 많아요(" + MAX_COLUMNS + "칸까지)");
     }
 
     /** 다음 줄(\n 포함, \r\n은 \n으로). 끝이면 null */
@@ -392,13 +422,18 @@ final class IapReconParser {
             if (PERSONAL.matcher(header[i]).find()) removed.add(header[i].strip());
             else keep.add(i);
         }
-        List<String[]> records = new ArrayList<>(rows.size());
-        for (String[] row : rows) {
-            String[] r = new String[keep.size()];
-            for (int j = 0; j < r.length; j++) r[j] = keep.get(j) < row.length ? row[keep.get(j)] : "";
-            records.add(r);
+        // 지운 칸을 뺀 표를 통째로 만들지 않고 한 줄씩 압축에 흘려 넣는다
+        var raw = new ByteArrayOutputStream();
+        try (var gz = new GZIPOutputStream(raw)) {
+            for (String[] row : rows) {
+                String[] r = new String[keep.size()];
+                for (int j = 0; j < r.length; j++) r[j] = keep.get(j) < row.length ? row[keep.get(j)] : "";
+                gz.write(IapReports.csv(Collections.singletonList(r)).getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
         }
-        out.raw = gzip(IapReports.csv(records).getBytes(StandardCharsets.UTF_8));
+        out.raw = raw.toByteArray();
         out.removed = removed;
     }
 
@@ -406,19 +441,8 @@ final class IapReconParser {
     static Parsed parse(String kind, byte[] body, ZoneId zone) {
         byte[] plain = plain(body);
         String text = text(plain);
-        List<String[]> rows;
-        if (isGoogle(kind)) {
-            rows = csv(text);
-        } else {
-            // 애플은 탭 구분이고 따옴표를 쓰지 않는다
-            rows = new ArrayList<>();
-            for (String l : text.replace("\r\n", "\n").split("\n", -1)) {
-                int end = l.length();
-                while (end > 0 && l.charAt(end - 1) == '\r') end--;
-                rows.add(l.substring(0, end).split("\t", -1));
-                if (rows.size() > maxLines + 2) throw tooManyLines();
-            }
-        }
+        // 애플은 탭 구분이고 따옴표를 쓰지 않는다
+        List<String[]> rows = isGoogle(kind) ? csv(text) : tsv(text);
         int first = -1;
         for (int i = 0; i < rows.size(); i++) {
             if (!blank(rows.get(i))) {

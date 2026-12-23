@@ -207,6 +207,32 @@ class ReconTest extends LedgerTestBase {
         }
     }
 
+    /** 한 줄은 500칸까지(머리 줄 포함), 줄 수 상한은 담기 전에 본다 */
+    @Test
+    void columnAndLineLimits() throws Exception {
+        for (String[] c : new String[][] {{IapReconParser.GOOGLE_SALES, ","}, {IapReconParser.APPLE_FINANCIAL, "\t"}}) {
+            String wide = "a" + c[1].repeat(500), most = "a" + c[1].repeat(499);
+            // 500칸은 지나가고 다음 검사(꼭 필요한 칸)에서 걸린다
+            var ok = assertThrows(IapApiException.class, () -> IapReconParser.parse(c[0], utf8(most + "\n" + most + "\n"), PT));
+            assertEquals("recon_missing_columns", ok.code(), c[0]);
+            for (String body : List.of(wide + "\n", "a\n" + wide + "\n", "a\n\"q\"" + c[1].repeat(500))) {
+                var e = assertThrows(IapApiException.class, () -> IapReconParser.parse(c[0], utf8(body), PT));
+                assertEquals("recon_too_large 칸이 너무 많아요(500칸까지)", e.code() + " " + e.getMessage(), c[0]);
+            }
+            int old = IapReconParser.maxLines;
+            IapReconParser.maxLines = 3;
+            try {
+                var e = assertThrows(IapApiException.class, () -> IapReconParser.parse(c[0], utf8("a\n".repeat(10)), PT));
+                assertEquals("recon_too_large 줄이 너무 많아요(3줄까지)", e.code() + " " + e.getMessage(), c[0]);
+            } finally {
+                IapReconParser.maxLines = old;
+            }
+        }
+        Resp r = upload("google_sales", "2031-04", "s.csv", utf8("a" + ",".repeat(500) + "\n"));
+        assertEquals("413 recon_too_large", r.status() + " " + errCode(r.body()));
+        assertEquals(0, count("SELECT count(*) FROM iap_recon_reports"));
+    }
+
     @Test
     void googleEarnings() throws Exception {
         at("2031-06-15 12:00");
