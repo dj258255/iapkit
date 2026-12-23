@@ -83,6 +83,8 @@ kit.Routes(mux)                         // 결제가 꺼져 있으면 아무것�
 kit.StartWorker(ctx)                    // 고루틴을 직접 띄워 1분마다 정기 대조한다(go를 붙이지 않는다, 한 번만 부른다). 결제가 꺼져 있으면 바로 돌아온다
 ```
 
+운영자 경로의 바꾸는 요청(`GET`, `HEAD` 말고 모두)은 `Sec-Fetch-Site: cross-site`이면 `Kit.Admin`에 묻지 않고 거절한다. `Kit.Admin`이 쿠키로 확인하면 쿠키에 `SameSite`를 걸거나 CSRF 토큰을 함께 본다(이 헤더를 보내지 않는 옛 브라우저가 있다).
+
 책장한켠의 실제 연결: `server/internal/server/iap.go`(규칙·인증 연결), `server/internal/server/migrate.go`(`iapkit.Migrate`를 부른 다음 `seedIAPCatalog`를 부른다. 상품 시드는 `iap.go`)
 
 새 앱도 `iap_products`·`iap_plans`에 시드를 직접 넣어야 한다. `Migrate`는 테이블만 만들고 파는 상품은 넣지 않는다.
@@ -468,7 +470,7 @@ kit.AdminName = func(r *http.Request) string { return myAdminName(r) } // 마감
 
 설정이 틀리면(모르는 시간대 등) 장부를 적지 않고 `configProblems`와 경보에 남는다. 설정 없이 올려도 장부는 UTC로 적힌다(부가세·수수료 없이).
 
-`Kit.AdminName`이 이름을 주면 검토는 마감한 사람과 다른 사람만 할 수 있다. 이름이 없거나 빈 값이거나 예약된 `admin`이면 모두 `admin`으로 적혀 같은 사람인지 알 수 없고, 검토 응답의 `separationChecked`가 false다.
+`Kit.AdminName`이 이름을 주면 검토는 마감한 사람과 다른 사람만 할 수 있다. 이름이 없거나 빈 값이거나 예약된 `admin`이면 모두 `admin`으로 적혀 같은 사람인지 알 수 없다. 마감이나 검토 가운데 한쪽이라도 이름이 없으면 검토 응답의 `separationChecked`가 false다.
 
 ### 월 마감 절차
 
