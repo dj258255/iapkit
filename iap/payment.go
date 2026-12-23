@@ -28,9 +28,12 @@ const (
 // Payment는 공급자에 다시 물어 받은 결제 한 건이다. 앱이나 웹훅 본문이 보낸 값은 담지 않는다.
 // 금액은 모두 그 통화의 최소 단위 정수다(원, 센트). 공급자 단위와의 변환은 각 구현이 한다.
 type Payment struct {
-	Route         Route
-	ProviderKey   string // 공급자 결제 키(토스 paymentKey). 원장의 transaction_id가 된다
-	OrderID       string // 서버가 만든 주문 번호
+	Route       Route
+	ProviderKey string // 공급자 결제 키(토스 paymentKey). 원장의 transaction_id가 된다
+	OrderID     string // 서버가 만든 주문 번호
+	// Env는 이 결제가 실제로 시험 결제인지다. 키 하나로 시험·실연동 결제를 모두 조회하는 공급자(PortOne)가 채운다.
+	// 비면 공급자 설정(PaymentProvider.Env)과 같다고 본다. 주문의 환경과 다르면 지급하지 않는다
+	Env           Env
 	State         PayState
 	ProviderState string // 공급자의 원래 상태 글자(DONE 등). 판단에 쓰지 않는다
 	Method        string // 결제 수단(공급자 글자 그대로. 토스: 카드, 가상계좌 …)

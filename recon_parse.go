@@ -45,6 +45,11 @@ var (
 	iapReconMaxLines       = 1_000_000 // 줄 수
 )
 
+// 한 줄의 칸 수 상한. 실제 보고서는 수십 칸이다. 없으면 빈 칸만 늘어놓은 작은 압축 파일이 메모리를 크게 쓴다
+const iapReconMaxCols = 500
+
+var errReconCols = apiError{413, "recon_too_large", fmt.Sprintf("칸이 너무 많아요(%d칸까지)", iapReconMaxCols)}
+
 // 보고서 종류
 const (
 	reconGoogleEarnings = "google_earnings"
@@ -408,6 +413,12 @@ func iapParseReport(kind string, body []byte, loc *time.Location) (iapReconParse
 	}
 	var rows [][]string
 	if reconIsGoogle(kind) {
+		// 한 줄을 다 나누기 전에 거른다. 따옴표 안의 쉼표가 있을 수 있어 넉넉히 본다(정확한 칸 수는 아래에서)
+		for l := range strings.Lines(text) {
+			if strings.Count(l, ",") > 20*iapReconMaxCols {
+				return out, errReconCols
+			}
+		}
 		cr := csv.NewReader(strings.NewReader(text))
 		cr.FieldsPerRecord = -1
 		cr.LazyQuotes = true
@@ -420,6 +431,9 @@ func iapParseReport(kind string, body []byte, loc *time.Location) (iapReconParse
 			if err != nil {
 				return out, errReconFile("CSV를 읽을 수 없어요: %v", err)
 			}
+			if len(row) > iapReconMaxCols {
+				return out, errReconCols
+			}
 			rows = append(rows, row)
 			if len(rows) > iapReconMaxLines+1 {
 				return out, apiError{413, "recon_too_large", fmt.Sprintf("줄이 너무 많아요(%d줄까지)", iapReconMaxLines)}
@@ -427,8 +441,11 @@ func iapParseReport(kind string, body []byte, loc *time.Location) (iapReconParse
 		}
 	} else {
 		// 애플은 탭 구분이고 따옴표를 쓰지 않는다(상품 이름에 따옴표가 들어가도 그대로 둔다)
-		for _, l := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		for l := range strings.SplitSeq(text, "\n") {
 			l = strings.TrimRight(l, "\r")
+			if strings.Count(l, "\t") >= iapReconMaxCols {
+				return out, errReconCols
+			}
 			rows = append(rows, strings.Split(l, "\t"))
 			if len(rows) > iapReconMaxLines+2 {
 				return out, apiError{413, "recon_too_large", fmt.Sprintf("줄이 너무 많아요(%d줄까지)", iapReconMaxLines)}
