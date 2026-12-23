@@ -5,8 +5,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Timestamp;
-import java.time.Instant;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -28,7 +26,8 @@ final class IapOutlet {
     }
 
     /** 상태 줄 */
-    record State(String cursor, int attempts, Instant nextAt) {}
+    /** waiting: 다시 보낼 시각(next_at) 전인지. 시각 비교는 DB 시계로 한다(서버와 DB의 시계가 어긋나도 같게) */
+    record State(String cursor, int attempts, boolean waiting) {}
 
     /**
      * 한 바퀴의 앞부분이 잡은 것. 닫으면 잠금을 풀고 연결을 돌려준다.
@@ -97,7 +96,7 @@ final class IapOutlet {
             }
             lease = new Lease(c, name);
             lease.state = load(c, name);
-            if (Instant.now().isBefore(lease.state.nextAt())) {
+            if (lease.state.waiting()) {
                 lease.close();
                 return null;
             }
@@ -124,21 +123,20 @@ final class IapOutlet {
 
     /** 상태 줄을 읽는다. 처음 켠 출구는 지금 끝에서 시작한다(지난 30일을 한꺼번에 보내지 않는다). 받는 쪽은 처음 붙을 때 권한을 한 번 모두 읽어 둔다 */
     static State load(Connection c, String name) throws SQLException {
-        try (PreparedStatement ps = c.prepareStatement("SELECT cursor, attempts, next_at FROM iap_webhook_state WHERE name=?")) {
+        try (PreparedStatement ps = c.prepareStatement("SELECT cursor, attempts, next_at > now() FROM iap_webhook_state WHERE name=?")) {
             ps.setString(1, name);
             try (ResultSet rs = ps.executeQuery()) {
-                if (rs.next()) return new State(rs.getString(1), rs.getInt(2), rs.getTimestamp(3).toInstant());
+                if (rs.next()) return new State(rs.getString(1), rs.getInt(2), rs.getBoolean(3));
             }
         }
         String tail = IapEvents.tail(c);
         try (PreparedStatement ps = c.prepareStatement("INSERT INTO iap_webhook_state(name, cursor) VALUES (?,?)"
-                + " ON CONFLICT (name) DO UPDATE SET name=EXCLUDED.name RETURNING cursor, attempts, next_at")) {
+                + " ON CONFLICT (name) DO UPDATE SET name=EXCLUDED.name RETURNING cursor, attempts, next_at > now()")) {
             ps.setString(1, name);
             ps.setString(2, tail);
             try (ResultSet rs = ps.executeQuery()) {
                 rs.next();
-                Timestamp t = rs.getTimestamp(3);
-                return new State(rs.getString(1), rs.getInt(2), t.toInstant());
+                return new State(rs.getString(1), rs.getInt(2), rs.getBoolean(3));
             }
         }
     }

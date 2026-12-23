@@ -196,6 +196,31 @@ class WebhookTest extends EventsTestBase {
         assertEquals(0, down.status);
     }
 
+    // 헤더만 보내고 본문을 멈추는 받는 쪽에 매이지 않는다: 마감 안에 실패로 끝나고 다음 시도가 잡힌다
+    @Test
+    void stalledBodyHitsDeadline() throws Exception {
+        Env e = env(0);
+        e.hooks().timeout = Duration.ofMillis(700);
+        e.hooks().retry = List.of(Duration.ofHours(1));
+        long user = newUser();
+        grantEvents(user, 1);
+        e.rc().answer(200);
+        e.rc().stallBody(true);
+        long t0 = System.nanoTime();
+        eventually("첫 실패", () -> {
+            try {
+                e.hooks().round(e.w());
+            } catch (Exception ex) {
+                throw new AssertionError(ex);
+            }
+            return stateInt("attempts", e.w().name()) == 1;
+        });
+        assertTrue(Duration.ofNanos(System.nanoTime() - t0).toSeconds() < 15, "마감 없이 기다림");
+        assertEquals("timeout", jdbc.queryForObject("SELECT last_error FROM iap_webhook_state WHERE name=?", String.class, e.w().name()));
+        assertEquals(1, count("SELECT count(*) FROM iap_webhook_state WHERE name=? AND next_at > now() + interval '30 minutes'", e.w().name()));
+        e.rc().stallBody(false);
+    }
+
     // 서버 여러 대가 동시에 돌아도 받는 곳마다 한 대만 보낸다: 각 이벤트가 정확히 한 번 간다
     @Test
     void oneSender() throws Exception {

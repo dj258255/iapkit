@@ -194,19 +194,20 @@ public class IapWebhooks {
         } catch (IllegalArgumentException e) {
             throw new SendException(0, e.getMessage());
         }
-        HttpResponse<java.io.InputStream> resp;
+        // 본문은 쓰지 않는다. 헤더만 보내고 본문을 천천히 흘리는 받는 쪽에 매이지 않게, 교환 전체에 마감 시각 하나를 둔다
+        java.util.concurrent.CompletableFuture<HttpResponse<Void>> fut = http.sendAsync(req, HttpResponse.BodyHandlers.discarding());
+        HttpResponse<Void> resp;
         try {
-            resp = http.send(req, HttpResponse.BodyHandlers.ofInputStream());
-        } catch (java.io.IOException e) {
-            throw new SendException(0, e.toString());
+            resp = fut.get(timeout.toMillis(), java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            fut.cancel(true);
+            throw new SendException(0, "timeout");
+        } catch (java.util.concurrent.ExecutionException e) {
+            throw new SendException(0, String.valueOf(e.getCause()));
         } catch (InterruptedException e) {
+            fut.cancel(true);
             Thread.currentThread().interrupt();
             throw new SendException(0, "interrupted");
-        }
-        try (java.io.InputStream in = resp.body()) {
-            in.readNBytes(64 << 10);
-        } catch (java.io.IOException ignored) {
-            // 본문은 버린다
         }
         if (resp.statusCode() < 200 || resp.statusCode() > 299) throw new SendException(resp.statusCode(), "HTTP " + resp.statusCode());
         return resp.statusCode();

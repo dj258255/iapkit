@@ -21,6 +21,7 @@ final class WebhookReceiver {
     private final List<String> problems = new ArrayList<>();
     private int fail;
     private int status = 204;
+    private volatile boolean stall;
 
     private WebhookReceiver(HttpServer server, String secret) {
         this.server = server;
@@ -54,6 +55,9 @@ final class WebhookReceiver {
     void stop() { server.stop(0); }
 
     synchronized void failNext(int n) { fail = n; }
+
+    /** true면 헤더를 보내고 본문을 끝내지 않은 채 멈춘다 */
+    void stallBody(boolean v) { stall = v; }
 
     synchronized void answer(int code) { status = code; }
 
@@ -92,6 +96,18 @@ final class WebhookReceiver {
                 code = status;
                 if (p != null) got.add(new Got(id, p.path("data").path("userId").asText(), p.path("data").path("reason").asText(), new String(body, StandardCharsets.UTF_8)));
             }
+        }
+        if (stall) {
+            ex.sendResponseHeaders(code, 1000); // 1000바이트를 약속하고 보내지 않는다
+            ex.getResponseBody().write('x');
+            ex.getResponseBody().flush();
+            try {
+                Thread.sleep(20_000);
+            } catch (InterruptedException ignored) {
+                // 시험이 끝남
+            }
+            ex.close();
+            return;
         }
         ex.sendResponseHeaders(code, -1);
         ex.close();

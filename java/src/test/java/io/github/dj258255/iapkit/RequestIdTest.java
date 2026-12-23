@@ -129,4 +129,27 @@ class RequestIdTest extends EventsTestBase {
         assertEquals("app-tx-1", got.get(Long.toString(tagged)));
         assertEquals("", got.get(Long.toString(plain)));
     }
+
+    // 운영자 지급과 회수도 요청 ID를 싣는다(Go판 TestRequestIDOnGrantAndRevoke)
+    @Test
+    void requestIdOnGrantAndRevoke() throws Exception {
+        String tail = eventTail();
+        tokenOf("7"); // 사용자 줄을 만든다
+        var g = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/admin/iap/users/7/grants").header("X-Admin", "1")
+                .header(IapRequestId.HEADER, "ops-grant").contentType("application/json")
+                .content(json.writeValueAsBytes(Map.of("entitlement", "pro", "reason", "시험")))).andReturn().getResponse();
+        assertEquals(201, g.getStatus(), g.getContentAsString());
+        long gid = ((Number) ((Map<?, ?>) json.readValue(g.getContentAsString(), Map.class).get("grant")).get("id")).longValue();
+        var r = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/admin/iap/grants/" + gid + "/revoke").header("X-Admin", "1")
+                .header(IapRequestId.HEADER, "ops-revoke")).andReturn().getResponse();
+        assertEquals(200, r.getStatus());
+        Map<String, String> got = new HashMap<>();
+        eventually("지급·회수 이벤트", () -> {
+            got.clear();
+            for (var ev : pullAll(tail, null)) if (ev.userId().equals("7")) got.put(ev.reason(), ev.requestId());
+            return got.containsKey("grant") && got.containsKey("grant_revoke");
+        });
+        assertEquals("ops-grant", got.get("grant"));
+        assertEquals("ops-revoke", got.get("grant_revoke"));
+    }
 }
