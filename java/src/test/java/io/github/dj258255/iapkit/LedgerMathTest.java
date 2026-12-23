@@ -164,4 +164,82 @@ class LedgerMathTest {
     void zoneIsNotFixedOffset() {
         assertEquals(ZoneId.of("Asia/Seoul"), IapLedgerConfig.of(acc().timezone("Asia/Seoul").build()).zone);
     }
+
+    private static Instant kst(String v) { return java.time.LocalDateTime.parse(v.replace(' ', 'T')).atZone(ZoneId.of("Asia/Seoul")).toInstant(); }
+
+    private static Map<String, Long> sched(IapLedgerConfig cfg, String start, String end, long n, String currency) {
+        Map<String, Long> out = new LinkedHashMap<>();
+        for (var e : cfg.schedule(kst(start), kst(end), n, 0, currency, null, null).entries()) out.put(e.month().toString().substring(0, 7), e.amount());
+        assertEquals(n, out.values().stream().mapToLong(Long::longValue).sum(), start + "~" + end);
+        return out;
+    }
+
+    private static List<Long> amounts(IapLedgerConfig.Schedule s) { return s.entries().stream().map(IapLedgerConfig.RecogEntry::amount).toList(); }
+
+    @Test
+    void recognitionScheduleByDays() {
+        IapLedgerConfig cfg = IapLedgerConfig.of(acc().timezone("Asia/Seoul").build());
+        assertEquals(Map.of("2031-02", 28_000_000L, "2031-03", 31_000_000L), sched(cfg, "2031-02-01 00:00", "2031-04-01 00:00", 59_000_000, "KRW"));
+        assertEquals(Map.of("2032-02", 29_000_000L, "2032-03", 31_000_000L), sched(cfg, "2032-02-01 09:00", "2032-04-01 09:00", 60_000_000, "KRW"));
+        assertEquals(Map.of("2031-01", 357_000L, "2031-02", 9_643_000L), sched(cfg, "2031-01-31 10:00", "2031-02-28 10:00", 10_000_000, "KRW"));
+        assertEquals(1_000_000L, sched(cfg, "2031-01-31 23:30", "2031-02-28 23:30", 28_000_000, "KRW").get("2031-01"));
+        assertEquals(Map.of("2031-01", 7_320L, "2031-02", 2_670L), sched(cfg, "2031-01-10 00:00", "2031-02-09 00:00", 9_990, "USD"));
+        assertEquals(Map.of("2031-05", 5_000_000L), sched(cfg, "2031-05-03 10:00", "2031-05-03 18:00", 5_000_000, "KRW"));
+        LocalDate feb = LocalDate.parse("2031-02-01");
+        assertEquals(List.of(19_000_000L), amounts(cfg.schedule(kst("2031-01-01 00:00"), kst("2031-03-01 00:00"), 59_000_000, 40_000_000, "KRW", feb, null)));
+        assertEquals(List.of(19_000_000L), amounts(cfg.schedule(kst("2031-01-01 00:00"), kst("2031-04-01 00:00"), 90_000_000, 40_000_000, "KRW", feb,
+                Instant.parse("2031-02-28T15:00:00Z"))));
+        assertEquals(List.of(-5_000_000L), amounts(cfg.schedule(kst("2031-01-01 00:00"), kst("2031-01-21 00:00"), 20_000_000, 25_000_000, "KRW", feb, null)));
+    }
+
+    /** 인식 합은 정확히 N, 누적액은 날짜 비례에서 최소 단위 하나 안쪽, 끊어 이어 계산해도 같다 */
+    @Test
+    void recognitionProperty() {
+        var rng = new java.util.Random(20261212);
+        String[] currencies = {"KRW", "USD", "BHD", "JPY"};
+        for (String tz : List.of("Asia/Seoul", "UTC", "America/Los_Angeles")) {
+            IapLedgerConfig cfg = IapLedgerConfig.of(acc().timezone(tz).build());
+            for (int i = 0; i < 3000; i++) {
+                ZonedDateTime start = ZonedDateTime.of(2024, 1, 1, 0, 0, 0, 0, cfg.zone).plusSeconds(rng.nextLong(7L * 365 * 86400));
+                ZonedDateTime end = switch (rng.nextInt(4)) {
+                    case 0 -> start.plusMonths(1);
+                    case 1 -> start.plusMonths(12);
+                    case 2 -> start.plusSeconds(rng.nextLong(400L * 86400));
+                    default -> start.plusMonths(1 + rng.nextInt(3)).plusHours(rng.nextInt(120));
+                };
+                String cur = currencies[rng.nextInt(4)];
+                long n = 1 + rng.nextLong(1_000_000_000L);
+                if (rng.nextInt(10) == 0) n = IapLedgerConfig.MAX_PRICE;
+                String at = tz + " " + start + "~" + end + " " + cur + " n=" + n;
+                var s = cfg.schedule(start.toInstant(), end.toInstant(), n, 0, cur, null, null);
+                long unit = IapLedgerConfig.currencyUnit(cur), sum = 0;
+                LocalDate prev = null;
+                for (var e : s.entries()) {
+                    assertTrue(e.amount() >= 0, at);
+                    assertTrue(prev == null || e.month().isAfter(prev), at);
+                    prev = e.month();
+                    sum += e.amount();
+                    if (s.days() > 0 && e.through() < s.days()) {
+                        long exact = java.math.BigInteger.valueOf(n).multiply(java.math.BigInteger.valueOf(e.through()))
+                                .divide(java.math.BigInteger.valueOf(s.days())).longValueExact();
+                        assertTrue(sum <= exact && exact - sum < unit, at);
+                    }
+                }
+                assertEquals(n, sum, at);
+                if (s.days() > 0 && !s.entries().isEmpty()) {
+                    LocalDate last = cfg.civil(end.toInstant()).minusDays(1).withDayOfMonth(1);
+                    assertTrue(!s.entries().get(s.entries().size() - 1).month().isAfter(last)
+                            && !s.entries().get(0).month().isBefore(cfg.period(start.toInstant())), at);
+                }
+                if (s.entries().size() < 2) continue;
+                int k = 1 + rng.nextInt(s.entries().size() - 1);
+                var head = cfg.schedule(start.toInstant(), end.toInstant(), n, 0, cur, null, cfg.monthEnd(s.entries().get(k - 1).month())).entries();
+                long posted = head.stream().mapToLong(IapLedgerConfig.RecogEntry::amount).sum();
+                var tail = cfg.schedule(start.toInstant(), end.toInstant(), n, posted, cur, head.get(head.size() - 1).month().plusMonths(1), null).entries();
+                var joined = new java.util.ArrayList<>(head);
+                joined.addAll(tail);
+                assertEquals(s.entries(), joined, at);
+            }
+        }
+    }
 }

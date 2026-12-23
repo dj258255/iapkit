@@ -186,8 +186,9 @@ public class IapAutoConfiguration {
 
     @Bean
     @ConditionalOnWebApplication
-    IapLedgerAdminController iapLedgerAdminController(IapBooks books, IapBooksJob job, ObjectProvider<IapAdminCheck> admin) {
-        return new IapLedgerAdminController(books, job, admin.getIfAvailable());
+    IapLedgerAdminController iapLedgerAdminController(IapBooks books, IapBooksJob job, ObjectProvider<IapAdminCheck> admin,
+                                                     ObjectProvider<IapAdminName> names, ObjectMapper json) {
+        return new IapLedgerAdminController(books, job, admin.getIfAvailable(), names.getIfAvailable(), json);
     }
 
     @Bean

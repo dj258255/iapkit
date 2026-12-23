@@ -54,6 +54,21 @@ final class IapSql {
         return n == null ? 0 : n;
     }
 
+    /** 쿼리 결과를 칸 이름 그대로의 맵으로. 줄이 없으면 빈 목록이다. 시각은 UTC 초 단위 문자열이다 */
+    List<java.util.Map<String, Object>> rows(String sql, Object... args) {
+        return query(sql, (rs, i) -> {
+            java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+            var md = rs.getMetaData();
+            for (int c = 1; c <= md.getColumnCount(); c++) {
+                Object v = rs.getObject(c);
+                if (v instanceof java.sql.Timestamp t) v = IapLedger.stamp(t.toInstant());
+                else if (v instanceof OffsetDateTime t) v = IapLedger.stamp(t.toInstant());
+                m.put(md.getColumnLabel(c), v);
+            }
+            return m;
+        }, args);
+    }
+
     static Instant instant(java.sql.ResultSet rs, int col) throws SQLException {
         OffsetDateTime t = rs.getObject(col, OffsetDateTime.class);
         return t == null ? null : t.toInstant();

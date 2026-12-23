@@ -32,6 +32,9 @@ abstract class LedgerTestBase extends IapTestBase {
 
         @Bean
         IapAdminCheck adminCheck() { return req -> "1".equals(req.getHeader("X-Admin")); }
+
+        @Bean
+        IapAdminName adminName() { return req -> req.getHeader("X-Admin-Name"); }
     }
 
     static IapAccounting.Builder seoul() { return IapAccounting.builder().timezone("Asia/Seoul").vatRate("KR", 1000); }
@@ -54,6 +57,7 @@ abstract class LedgerTestBase extends IapTestBase {
         // 장부는 덧붙이기만 되므로 시험에서만 트리거를 잠깐 끄고 비운다
         for (String t : BOOKS_TABLES.split(", ")) jdbc.execute("ALTER TABLE " + t + " DISABLE TRIGGER USER");
         jdbc.execute("TRUNCATE " + BOOKS_TABLES + " RESTART IDENTITY CASCADE");
+        jdbc.execute("DELETE FROM iap_extensions");
         for (String t : BOOKS_TABLES.split(", ")) jdbc.execute("ALTER TABLE " + t + " ENABLE TRIGGER USER");
         books.config = IapLedgerConfig.of(seoul().build());
         books.clock = Instant::now;
@@ -124,6 +128,31 @@ abstract class LedgerTestBase extends IapTestBase {
     }
 
     void unrevoke(String txn) { jdbc.update("UPDATE iap_purchases SET state='paid', revoked_at=NULL, updated_at=now() WHERE transaction_id=?", txn); }
+
+    /** 구독 줄을 넣거나 고친다(애플). grace가 있으면 유예 중이다 */
+    void sub(String original, String product, String expires, String grace, String latest) {
+        jdbc.update("""
+                INSERT INTO iap_subscriptions(route, original_id, user_id, product_id, plan_id, env, state, expires_at, grace_until, auto_renew, latest_transaction_id)
+                VALUES('apple', ?, ?, ?, '', 'production', 'paid', ?, ?, true, nullif(?, ''))
+                ON CONFLICT (route, original_id) DO UPDATE SET expires_at=EXCLUDED.expires_at, grace_until=EXCLUDED.grace_until, latest_transaction_id=EXCLUDED.latest_transaction_id""",
+                original, user, product, odt(kst(expires)), odt(grace == null ? null : kst(grace)), latest);
+    }
+
+    /** 상품의 요금제 주기(month, year)를 등록한다 */
+    void plan(String product, String period) {
+        jdbc.update("INSERT INTO iap_products(route, product_id, kind, entitlement, units) VALUES('apple', ?, 'subscription', 'plus', NULL) ON CONFLICT DO NOTHING", product);
+        jdbc.update("INSERT INTO iap_plans(route, product_id, plan_id, period) VALUES('apple', ?, '', ?) ON CONFLICT (route, product_id, plan_id) DO UPDATE SET period=EXCLUDED.period",
+                product, period);
+    }
+
+    /** 거래의 인식 분개를 인식한 달(서울)마다 금액으로 */
+    Map<String, Long> recog(String txn) {
+        Map<String, Long> out = new LinkedHashMap<>();
+        jdbc.query("SELECT to_char(j.occurred_at AT TIME ZONE 'Asia/Seoul', 'YYYY-MM'), sum(l.debit_milli - l.credit_milli)::bigint"
+                        + " FROM iap_journal j JOIN iap_journal_lines l ON l.journal_id=j.id WHERE j.transaction_id=? AND j.kind='recognition' AND l.account='deferred_revenue' GROUP BY 1",
+                rs -> { out.put(rs.getString(1), rs.getLong(2)); }, txn);
+        return out;
+    }
 
     void at(String kst) {
         Instant t = kst(kst);
