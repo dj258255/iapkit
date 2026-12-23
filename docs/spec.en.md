@@ -878,7 +878,7 @@ A notice is written once, "at the moment the state changes". Read the previous v
 
 - Times are written as UTC RFC 3339 at second precision (`2026-12-10T01:02:03Z`). They must match the SQL-side format (`YYYY-MM-DD"T"HH24:MI:SS"Z"`) so that the same event collapses into one row
 - A refund is written by `iapRevokePurchase` in the same SQL statement as the state change. If a refund of the same subscription was already announced within a day, it is not written
-- `params`: common `route`, `productId`, `kind`. For subscriptions `expiresAt`; for one-time products `units` and `target`. For the refund notice of a transaction that was not granted because the target was unknown, `opened: false`. No amounts are included
+- `params`: common `route`, `productId`, `kind`. For subscriptions `expiresAt`; for one-time products `units` and `target`. `purchase_done` also has the payment time `purchasedAt` (absent when the order lookup of a Google subscription fails; the app then uses `createdAt`). For the refund notice of a transaction that was not granted because the target was unknown, `opened: false`. No amounts are included
 
 Basis: `notices.go`, `store.go` (`iapRevokePurchase`)
 
