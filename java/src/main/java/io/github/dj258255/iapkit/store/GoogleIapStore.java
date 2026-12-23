@@ -23,7 +23,7 @@ import org.slf4j.LoggerFactory;
  * <p>실제 구글 서버로 시험하지 못했다. 문서로 확정하지 못한 호출은 "확인 필요" 주석으로 표시했다.
  * 한도(429, 또는 403의 한도 사유)는 {@link StoreException.Type#RATE_LIMITED}로 올린다.
  */
-public class GoogleIapStore implements IapStore, IapNoticeParser, IapRefunder, IapVoidedLister {
+public class GoogleIapStore implements IapStore, IapNoticeParser, IapRefunder, IapVoidedLister, IapExtender {
     private static final Logger log = LoggerFactory.getLogger(GoogleIapStore.class);
     private static final String ACKNOWLEDGED = "ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED";
 
@@ -330,6 +330,28 @@ public class GoogleIapStore implements IapStore, IapNoticeParser, IapRefunder, I
             StoreException limited = rateLimit("refund", e);
             if (limited != null) throw limited;
             throw new StoreException(StoreException.Type.UNAVAILABLE, "google refund " + orderId + " failed: " + e.getClass().getSimpleName(), e);
+        }
+    }
+
+    /**
+     * 구독의 다음 결제일을 days일 미룬다(Go판 Google.Extend, subscriptionsv2.defer). originalId는 구매 토큰이다.
+     * 구독을 먼저 조회해 etag를 받는다. 그사이 구독이 바뀌면 구글이 거절하므로, 옛 상태를 보고 미루는 일이 없다.
+     * 같은 요청을 두 번 보내면 두 번 미뤄진다(구글은 요청을 가리는 값이 없다). 부르는 쪽이 한 번만 부른다. requestId는 쓰지 않는다.
+     * 확인 필요: 라이선스 테스터 구독에 defer가 되는지는 실제 호출로 보지 못했다.
+     */
+    @Override
+    public void extend(String originalId, int days, String requestId) {
+        if (days < 1 || days > MAX_DAYS) throw new IllegalArgumentException("google extend: days must be 1~" + MAX_DAYS);
+        try {
+            SubscriptionPurchaseV2 sub = api.purchases().subscriptionsv2().get(packageName, originalId).execute();
+            if (sub.getEtag() == null || sub.getEtag().isEmpty()) {
+                throw new StoreException(StoreException.Type.UNAVAILABLE, "google extend: 구독에 etag가 없다(연장할 수 없는 구독)");
+            }
+            var req = new com.google.api.services.androidpublisher.model.DeferSubscriptionPurchaseRequest().setDeferralContext(
+                    new com.google.api.services.androidpublisher.model.DeferralContext().setEtag(sub.getEtag()).setDeferDuration(days * 24L * 60 * 60 + "s"));
+            api.purchases().subscriptionsv2().defer(packageName, originalId, req).execute();
+        } catch (IOException e) {
+            throw fail("extend", e);
         }
     }
 
