@@ -44,15 +44,21 @@ public class IapAdminController {
     private final IapService svc;
     private final IapNotifications notifications;
     private final IapAdminCheck admin;
+    private final IapAdminName names;
+    private final IapBooks books;
+    private final IapBooksJob job;
 
-    IapAdminController(IapService svc, IapNotifications notifications, IapAdminCheck admin) {
+    IapAdminController(IapService svc, IapNotifications notifications, IapAdminCheck admin, IapAdminName names, IapBooks books, IapBooksJob job) {
         this.svc = svc;
         this.notifications = notifications;
         this.admin = admin;
+        this.names = names;
+        this.books = books;
+        this.job = job;
     }
 
     private void require(HttpServletRequest req) {
-        if (admin == null || !admin.isAdmin(req)) throw svc.keyed(404, "not_found", "not_found");
+        if (!IapAdminGate.allowed(admin, req)) throw svc.keyed(404, "not_found", "not_found");
     }
 
     private static ResponseEntity<Object> ok(Object body) {
@@ -88,6 +94,12 @@ public class IapAdminController {
             counts.put((String) r.get("kind"), r.get("n"));
         }
         out.put("notices30Days", counts);
+        // 장부 건강(GET /admin/iap/ledger/health와 같다). 모듈이 없거나 점검이 실패해도 통계는 준다
+        try {
+            if (books.moduleOn()) out.put("ledger", job.check());
+        } catch (RuntimeException e) {
+            log.warn("iap ledger check failed: {}", IapJournal.safeMessage(e));
+        }
         return ok(out);
     }
 
@@ -260,8 +272,6 @@ public class IapAdminController {
     /** 기한은 10년 안. 더 길게 주려면 기한 없음(null)으로 준다 */
     static final int GRANT_MAX_YEARS = 10;
     static final int GRANT_LIST_MAX = 500;
-    /** 운영자 이름을 받는 길은 Java판에 아직 없다(Go판 Kit.AdminName). 늘 이 이름으로 적는다 */
-    static final String GRANT_ADMIN_NAME = "admin";
     // Go의 time.RFC3339 모양만 받는다(자바 파서는 초를 빼도 받아서 먼저 모양을 본다)
     private static final Pattern RFC3339 = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$");
 
@@ -316,6 +326,7 @@ public class IapAdminController {
         }
         final String ent = entitlement, why = reason;
         final OffsetDateTime until = expires;
+        final String who = IapAdminName.resolve(names, req).name();
         long[] ids = new long[1];
         List<Long> replaced = new java.util.ArrayList<>();
         svc.inTx(() -> {
@@ -325,9 +336,9 @@ public class IapAdminController {
             // 유저 줄을 잠근다: 같은 사람에게 두 운영자가 동시에 주어도 유효한 지급이 하나만 남는다. 없는 사용자면 404
             svc.ledger.lockUser(user);
             replaced.addAll(svc.ledger.jdbc.queryForList("UPDATE iap_grants g SET revoked_at=now(), revoked_by=? WHERE g.user_id=? AND g.entitlement=? AND "
-                    + GRANT_ACTIVE + " RETURNING g.id", Long.class, GRANT_ADMIN_NAME, user, ent));
+                    + GRANT_ACTIVE + " RETURNING g.id", Long.class, who, user, ent));
             ids[0] = svc.ledger.jdbc.queryForObject("INSERT INTO iap_grants(user_id, entitlement, expires_at, reason, granted_by) VALUES(?,?,?,?,?) RETURNING id",
-                    Long.class, user, ent, until, why, GRANT_ADMIN_NAME);
+                    Long.class, user, ent, until, why, who);
             return null;
         });
         Map<String, Object> out = new LinkedHashMap<>();
@@ -341,7 +352,8 @@ public class IapAdminController {
     ResponseEntity<Object> revokeGrant(HttpServletRequest req, @PathVariable("id") String id) {
         require(req);
         long gid = parseId(id);
-        Integer n = svc.inTx(() -> svc.ledger.jdbc.update("UPDATE iap_grants SET revoked_at=now(), revoked_by=? WHERE id=? AND revoked_at IS NULL", GRANT_ADMIN_NAME, gid));
+        String who = IapAdminName.resolve(names, req).name();
+        Integer n = svc.inTx(() -> svc.ledger.jdbc.update("UPDATE iap_grants SET revoked_at=now(), revoked_by=? WHERE id=? AND revoked_at IS NULL", who, gid));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("grant", grantRow(gid)); // 없는 번호면 404
         if (n == 0) out.put("already", true);

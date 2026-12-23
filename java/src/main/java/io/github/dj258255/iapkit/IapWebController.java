@@ -27,17 +27,19 @@ public class IapWebController {
     /** 본문 읽기(크기 제한)와 로그인 사용자 확인을 함께 쓴다 */
     private final IapController base;
     private final IapAdminCheck admin;
+    private final IapAdminName names;
 
-    IapWebController(IapService svc, IapWeb web, IapController base, IapAdminCheck admin) {
+    IapWebController(IapService svc, IapWeb web, IapController base, IapAdminCheck admin, IapAdminName names) {
         this.svc = svc;
         this.web = web;
         this.base = base;
         this.admin = admin;
+        this.names = names;
     }
 
     private IapApiException notFound() { return svc.keyed(404, "not_found", "not_found"); }
 
-    private boolean isAdmin(HttpServletRequest req) { return admin != null && admin.isAdmin(req); }
+    private boolean isAdmin(HttpServletRequest req) { return IapAdminGate.allowed(admin, req); }
 
     private void on(HttpServletRequest req) {
         if (web.providers.isEmpty()) throw notFound();
@@ -199,7 +201,8 @@ public class IapWebController {
         CancelBody body = base.decode(req, CancelBody.class);
         String reason = body.reason() == null ? "" : body.reason().strip();
         if (reason.isEmpty() || reason.codePointCount(0, reason.length()) > IapWebPay.REASON_MAX || (body.amount() != null && body.amount() <= 0)) throw svc.bad();
-        web.pay.adminCancel(id, body.amount(), reason, "admin");
+        IapAdminName.Name who = IapAdminName.resolve(names, req);
+        web.pay.adminCancel(id, body.amount(), reason, who.named() ? "admin:" + who.name() : "admin");
         return reply(IapReply.ok(view(id)));
     }
 }

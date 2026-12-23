@@ -19,6 +19,7 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
    - `IapCatalog`: 파는 상품(구독, 한 번 사는 상품, 요금제). 켤 때마다 `ON CONFLICT DO NOTHING`으로 없는 줄만 넣는다
    - `IapRules`: 대상·상한·문구. 없으면 대상 없는 앱(`IapRules.none()`)
    - `IapAdminCheck`: 운영자 확인(`HttpServletRequest` → boolean). 없으면 `/admin/iap/*`는 모두 404
+   - `IapAdminCheck`가 쿠키로 운영자를 확인하면 쿠키의 `SameSite`나 CSRF 토큰이 여전히 필요하다. 키트는 `Sec-Fetch-Site: cross-site`인 `/admin/iap/*`의 GET·HEAD 아닌 요청만 404로 거절한다(헤더 없는 요청은 지나간다)
 5. 스토어: 아래 설정으로 실제 스토어를 켜거나, 앱이 `IapStore` 빈을 직접 준다(시험은 `FakeIapStore`)
 
 ```java
@@ -64,7 +65,7 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 
 `GET /iap/me`, `GET /iap/purchases`, `POST /iap/intent`, `POST /iap/intent/release`, `POST /iap/purchases`, `GET /iap/notices`, `POST /iap/notices/read`, `POST /iap/notifications/apple`, `POST /iap/notifications/google`
 
-운영자 경로(`IapAdminCheck`가 true일 때만, 아니면 404): `GET /admin/iap/stats`, `GET /admin/iap/users/{id}`, `GET /admin/iap/lookup?order=`, `GET /admin/iap/monthly?month=YYYY-MM[&env=sandbox]`, `POST /admin/iap/purchases/{id}/resync`, `POST /admin/iap/extend?request=&days=[&user=][&dry=1]`(장애 보상으로 구독 기간 늘리기, `IapExtender`를 구현한 스토어만. 애플·구글 어댑터는 구현했지만 실제 호출은 시험하지 못했다), 운영자 지급 `POST /admin/iap/users/{id}/grants`, `POST /admin/iap/grants/{id}/revoke`, `GET /admin/iap/grants`(응답은 Go판과 같고 `GET /iap/me`에 `grants`가 실린다. `granted_by`는 늘 `admin`이다. 운영자 이름을 받는 길은 아직 없다). 거래 ID·구매 토큰은 응답에 내지 않는다.
+운영자 경로(`IapAdminCheck`가 true일 때만, 아니면 404): `GET /admin/iap/stats`, `GET /admin/iap/users/{id}`, `GET /admin/iap/lookup?order=`, `GET /admin/iap/monthly?month=YYYY-MM[&env=sandbox]`, `POST /admin/iap/purchases/{id}/resync`, `POST /admin/iap/extend?request=&days=[&user=][&dry=1]`(장애 보상으로 구독 기간 늘리기, `IapExtender`를 구현한 스토어만. 애플·구글 어댑터는 구현했지만 실제 호출은 시험하지 못했다), 운영자 지급 `POST /admin/iap/users/{id}/grants`, `POST /admin/iap/grants/{id}/revoke`, `GET /admin/iap/grants`(응답은 Go판과 같고 `GET /iap/me`에 `grants`가 실린다. `granted_by`·`revoked_by`는 `IapAdminName` 빈이 준 이름이고, 빈이 없거나 빈 값이면 `admin`이다). 거래 ID·구매 토큰은 응답에 내지 않는다.
 
 - 오류는 `{"error":{"code","message"}}`. 코드와 상태는 `docs/server.md`와 같다
 - 요청 본문은 1MiB까지. 넘으면 400(Go판의 `MaxBytesReader`와 같다). 구글 알림은 본문을 읽기 전에 인증부터 한다
@@ -86,7 +87,35 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 - 같은 DB에 Go판이 붙어도 되게 행 상태, 멱등 키, 잠금 이름, 빌링키 암호문 형식을 맞췄다
 - 카드 번호와 CVC는 받지 않는다. 결제 키, 빌링키, 공급자 응답 본문은 로그와 오류 문구에 싣지 않는다
 - 공급자: 토스(`TossPaymentProvider`)만 있다. PortOne, Stripe, PayPal, 나이스페이, KG이니시스, NHN KCP는 아직 Java판에 없다. 앱이 `io.github.dj258255.iapkit.pay`의 인터페이스를 구현한 빈을 주면 그 경로가 켜진다. 시험에는 `FakePaymentProvider`, `FakeBiller`, `FakeSubscriptionProvider`를 쓴다
-- PG 정산 대사와 외부 구매 보고(16.20, 16.21)는 없다
+- PG 정산 대사는 아래 장부 절의 `IapSettler` 빈으로 한다. 외부 구매 보고(16.20, 16.21)는 없다
+
+## 회계 장부와 정산 대사
+
+하는 일, 분개 예, 마감·대사 절차, 한계는 [`docs/server.md`의 장부 절](../docs/server.md#회계-장부와-정산-대사), 경로마다의 요청·응답은 [`docs/spec.md` 3.8](../docs/spec.md#38-운영자-경로선택)과 같다. 선택 모듈이라 `iapkit.modules=ledger`를 켠다.
+
+```java
+// 요율 값은 자리 표시다. 스토어 계약과 세무사 확인 뒤 넣는다
+@Bean IapAccounting accounting() {
+    return IapAccounting.builder()
+        .timezone("Asia/Seoul")          // 비우면 UTC
+        .vatRate("KR", 1000)             // 만분율
+        .fee("apple", new IapAccounting.StoreFee(appleFeeBP, null, appleOnNet, appleFeeVatBP))
+        .fee("google", new IapAccounting.StoreFee(googleFeeBP, null, googleOnNet, googleFeeVatBP))
+        .build();
+}
+@Bean IapAdminName adminName() { return req -> myAdminName(req); }   // 선택. 없으면 "admin"
+```
+
+| Go | Java |
+|---|---|
+| `WithAccounting(Accounting{…})` | `IapAccounting` 빈(`IapAccounting.builder()`). 빈이 없으면 UTC, 부가세·수수료 줄 없음 |
+| `Kit.AdminName` | `IapAdminName` 빈 |
+| `iap.Settler`(PG 정산 대사) | `IapSettler` 빈을 결제 경로마다 하나. PG 클라이언트는 앱이 만든다 |
+| 정기 대조의 7번째 단계 | 같다(`worker`가 켜져 있을 때) |
+
+- 경로: `/admin/iap/ledger/*`, `/admin/iap/recon/*`(`IapAdminCheck`가 true일 때만)
+- 시각은 초 단위 UTC로 낸다(Go판은 나노초까지 낼 수 있다)
+- PG 정산 대사는 `iap_payments`에 있는 줄과 맞춘다. `web` 모듈이 없으면 그 경로는 404다
 
 ## 지급 후 앱 쪽 처리: 원장을 읽는 `IapLedger`
 
@@ -123,7 +152,7 @@ tx.execute(st -> {
 ## Go판과 같은 것
 
 - 테이블: 저장소 맨 위 `migrations/*.sql`과 `modules.txt` 한 벌을 빌드가 리소스로 넣는다(복사하지 않는다). 번호만 `iapkit_schema_history`에 기록, `{{users}}` 치환, 트랜잭션 advisory lock(`iapkit.migrate`), 새 번호가 있으면 시작 거부
-- 선택 모듈(`spec.md` 6.1): 핵심 테이블은 늘 만들고 `iapkit.modules=ledger,events,web` 중 켠 것과 이미 깔린 것만 만든다. Java판이 쓰는 모듈은 `events`(트리거가 이벤트를 쌓고, 정기 작업이 만료·정리를 하고, 꺼내 가기·웹훅·출구가 읽는다)와 `web`(스토어 밖 결제)이다. `ledger` 테이블은 만들기만 하고 쓰지 않는다. 모듈이 없으면 그 정기 단계를 건너뛴다
+- 선택 모듈(`spec.md` 6.1): 핵심 테이블은 늘 만들고 `iapkit.modules=ledger,events,web` 중 켠 것과 이미 깔린 것만 만든다. Java판이 쓰는 모듈은 `events`(트리거가 이벤트를 쌓고, 정기 작업이 만료·정리를 하고, 꺼내 가기·웹훅·출구가 읽는다)와 `web`(스토어 밖 결제), `ledger`(회계 장부와 정산 대사)다. 모듈이 없으면 그 정기 단계를 건너뛴다
 - Go판이 적용한 DB에 Java판을, Java판이 적용한 DB에 Go판을 붙일 수 있게 만들었다(기록 모양이 같다는 것까지만 시험했다. Go 프로세스와 실제로 섞어 돌려 보지는 않았다)
 - 동시성: 사용자 줄 `FOR NO KEY UPDATE`, 구독 단위 `pg_advisory_xact_lock(hashtextextended(...))`(키 문자열도 Go와 같다), 유일 제약 + `ON CONFLICT DO NOTHING`, `lock_timeout 5s`/`statement_timeout 10s`/`idle_in_transaction_session_timeout 30s`를 `set_config(..., true)`로 트랜잭션에만
 - 순서: 스토어 조회(트랜잭션 밖) → 짧은 트랜잭션(잠금, 원장, 지급) → 커밋 뒤 스토어 확인(acknowledge/consume)

@@ -146,10 +146,34 @@ public class IapAutoConfiguration {
         return new IapPublishers(events, new IapOutlet(jdbc.getDataSource(), events), publishers.orderedStream().toList());
     }
 
+    /** 회계 장부와 정산 대사(Go판 journal.go 등). 테이블은 선택 모듈 ledger다. 설정은 앱의 {@link IapAccounting} 빈 */
+    @Bean
+    IapBooks iapBooks(IapService svc, JdbcTemplate jdbc, PlatformTransactionManager txm, ObjectProvider<IapAccounting> accounting) {
+        IapBooks books = new IapBooks(svc, jdbc, txm, accounting.getIfAvailable());
+        if (books.problem != null) {
+            java.util.List<String> problems = new java.util.ArrayList<>(svc.configProblems);
+            problems.add(books.problem);
+            svc.configProblems = java.util.List.copyOf(problems);
+        }
+        return books;
+    }
+
+    /** 정기 대조의 장부 단계와 완전성 점검 */
+    @Bean
+    IapBooksJob iapBooksJob(IapBooks books, org.springframework.context.ApplicationEventPublisher events) {
+        IapJournal journal = new IapJournal(books);
+        IapRecognition recognition = new IapRecognition(books, journal);
+        journal.recognition = recognition;
+        return new IapBooksJob(books, journal, recognition, events::publishEvent);
+    }
+
     @Bean
     IapWorker iapWorker(IapService svc, IapNotifications notifications, DataSource ds, org.springframework.context.ApplicationEventPublisher events,
-                        IapEvents iapEvents, IapWebhooks webhooks, IapWeb web) { // web: 스토어 밖 결제 단계가 쓰는 svc.web이 먼저 만들어지게
-        return new IapWorker(svc, notifications, ds, events::publishEvent, iapEvents, webhooks);
+                        IapEvents iapEvents, IapWebhooks webhooks, IapBooksJob books,
+                        IapWeb web) { // web: 스토어 밖 결제 단계가 쓰는 svc.web이 먼저 만들어지게
+        IapWorker w = new IapWorker(svc, notifications, ds, events::publishEvent, iapEvents, webhooks);
+        w.books = books;
+        return w;
     }
 
     /** 키트 경로(/iap/**, /admin/iap/**)의 요청 ID(spec.md 2.6) */
@@ -181,15 +205,31 @@ public class IapAutoConfiguration {
     /** 운영자 경로. IapAdminCheck 빈이 없으면 모든 요청이 404다 */
     @Bean
     @ConditionalOnWebApplication
-    IapAdminController iapAdminController(IapService svc, IapNotifications notifications, ObjectProvider<IapAdminCheck> admin) {
-        return new IapAdminController(svc, notifications, admin.getIfAvailable());
+    IapAdminController iapAdminController(IapService svc, IapNotifications notifications, ObjectProvider<IapAdminCheck> admin,
+                                         ObjectProvider<IapAdminName> names, IapBooks books, IapBooksJob job) {
+        return new IapAdminController(svc, notifications, admin.getIfAvailable(), names.getIfAvailable(), books, job);
+    }
+
+    @Bean
+    @ConditionalOnWebApplication
+    IapLedgerAdminController iapLedgerAdminController(IapBooks books, IapBooksJob job, ObjectProvider<IapAdminCheck> admin,
+                                                     ObjectProvider<IapAdminName> names, ObjectMapper json) {
+        return new IapLedgerAdminController(books, job, admin.getIfAvailable(), names.getIfAvailable(), json);
+    }
+
+    @Bean
+    @ConditionalOnWebApplication
+    IapReconAdminController iapReconAdminController(IapBooks books, IapBooksJob job, ObjectProvider<IapAdminCheck> admin,
+                                                    ObjectProvider<IapAdminName> names, ObjectProvider<IapSettler> settlers, ObjectMapper json) {
+        return new IapReconAdminController(books, job, admin.getIfAvailable(), names.getIfAvailable(), settlers.orderedStream().toList(), json);
     }
 
     /** 스토어 밖 결제 경로(/iap/web/**, /admin/iap/web/**). 공급자 빈이 없으면 없는 경로처럼 404다 */
     @Bean
     @ConditionalOnWebApplication
-    IapWebController iapWebController(IapService svc, IapWeb web, IapController controller, ObjectProvider<IapAdminCheck> admin) {
-        return new IapWebController(svc, web, controller, admin.getIfAvailable());
+    IapWebController iapWebController(IapService svc, IapWeb web, IapController controller, ObjectProvider<IapAdminCheck> admin,
+                                      ObjectProvider<IapAdminName> names) {
+        return new IapWebController(svc, web, controller, admin.getIfAvailable(), names.getIfAvailable());
     }
 
     @Bean

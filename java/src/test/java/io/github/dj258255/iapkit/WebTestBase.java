@@ -52,6 +52,8 @@ abstract class WebTestBase {
         }
 
         @Bean IapAdminCheck adminCheck() { return req -> "1".equals(req.getHeader("X-Admin")); }
+
+        @Bean IapAdminName adminName() { return req -> req.getHeader("X-Admin-Name"); }
     }
 
     /** 결제 키가 승인 응답에서만 나오는 공급자(KCP) 흉내 */

@@ -283,6 +283,16 @@ func TestLedgerCloseRules(t *testing.T) {
 	if code, out = post("/admin/iap/ledger/periods/2031-04/review", "ops-b", nil); code != 200 || out["separationChecked"] != true {
 		t.Fatalf("다른 사람 검토: %d %v", code, out)
 	}
+	// 이름 없이 마감한 달은 이름 있는 사람이 검토해도 다른 사람인지 확인하지 못한다
+	if code, _ = post("/admin/iap/ledger/periods/2031-04/reopen", "ops-a", map[string]any{"reason": "검토 이름 시험 3"}); code != 200 {
+		t.Fatalf("다시 열기: %d", code)
+	}
+	if code, out = post("/admin/iap/ledger/periods/2031-04/close", "", nil); code != 200 || out["closedBy"] != "admin" {
+		t.Fatalf("이름 없는 마감: %d %v", code, out)
+	}
+	if code, out = post("/admin/iap/ledger/periods/2031-04/review", "ops-b", nil); code != 200 || out["separationChecked"] != false {
+		t.Fatalf("이름 없이 마감한 달의 검토: %d %v", code, out)
+	}
 	// 토큰이 없으면 없는 경로
 	for _, p := range []string{"/admin/iap/ledger/periods/2031-05/close", "/admin/iap/ledger/adjustments"} {
 		t.Setenv("ADMIN_TOKEN", "other")

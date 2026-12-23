@@ -20,6 +20,19 @@
   - 구독 기간 연장 `POST /admin/iap/extend`(#152)
   - 권한 변경 이벤트 꺼내 가기, 웹훅, `IapEventPublisher` 출구, 요청 ID(#154). 설정 `iapkit.events.keep`, `iapkit.webhooks[]`
 - 고침: 웹훅·출구의 다음 시도 시각을 서버 시계로 비교해, DB와 시계가 어긋나면 늦게 보냈다. DB 시계로 비교한다(#154)
+- Java판에 더한 것(#157): 새 모듈 `iapkit-kafka`(`IapKafkaPublisher`), 새 알림이 오면 바로 처리, 스토어 호출 15초 제한, 애플 테스트 알림으로 연결 시험
+- Java판 회계 장부와 정산 대사: 분개, 수익 인식, 월 마감·검토, 조회·CSV, 조정 분개, 구글·애플 정산 보고서 대사. `iapkit.modules=ledger`, 빈 `IapAccounting`·`IapAdminName`
+  - 같은 거래 600건으로 Go판과 분개 줄이 모두 같음을 확인했다. PG 정산 대사는 앱이 `IapSettler` 빈을 줄 때만 된다
+  - Java 운영자 경로도 다른 사이트에서 온 바꾸는 요청을 거절한다
+- 보안: 스토어 밖 결제(Go판)
+  - PortOne: 테스트 채널로 한 결제를 실연동 주문의 결제로 받을 수 있었다. 조회 응답의 `channel.type`을 보고 주문의 환경과 다르면 지급하지 않는다. 새 칸 `iap.Payment.Env`. PortOne을 쓰면 올린다
+  - 웹훅 원문을 `iap_notifications.payload`에 적지 않는다. 입금 `secret`과 구매자 연락처가 남을 수 있었다
+  - 남의 결제 키를 자기 주문에 붙이면 진짜 주문을 확인할 수 없던 것을 고쳤다
+  - 정산 보고서는 한 줄 500칸까지 받는다
+- 보안: 운영자 경로와 회계 장부(Go판)
+  - 다른 사이트의 페이지가 보낸 바꾸는 요청(`Sec-Fetch-Site: cross-site`)을 `Kit.Admin`에 묻지 않고 거절한다
+  - 장부 오류 문구에서 분개 키를 뺐다. 스토어 거래 번호가 로그와 경보에 남을 수 있었다
+  - 월 마감 검토의 `separationChecked`는 마감한 사람과 검토한 사람의 이름을 모두 알 때만 `true`다. 전에는 이름 없이 마감한 달도 `true`였다
 - DB: 없음. 깨지는 변경: 없음
 
 ## v0.13.0 (2026-12-19)

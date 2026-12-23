@@ -553,8 +553,11 @@ func (s *Kit) iapWebConfirmCall(ctx context.Context, prov iap.PaymentProvider, r
 		if errors.As(err, &pe) {
 			code = pe.Code
 		}
-		if _, e := s.DB.Exec(context.WithoutCancel(ctx), `UPDATE iap_payments SET state='failed', provider_state=nullif($2,''), check_after=NULL, updated_at=now()
-			WHERE id=$1 AND state IN ('pending','unknown')`, row.ID, code); e != nil {
+		// 앱이 보낸 결제 키가 공급자에 없거나 다른 주문의 것이면 비운다. 남겨 두면 유일 키 때문에 그 키의 진짜 주문을 확인할 수 없다
+		notOurs := errors.Is(gerr, iap.ErrNotFound) || (gerr == nil && got.OrderID != row.OrderID)
+		if _, e := s.DB.Exec(context.WithoutCancel(ctx), `UPDATE iap_payments SET state='failed', provider_state=nullif($2,''), check_after=NULL, updated_at=now(),
+			provider_key=CASE WHEN $3 THEN NULL ELSE provider_key END
+			WHERE id=$1 AND state IN ('pending','unknown')`, row.ID, code, notOurs); e != nil {
 			return iapPayOutcome{}, e
 		}
 		return iapPayOutcome{State: "failed", Row: row}, nil
@@ -612,13 +615,15 @@ func (s *Kit) iapPayApply(ctx context.Context, id int64, p iap.Payment) (iapPayO
 	out := iapPayOutcome{State: row.State, Row: row}
 	next := string(p.State)
 
-	// 공급자 값이 주문과 다르면 주지 않는다(우리가 정한 금액·통화, 같은 주문 번호). 이미 준 결제면 상태는 두고 경보만 낸다
-	if (p.OrderID != "" && p.OrderID != row.OrderID) || p.Amount != row.Amount || !strings.EqualFold(p.Currency, row.Currency) ||
+	// 공급자 값이 주문과 다르면 주지 않는다(우리가 정한 금액·통화, 같은 주문 번호, 같은 환경). 이미 준 결제면 상태는 두고 경보만 낸다.
+	// 주문 번호가 다르면 결제 키는 남의 것이다. 유일 키를 잡고 있으면 그 주문이 확인되지 않으므로 비운다
+	if (p.Env != "" && p.Env != row.Env) || (p.OrderID != "" && p.OrderID != row.OrderID) || p.Amount != row.Amount || !strings.EqualFold(p.Currency, row.Currency) ||
 		(row.ProviderKey != "" && p.ProviderKey != row.ProviderKey) {
 		s.alert(fmt.Sprintf("web payment does not match order: route=%s order=%s state=%s", row.Route, row.OrderID, row.State))
 		if row.State == "pending" || row.State == "unknown" || row.State == "waiting_deposit" {
-			if _, err = tx.Exec(ctx, `UPDATE iap_payments SET state='conflicted', provider_state=$2, check_after=NULL, updated_at=now() WHERE id=$1`,
-				row.ID, p.ProviderState); err != nil {
+			if _, err = tx.Exec(ctx, `UPDATE iap_payments SET state='conflicted', provider_state=$2, check_after=NULL, updated_at=now(),
+				provider_key=CASE WHEN $3 THEN NULL ELSE provider_key END WHERE id=$1`,
+				row.ID, p.ProviderState, p.OrderID != "" && p.OrderID != row.OrderID); err != nil {
 				return out, err
 			}
 			out.State = "conflicted"
@@ -948,7 +953,7 @@ func (s *Kit) iapWebNotify(route iap.Route) handler {
 		if n.Type == "" {
 			n.Type = "payment"
 		}
-		inserted, err := iapRecordNotification(ctx, s.DB, n, string(body))
+		inserted, err := iapRecordNotification(ctx, s.DB, n, iapWebNoticePayload(hint, key))
 		if err != nil {
 			return err
 		}
@@ -964,6 +969,19 @@ func (s *Kit) iapWebNotify(route iap.Route) handler {
 }
 
 // iapWebProcessNotice는 받아 둔 공급자 알림 한 건을 처리한다: 결제를 찾고, 공급자에 다시 묻고, 전이한다.
+// iapWebNoticePayload는 iap_notifications.payload에 적을 값이다. 결제 공급자의 웹훅 원문에는 입금 secret, 가상 계좌 번호,
+// 구매자 연락처가 있어 저장하지 않는다. 처리는 공급자에 다시 물어서 하므로 어느 결제인지만 있으면 된다
+func iapWebNoticePayload(hint iap.PaymentHint, key string) string {
+	out := map[string]string{"kind": hint.Kind}
+	for k, v := range map[string]string{"providerKey": key, "orderId": hint.OrderID, "subscriptionId": hint.SubscriptionID} {
+		if v != "" {
+			out[k] = v
+		}
+	}
+	b, _ := json.Marshal(out) // 글자만 든 맵이라 실패하지 않는다
+	return string(b)
+}
+
 // iapWebAck은 웹훅을 받았다고 답한다. 정해진 본문을 요구하는 PG(나이스 "OK", 이니시스 "OK", KCP "result=0000")는 iap.WebhookAcker로 준다
 func iapWebAck(w http.ResponseWriter, prov iap.PaymentProvider) {
 	if a, ok := prov.(iap.WebhookAcker); ok {

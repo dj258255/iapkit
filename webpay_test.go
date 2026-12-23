@@ -416,9 +416,36 @@ func TestWebPayVirtualAccount(t *testing.T) {
 	if c := post("sec-1"); c != 200 {
 		t.Fatalf("입금 알림 %d", c)
 	}
+	// 웹훅 원문은 저장하지 않는다(입금 secret)
+	var payload string
+	if err := w.db.QueryRow(w.ctx, `SELECT payload FROM iap_notifications WHERE route='toss' AND order_id=$1`, order).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(payload, "sec-1") || !strings.Contains(payload, order) {
+		t.Fatalf("저장한 알림 %s", payload)
+	}
 	w.sweep()
 	if st, _, _ := w.payState(order); st != "paid" || w.ledgerRows(key) != 1 {
 		t.Fatalf("입금 뒤 %s", st)
+	}
+}
+
+// 남의 결제 키를 자기 주문에 붙여 확인해도, 그 키의 진짜 주인은 결제를 확인할 수 있다
+func TestWebPayKeyNotHeldByOtherOrder(t *testing.T) {
+	w := newWebEnv(t)
+	victim, _ := w.user()
+	other, _ := w.user()
+	order, key := w.open(victim, 2026)
+	otherOrder, _ := w.open(other, 2026)
+	w.pg.FailNextConfirm(&iap.PaymentError{Status: 400, Code: "INVALID_REQUEST", Final: true})
+	if code, body := w.confirm(other, otherOrder, key, 4900); code != 402 {
+		t.Fatalf("남의 결제 키 %d %v", code, body)
+	}
+	if st, _, _ := w.payState(otherOrder); st != "failed" {
+		t.Fatalf("남의 결제 키를 낸 주문 %s", st)
+	}
+	if code, body := w.confirm(victim, order, key, 4900); code != 200 || w.ledgerRows(key) != 1 {
+		t.Fatalf("진짜 주인의 확인 %d %v", code, body)
 	}
 }
 
@@ -457,6 +484,7 @@ func TestWebPayProviderMismatch(t *testing.T) {
 		{State: iap.PayPaid, Amount: 100, Currency: "KRW"},
 		{State: iap.PayPaid, Amount: 4900, Currency: "USD"},
 		{State: iap.PayPaid, Amount: 4900, Currency: "KRW", OrderID: "o_someone_else"},
+		{State: iap.PayPaid, Amount: 4900, Currency: "KRW", Env: iap.EnvSandbox}, // 실연동 주문을 시험 결제로
 	} {
 		order, key := w.open(token, 2026)
 		var id int64

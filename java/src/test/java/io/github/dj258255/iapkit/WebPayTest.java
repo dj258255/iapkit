@@ -524,6 +524,24 @@ class WebPayTest extends WebTestBase {
         assertEquals(404, admin("GET", "/admin/iap/web/payments/999999999", null).status());
     }
 
+    private int cancelFrom(String path, String header, String value) throws Exception {
+        var req = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(path).header("X-Admin", "1").header(header, value)
+                .contentType("application/json").content("{\"amount\":1000,\"reason\":\"x\"}");
+        return mvc.perform(req).andReturn().getResponse().getStatus();
+    }
+
+    @Test
+    void 다른_사이트에서_보낸_취소는_막고_취소한_사람의_이름을_적는다() throws Exception {
+        long user = user();
+        Opened o = open(user, 2026);
+        assertEquals(200, confirm(user, o.order(), o.key(), 4900).status());
+        String path = "/admin/iap/web/payments/" + payId(o.order()) + "/cancel";
+        assertEquals(404, cancelFrom(path, "Sec-Fetch-Site", "cross-site"));
+        assertEquals("paid", payState(o.order()));
+        assertEquals(200, cancelFrom(path, "X-Admin-Name", "kim"));
+        assertEquals("admin:kim", sql("SELECT requested_by FROM iap_payment_cancels WHERE payment_id=?", payId(o.order())));
+    }
+
     @Test
     void 취소_결과를_모르면_다시_눌러도_한_번만_취소한다() throws Exception {
         long user = user();

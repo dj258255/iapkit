@@ -14,8 +14,8 @@ The documentation of this repository is mainly written in Korean. This page is a
 - Reflecting refunds, and requesting refunds
 - Recording user notices (purchase completed, auto-renew turned off, and so on)
 - Operator statistics and monthly totals
-- Accounting journal (Go version only): records payments as double-entry journal entries, recognizes subscription revenue month by month in proportion to days, records store fees and VAT on fees per store, supports month-end close and review, shows the trial balance, account ledgers and the general ledger, and can hold a month back from retention deletion
-- Settlement reconciliation (Go version only): upload Google and Apple settlement reports and match them against the purchase records. A store fee difference is posted only after a person confirms it
+- Accounting journal: records payments as double-entry journal entries, recognizes subscription revenue month by month in proportion to days, records store fees and VAT on fees per store, supports month-end close and review, shows the trial balance, account ledgers and the general ledger, and can hold a month back from retention deletion
+- Settlement reconciliation: upload Google and Apple settlement reports and match them against the purchase records. A store fee difference is posted only after a person confirms it
 
 ## What it does not do
 - Deciding what to sell: the app passes in the product list and the rules
