@@ -72,6 +72,34 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 
 붙인 앱의 전체 예: [`example/`](example/README.md)(가짜 스토어, `X-User` 인증, 코인 쓰기, curl 순서, 시험)
 
+## 회계 장부와 정산 대사
+
+하는 일, 분개 예, 마감·대사 절차, 한계는 [`docs/server.md`의 장부 절](../docs/server.md#회계-장부와-정산-대사), 경로마다의 요청·응답은 [`docs/spec.md` 3.8](../docs/spec.md#38-운영자-경로선택)과 같다. 선택 모듈이라 `iapkit.modules=ledger`를 켠다.
+
+```java
+// 요율 값은 자리 표시다. 스토어 계약과 세무사 확인 뒤 넣는다
+@Bean IapAccounting accounting() {
+    return IapAccounting.builder()
+        .timezone("Asia/Seoul")          // 비우면 UTC
+        .vatRate("KR", 1000)             // 만분율
+        .fee("apple", new IapAccounting.StoreFee(appleFeeBP, null, appleOnNet, appleFeeVatBP))
+        .fee("google", new IapAccounting.StoreFee(googleFeeBP, null, googleOnNet, googleFeeVatBP))
+        .build();
+}
+@Bean IapAdminName adminName() { return req -> myAdminName(req); }   // 선택. 없으면 "admin"
+```
+
+| Go | Java |
+|---|---|
+| `WithAccounting(Accounting{…})` | `IapAccounting` 빈(`IapAccounting.builder()`). 빈이 없으면 UTC, 부가세·수수료 줄 없음 |
+| `Kit.AdminName` | `IapAdminName` 빈 |
+| `iap.Settler`(PG 정산 대사) | `IapSettler` 빈을 결제 경로마다 하나. PG 클라이언트는 앱이 만든다 |
+| 정기 대조의 7번째 단계 | 같다(`worker`가 켜져 있을 때) |
+
+- 경로: `/admin/iap/ledger/*`, `/admin/iap/recon/*`(`IapAdminCheck`가 true일 때만)
+- 시각은 초 단위 UTC로 낸다(Go판은 나노초까지 낼 수 있다)
+- Java판에는 스토어 밖 결제 흐름이 없다. PG 정산 대사는 `iap_payments`에 있는 줄(Go판이 적은 것)과 맞춘다. `web` 모듈이 없으면 그 경로는 404다
+
 ## 지급 후 앱 쪽 처리: 원장을 읽는 `IapLedger`
 
 이벤트로 지급을 알려 주지 않는다. 지급·회수 경로가 여러 갈래(제출, 알림이 먼저 온 경우, 대상을 나중에 채움, 환불, 애플의 환불 되돌림, 상한 넘김)라서 "정확히 한 번, 정확한 증감"을 보장하는 이벤트를 만들기 어렵다.
@@ -107,7 +135,7 @@ tx.execute(st -> {
 ## Go판과 같은 것
 
 - 테이블: 저장소 맨 위 `migrations/*.sql`과 `modules.txt` 한 벌을 빌드가 리소스로 넣는다(복사하지 않는다). 번호만 `iapkit_schema_history`에 기록, `{{users}}` 치환, 트랜잭션 advisory lock(`iapkit.migrate`), 새 번호가 있으면 시작 거부
-- 선택 모듈(`spec.md` 6.1): 핵심 테이블은 늘 만들고 `iapkit.modules=ledger,events,web` 중 켠 것과 이미 깔린 것만 만든다. Java판이 쓰는 모듈은 `events`(트리거가 이벤트를 쌓고, 정기 작업이 만료·정리를 하고, 꺼내 가기·웹훅·출구가 읽는다)뿐이다. 모듈이 없으면 그 정기 단계를 건너뛴다
+- 선택 모듈(`spec.md` 6.1): 핵심 테이블은 늘 만들고 `iapkit.modules=ledger,events,web` 중 켠 것과 이미 깔린 것만 만든다. Java판이 쓰는 모듈은 `events`(트리거가 이벤트를 쌓고, 정기 작업이 만료·정리를 하고, 꺼내 가기·웹훅·출구가 읽는다)와 `ledger`(아래 회계 장부와 정산 대사)다. 모듈이 없으면 그 정기 단계를 건너뛴다
 - Go판이 적용한 DB에 Java판을, Java판이 적용한 DB에 Go판을 붙일 수 있게 만들었다(기록 모양이 같다는 것까지만 시험했다. Go 프로세스와 실제로 섞어 돌려 보지는 않았다)
 - 동시성: 사용자 줄 `FOR NO KEY UPDATE`, 구독 단위 `pg_advisory_xact_lock(hashtextextended(...))`(키 문자열도 Go와 같다), 유일 제약 + `ON CONFLICT DO NOTHING`, `lock_timeout 5s`/`statement_timeout 10s`/`idle_in_transaction_session_timeout 30s`를 `set_config(..., true)`로 트랜잭션에만
 - 순서: 스토어 조회(트랜잭션 밖) → 짧은 트랜잭션(잠금, 원장, 지급) → 커밋 뒤 스토어 확인(acknowledge/consume)
