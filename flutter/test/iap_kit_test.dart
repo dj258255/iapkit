@@ -314,6 +314,19 @@ void main() {
       iap.activeForTest = 'pro.year';
       await iap.handleForTest(bought(PurchaseStatus.purchased, id: 'pro.month'));
       expect((iap.busy, iap.lastMessage), (false, '다른 계정에 연결된 구매예요. 구독은 구매 복원으로 이 계정에 옮길 수 있어요'));
+      expect(iap.lastMovable, isTrue, reason: '앱이 "이 계정으로 옮기기"를 보일 수 있다');
+      iap.clearResult();
+      expect(iap.lastMovable, isFalse);
+      // 한 번 사는 상품은 같은 코드로 거절돼도 옮길 수 없다
+      iap.activeForTest = 'coins';
+      iap.busy = true;
+      await iap.handleForTest(bought(PurchaseStatus.purchased, id: 'coins'));
+      expect((iap.lastResult, iap.lastMovable), (IapResult.rejected, false));
+      // 복원까지 거절됐으면 또 옮기라고 하지 않는다
+      iap.activeForTest = 'pro.month';
+      iap.busy = true;
+      await iap.handleForTest(bought(PurchaseStatus.restored, id: 'pro.month'));
+      expect((iap.lastResult, iap.lastMovable), (IapResult.rejected, false));
       // 구독을 사는 중에 온 한 번 사는 상품의 옛 거래는 지금 결제의 결과가 아니다
       iap.reset();
       serve((_) => {'status': 'granted', 'entitlements': <String>[]});
@@ -446,6 +459,32 @@ void main() {
     });
 
     // 안드로이드: 통신이 끊겨 제출이 실패한 구매를 앱이 켜진 채로 다시 낸다. 스토어는 가짜(pastPurchasesForTest)로 바꾼다
+    test('팔기 전 확인: 이 계정에는 구독이 없는데 스토어 계정에 이용 중인 구독이 있으면 참. 모르면 막지 않는다', () async {
+      final e = EntitlementStore.instance;
+      serve((_) => null);
+      iap.androidForTest = false;
+      addTearDown(() {
+        iap.androidForTest = null;
+        iap.currentProductsForTest = null;
+      });
+      e.apply({
+        'products': [
+          {'route': iapRoute, 'productId': 'pro', 'kind': 'subscription'},
+          {'route': iapRoute, 'productId': 'coins', 'kind': 'product', 'units': 1},
+        ],
+      }, save: false);
+      iap.currentProductsForTest = () async => ['coins', 'pro'];
+      expect(await iap.storeHasSubscription(), isTrue);
+      iap.currentProductsForTest = () async => ['coins'];
+      expect(await iap.storeHasSubscription(), isFalse, reason: '구독이 아닌 구매');
+      iap.currentProductsForTest = () async => throw Exception('store');
+      expect(await iap.storeHasSubscription(), isFalse, reason: '스토어에 닿지 못하면 파는 일을 막지 않는다');
+      // 이 계정의 구독이면 옮길 것이 없다
+      iap.currentProductsForTest = () async => ['pro'];
+      e.apply({'subscription': {'route': iapRoute, 'productId': 'pro', 'state': 'paid', 'active': true, 'autoRenew': true, 'expiresAt': '2099-01-01T00:00:00Z'}}, save: false);
+      expect(await iap.storeHasSubscription(), isFalse);
+    });
+
     group('안드로이드 다시 내기', () {
       var online = false;
       GooglePlayPurchaseDetails unacked() => GooglePlayPurchaseDetails.fromPurchase(const PurchaseWrapper(
@@ -537,6 +576,13 @@ void main() {
         iap.busy = true;
         await iap.handleForTest(failed('BillingResponse.error'));
         expect(iap.lastMessage, IapKit.text('not_paid'));
+        // 사던 것이 구독이면 옮길 수 있다. 팔기 전 확인도 같은 구매를 본다
+        EntitlementStore.instance.apply({'products': [{'route': 'google', 'productId': 'coins', 'kind': 'subscription'}]}, save: false);
+        expect(await iap.storeHasSubscription(), isTrue);
+        iap.busy = true;
+        iap.activeForTest = 'coins';
+        await iap.handleForTest(failed('BillingResponse.itemAlreadyOwned'));
+        expect((iap.lastMessage, iap.lastMovable), (IapKit.text('owned_elsewhere'), true));
       });
 
       test('제출 실패 뒤 스토어에는 이미 확인된 구매만 남음: 다시 내지 않고 /iap/me를 다시 읽어 권한이 반영된다', () async {

@@ -90,6 +90,9 @@ class IapService extends ChangeNotifier {
   Future<List<GooglePlayPurchaseDetails>> Function()? pastPurchasesForTest;
   @visibleForTesting
   List<Duration>? retryDelaysForTest;
+  /// 시험에서 iOS의 현재 구매(Transaction.currentEntitlements)의 상품 ID를 바꿔 끼운다
+  @visibleForTesting
+  Future<List<String>> Function()? currentProductsForTest;
   /// 시험에서 "지금 이 상품을 사는 중"으로 둔다(buy()는 스토어 플러그인을 부른다)
   @visibleForTesting
   set buyingForTest(String? productId) => _buying = productId;
@@ -109,6 +112,10 @@ class IapService extends ChangeNotifier {
   /// 마지막 결과와 사용자에게 보일 말
   IapResult? lastResult;
   String? lastMessage;
+
+  /// 마지막 구독 결제가 다른 앱 계정에 연결된 구독이라 거절됐고, 구매 복원(restorePurchases)으로 이 계정에 옮길 수 있는지.
+  /// 앱은 결제 단추 대신 "이 계정으로 옮기기"를 보일 수 있다. 저절로 옮기지 않는다: 먼저 쓰던 계정의 권한이 꺼진다
+  bool lastMovable = false;
 
   /// 스토어가 알려 준 상품(가격 문자열 포함). 키는 상품 ID
   Map<String, ProductDetails> details = const {};
@@ -213,6 +220,7 @@ class IapService extends ChangeNotifier {
     busy = false;
     lastResult = null;
     lastMessage = null;
+    lastMovable = false;
     _buying = null;
     _active = null;
     _target = null;
@@ -545,6 +553,31 @@ class IapService extends ChangeNotifier {
     }
   }
 
+  /// 구독을 팔기 전에 묻는다: 이 앱 계정에는 구독이 없는데 기기의 스토어 계정에는 지금 이용 중인 구독이 있는지.
+  /// 대개 다른 앱 계정에 연결된 구독이다. 그대로 사면 스토어는 새 구독을 만들지 않고(애플은 요금제 변경 예약, 구글은 거절) 서버는 409로 거절한다.
+  /// 참이면 결제창 대신 [restorePurchases]로 옮길지 물어본다. 기기에 있는 값만 보며, 스토어에 닿지 못하면 거짓이다(파는 일을 막지 않는다).
+  /// 이미 끝난 구독은 보이지 않는다. 그때는 결제 뒤의 [lastMovable]이 알려 준다
+  Future<bool> storeHasSubscription() async {
+    if (!IapKit.enabled || (EntitlementStore.instance.subscription?.active ?? false)) return false;
+    try {
+      final Future<List<String>> held;
+      if (_android) {
+        held = (pastPurchasesForTest?.call() ??
+                _store.getPlatformAddition<InAppPurchaseAndroidPlatformAddition>().queryPastPurchases().then((r) => r.pastPurchases))
+            .then((l) => [for (final p in l) if (p.status == PurchaseStatus.purchased) p.productID]);
+      } else if (currentProductsForTest != null) {
+        held = currentProductsForTest!();
+      } else if (Platform.isIOS) {
+        held = SK2Transaction.currentEntitlements().then((l) => [for (final t in l) t.productId]);
+      } else {
+        return false;
+      }
+      return (await held.timeout(const Duration(seconds: 3))).any(_isSubscription);
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// 구매 복원: 스토어가 이 스토어 계정의 구매를 다시 준다. 구독이 다른 계정에 있었으면 이 계정으로 옮겨진다(D8)
   Future<void> restorePurchases() async {
     if (busy) return;
@@ -613,6 +646,7 @@ class IapService extends ChangeNotifier {
         // "결제가 이뤄지지 않았어요"만 보이면 돈이 나갔다고 오해하고, 복구는 앱을 다시 켤 때까지 돌지 않는다. 바로 꺼내 서버에 다시 낸다.
         // 지금 결제의 대상·의도는 재제출이 끝난 뒤에 지운다. 먼저 지우면 지난 구매가 기본 대상으로 들어간다(리뷰 2026-12-01)
         var message = IapKit.text('not_paid');
+        var movable = false;
         final product = _eventProduct(d);
         if (!busy) _pendingProducts.remove(product);
         if (_android && !_restoring) {
@@ -626,18 +660,19 @@ class IapService extends ChangeNotifier {
             // 다시 낼 구매가 없는데 구글이 "이미 가진 상품"이라 한다: 이미 확인된 구매가 이 구글 계정에 있다.
             // 대개 다른 앱 계정에 연결된 구독이다(그 계정의 서버가 확인했다). 이 계정의 것이면 상태를 다시 읽어 보인다
             message = IapKit.text('owned_elsewhere');
+            movable = _isSubscription(product);
             unawaited(refresh());
           }
         }
         if (_forgetBuying(product)) unawaited(_release());
-        _done(IapResult.retryLater, message);
+        _done(IapResult.retryLater, message, movable: movable);
         return;
       case PurchaseStatus.purchased:
       case PurchaseStatus.restored:
         _pendingProducts.remove(d.productID);
         final epoch = _epoch;
         _submitting++;
-        final (IapResult, bool, String?) result;
+        final (IapResult, bool, String?, bool) result;
         try {
           result = await _submit(d, restore: _restoring || d.status == PurchaseStatus.restored);
         } finally {
@@ -647,12 +682,12 @@ class IapService extends ChangeNotifier {
         // 애플만 앱이 거래를 끝낸다. 안드로이드는 서버가 확인·소비한다
         if (finish && Platform.isIOS && d.pendingCompletePurchase) await _store.completePurchase(d);
         // 계정이 바뀌었으면 앞 계정의 결과 문구를 보이지 않는다. 다른 상품을 사는 중이면 그 결제의 버튼을 풀지 않는다
-        if (epoch == _epoch && !_othersBusy(d.productID)) _done(result.$1, result.$3);
+        if (epoch == _epoch && !_othersBusy(d.productID)) _done(result.$1, result.$3, movable: result.$4);
     }
   }
 
-  /// 구매 증거를 서버에 낸다. (결과, 거래를 끝내도 되는지, 사용자에게 보일 말)
-  Future<(IapResult, bool, String?)> _submit(PurchaseDetails d, {required bool restore}) async {
+  /// 구매 증거를 서버에 낸다. (결과, 거래를 끝내도 되는지, 사용자에게 보일 말, 복원으로 옮길 수 있는 거절인지)
+  Future<(IapResult, bool, String?, bool)> _submit(PurchaseDetails d, {required bool restore}) async {
     final epoch = _epoch;
     final r = await _submitOnce(d, restore: restore);
     // 안드로이드: 서버가 끝내도 된다고 답하지 않았으면 앱이 켜져 있는 동안 다시 낸다(구매 스트림은 다시 주지 않는다)
@@ -660,9 +695,9 @@ class IapService extends ChangeNotifier {
     return r;
   }
 
-  Future<(IapResult, bool, String?)> _submitOnce(PurchaseDetails d, {required bool restore}) async {
+  Future<(IapResult, bool, String?, bool)> _submitOnce(PurchaseDetails d, {required bool restore}) async {
     final proof = d.verificationData.serverVerificationData;
-    if (proof.isEmpty) return (IapResult.retryLater, false, IapKit.text('submit_failed'));
+    if (proof.isEmpty) return (IapResult.retryLater, false, IapKit.text('submit_failed'), false);
     final epoch = _epoch;
     try {
       final current = d.productID == _buying;
@@ -681,11 +716,11 @@ class IapService extends ChangeNotifier {
       final res = await IapKit.call('POST', '/iap/purchases', {'route': iapRoute, 'productId': d.productID, 'proof': proof, 'restore': restore, if (target.isNotEmpty) 'target': target, 'reservation': ?reservation});
       if (res is! Map<String, dynamic>) {
         // 202: 결제가 아직 끝나지 않았다
-        return (IapResult.pending, false, IapKit.text('checking'));
+        return (IapResult.pending, false, IapKit.text('checking'), false);
       }
       if (epoch != _epoch) {
         // 그사이 로그아웃했다. 서버는 앞 계정으로 처리를 마쳤으니 거래는 끝내고, 결과는 지금 계정의 상태에 넣지 않는다
-        return (IapResult.retryLater, true, null);
+        return (IapResult.retryLater, true, null, false);
       }
       EntitlementStore.instance.apply(res);
       if (current) {
@@ -695,21 +730,23 @@ class IapService extends ChangeNotifier {
       if (current || saved) unawaited(_clearBuying());
       if (res['overCap'] == true) {
         // 다른 기기에서 먼저 상한까지 샀다. 이번 결제는 반영하지 않고 돌려준다(자세한 안내는 알림함과 창, 고지 T15)
-        return (IapResult.granted, true, IapKit.text('over_cap'));
+        return (IapResult.granted, true, IapKit.text('over_cap'), false);
       }
       return switch (res['status']) {
         // 지금 산 결제인데 already: 스토어 알림이 앱 제출보다 먼저 서버에 닿아 줄을 만들어 둔 것이다(지급은 같다).
         // 화면은 granted를 보고 결제 완료를 알리므로 새 결제로 돌려준다. 복원, 앱을 켤 때 다시 낸 옛 거래는 그대로 already
-        'already' when current && !restore && _justBought(d) => (IapResult.granted, true, null),
-        'already' => (IapResult.already, true, restore ? IapKit.text('restored') : null),
-        'inactive' => (IapResult.inactive, true, IapKit.text('expired')),
-        _ => (IapResult.granted, true, restore ? IapKit.text('restored') : null),
+        'already' when current && !restore && _justBought(d) => (IapResult.granted, true, null, false),
+        'already' => (IapResult.already, true, restore ? IapKit.text('restored') : null, false),
+        'inactive' => (IapResult.inactive, true, IapKit.text('expired'), false),
+        _ => (IapResult.granted, true, restore ? IapKit.text('restored') : null, false),
       };
     } on IapApiError catch (e) {
       final finish = iapShouldFinish(status: e.status, code: e.code);
-      return (finish ? IapResult.rejected : IapResult.retryLater, finish, e.message);
+      // 한 번 사는 상품도 같은 코드로 거절되지만 옮길 수 없다. 구독만 복원으로 옮긴다
+      final movable = !restore && e.code == 'iap_other_account' && _isSubscription(d.productID);
+      return (finish ? IapResult.rejected : IapResult.retryLater, finish, e.message, movable);
     } catch (_) {
-      return (IapResult.retryLater, false, IapKit.text('submit_failed'));
+      return (IapResult.retryLater, false, IapKit.text('submit_failed'), false);
     }
   }
 
@@ -728,6 +765,7 @@ class IapService extends ChangeNotifier {
       // 새 작업을 시작한다: 이전 작업의 결과가 이번 결과처럼 보이지 않게 비운다(복원은 끝날 때 lastResult를 본다)
       lastResult = null;
       lastMessage = null;
+      lastMovable = false;
     }
     notifyListeners();
   }
@@ -739,14 +777,16 @@ class IapService extends ChangeNotifier {
     if (busy || lastResult == IapResult.pending) return;
     lastResult = null;
     lastMessage = null;
+    lastMovable = false;
   }
 
-  void _done(IapResult r, String? message) {
+  void _done(IapResult r, String? message, {bool movable = false}) {
     _busyTimer?.cancel();
     _sheetUp = false;
     busy = false;
     lastResult = r;
     lastMessage = message;
+    lastMovable = movable;
     notifyListeners();
   }
 }
