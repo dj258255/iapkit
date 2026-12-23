@@ -51,6 +51,15 @@ class IapNotices {
                 user, kind, TEMPLATE.get(kind), raw, (env == null ? Env.PRODUCTION : env).value(), dedupe);
     }
 
+    /**
+     * 결제 완료 고지에 적을 결제 시각. 고지를 쓴 시각은 서버가 거래를 확인한 때라 결제한 날과 다를 수 있다.
+     * 구글 구독은 주문 조회가 실패하면 purchasedAt에 구독을 처음 시작한 시각이 남아, 갱신 결제에 쓰지 않게 null을 준다(앱은 createdAt을 쓴다)
+     */
+    static Instant paidAt(Kind kind, Purchase p) {
+        if (kind == Kind.SUBSCRIPTION && "google".equals(p.route) && p.servicePeriodStart == null) return null;
+        return p.purchasedAt;
+    }
+
     /** 새로 지급한 구매를 알린다(T3). 한 번 사는 상품은 수량과 받은 대상을 함께 적는다 */
     void purchaseDone(Object user, Kind kind, Purchase p, int units, String target) {
         Map<String, Object> params = new LinkedHashMap<>();
@@ -63,6 +72,8 @@ class IapNotices {
             params.put("units", units);
             params.put("target", target);
         }
+        Instant paid = paidAt(kind, p);
+        if (paid != null) params.put("purchasedAt", IapLedger.stamp(paid));
         write(user, PURCHASE_DONE, p.env, "purchase_done:" + p.route + ":" + IapLedger.transactionKey(kind, p), params);
     }
 

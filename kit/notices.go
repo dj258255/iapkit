@@ -60,6 +60,16 @@ func iapWriteNotice(ctx context.Context, q dbtx, user userID, kind string, env i
 	return err
 }
 
+// iapNoticePaidAt은 결제 완료 고지(T3)에 적을 결제 시각이다. 고지를 쓴 시각(created_at)은 서버가 거래를 확인한 때라,
+// 앱이 오프라인이었거나 알림이 늦으면 결제한 날과 다르다. 믿을 수 없으면 zero를 주고, 앱은 created_at을 쓴다.
+// 구글 구독은 주문 조회가 실패하면 PurchasedAt에 구독을 처음 시작한 시각이 남는다. 갱신 결제를 첫 결제일로 알리지 않게 뺀다
+func iapNoticePaidAt(kind iap.Kind, p iap.Purchase) time.Time {
+	if kind == iap.KindSubscription && p.Route == iap.RouteGoogle && p.ServicePeriodStart.IsZero() {
+		return time.Time{}
+	}
+	return p.PurchasedAt
+}
+
 // iapNotePurchaseDone은 새로 지급한 구매를 알린다(T3). 거래 키가 유일 키라 같은 거래는 한 번만 알린다.
 // 한 번 사는 상품은 수량(units)과 받은 대상(target)을 함께 적는다. 상한을 넘게 산 거래에는 쓰지 않는다(iapNoteProductGrant).
 // 구독이면 grant는 쓰지 않는다.
@@ -69,6 +79,9 @@ func iapNotePurchaseDone(ctx context.Context, q dbtx, user userID, kind iap.Kind
 		params["expiresAt"] = iapStamp(p.ExpiresAt)
 	} else {
 		params["units"], params["target"] = grant.Units, grant.Target
+	}
+	if at := iapNoticePaidAt(kind, p); !at.IsZero() {
+		params["purchasedAt"] = iapStamp(at)
 	}
 	return iapWriteNotice(ctx, q, user, noticePurchaseDone, p.Env, "purchase_done:"+string(p.Route)+":"+iapTransactionKey(kind, p), params)
 }

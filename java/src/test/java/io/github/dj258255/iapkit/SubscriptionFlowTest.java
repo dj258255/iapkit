@@ -119,6 +119,8 @@ class SubscriptionFlowTest extends IapTestBase {
         assertEquals(1, count("SELECT count(*) FROM iap_subscriptions WHERE original_id='orig-1'"));
         assertEquals(2, count("SELECT count(*) FROM iap_purchases WHERE original_id='orig-1'"));
         assertEquals(2, notices("purchase_done"), "처음 결제와 갱신 결제를 한 번씩만 알린다");
+        assertEquals(2, count("SELECT count(*) FROM iap_notices n JOIN iap_purchases p ON n.dedupe_key = 'purchase_done:' || p.route || ':' || p.transaction_id"
+                + " WHERE p.original_id='orig-1' AND (n.params->>'purchasedAt')::timestamptz = date_trunc('second', p.purchased_at)"), "고지의 결제일은 거래의 결제 시각이다");
         // 한 번 처리한 알림은 다시 처리하지 않는다
         worker.sweepOnce();
         assertTrue(noticeResult("apple", "a").startsWith("processed|1|"));

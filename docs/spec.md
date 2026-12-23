@@ -878,7 +878,7 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 
 - 시각 표기는 UTC 초 단위 RFC 3339(`2026-12-10T01:02:03Z`). SQL 쪽 표기(`YYYY-MM-DD"T"HH24:MI:SS"Z"`)와 같아야 같은 일이 한 줄로 모인다
 - 환불은 `iapRevokePurchase`가 상태 변경과 같은 SQL 문에서 쓴다. 구독이 하루 안에 같은 구독의 환불을 이미 알렸으면 쓰지 않는다
-- `params`: 공통 `route`, `productId`, `kind`. 구독은 `expiresAt`, 한 번 사는 상품은 `units`와 `target`. 대상을 몰라 주지 않은 거래의 환불 고지에는 `opened: false`. 금액은 두지 않는다
+- `params`: 공통 `route`, `productId`, `kind`. 구독은 `expiresAt`, 한 번 사는 상품은 `units`와 `target`. `purchase_done`은 결제 시각 `purchasedAt`(구글 구독의 주문 조회가 실패하면 없다. 그때 앱은 `createdAt`을 쓴다). 대상을 몰라 주지 않은 거래의 환불 고지에는 `opened: false`. 금액은 두지 않는다
 
 근거: `notices.go`, `store.go`(`iapRevokePurchase`)
 
