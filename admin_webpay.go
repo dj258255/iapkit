@@ -166,7 +166,11 @@ func (s *Kit) iapAdminWebCancel(w http.ResponseWriter, r *http.Request) error {
 	if amount > balance || balance <= 0 {
 		return iapWebOverBalance
 	}
-	req := iap.CancelRequest{ProviderKey: row.ProviderKey, Currency: row.Currency, Reason: reason,
+	base, err := s.iapCancelBase(ctx, row)
+	if err != nil {
+		return err
+	}
+	req := iap.CancelRequest{ProviderKey: row.ProviderKey, Currency: row.Currency, Reason: reason, Payment: base,
 		IdempotencyKey: fmt.Sprintf("cancel:%d:%d:%d", row.ID, canceled, amount)}
 	if amount < balance {
 		req.Amount = amount // 남은 전액이면 0(전액 취소)으로 보낸다: 공급자가 부분 취소를 받지 않는 수단에서도 된다
@@ -205,6 +209,24 @@ func (s *Kit) iapAdminWebCancel(w http.ResponseWriter, r *http.Request) error {
 	}
 	writeJSON(w, 200, out)
 	return nil
+}
+
+// iapCancelBase는 취소 요청에 실을 결제의 지금 모습이다(iap.CancelRequest.Payment). 결제 조회가 없는 공급자가 남은 금액을 구하는 데 쓴다
+func (s *Kit) iapCancelBase(ctx context.Context, row iapPayRow) (iap.Payment, error) {
+	p := iap.Payment{Route: row.Route, ProviderKey: row.ProviderKey, OrderID: row.OrderID, Amount: row.Amount, Currency: row.Currency}
+	rows, err := s.DB.Query(ctx, `SELECT provider_cancel_key, amount FROM iap_payment_cancels WHERE payment_id=$1 ORDER BY canceled_at, id`, row.ID)
+	if err != nil {
+		return p, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c iap.PayCancel
+		if err = rows.Scan(&c.Key, &c.Amount); err != nil {
+			return p, err
+		}
+		p.Cancels = append(p.Cancels, c)
+	}
+	return p, rows.Err()
 }
 
 func (s *Kit) iapCancelKeys(ctx context.Context, id int64) ([]string, error) {
