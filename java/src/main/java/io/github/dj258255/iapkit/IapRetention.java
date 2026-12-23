@@ -21,8 +21,16 @@ class IapRetention {
 
     private final JdbcTemplate jdbc;
     private long lastMs; // 서버 한 대의 메모리. 서버를 다시 켜면 바로 한 번 돈다
+    private IapEvents events; // 있으면 이벤트 보존 기간을 설정(iapkit.events.keep)에서 읽고 웹훅 포기 기록도 지운다
+    private IapWebhooks webhooks;
 
     IapRetention(JdbcTemplate jdbc) { this.jdbc = jdbc; }
+
+    IapRetention(JdbcTemplate jdbc, IapEvents events, IapWebhooks webhooks) {
+        this.jdbc = jdbc;
+        this.events = events;
+        this.webhooks = webhooks;
+    }
 
     /** 시험용: 오늘 이미 돌았다는 기록을 지운다 */
     synchronized void reset() { lastMs = 0; }
@@ -109,15 +117,20 @@ class IapRetention {
                 DELETE FROM iap_notifications WHERE id IN (SELECT id FROM iap_notifications
                     WHERE received_at < now() - make_interval(years => ?) AND result <> 'received'
                     ORDER BY id LIMIT ?)""", KEEP_YEARS, BATCH);
-        // 권한 변경 이벤트(015): 기록 보존이 아니라 전달용이라 30일만 둔다(Go판의 EventKeep 기본값과 같다)
-        int ev = 0;
-        boolean events = Boolean.TRUE.equals(jdbc.queryForObject("SELECT to_regclass('iap_events') IS NOT NULL", Boolean.class)); // 이벤트 모듈(spec.md 6.1)
-        for (int i = 0; events && i < 100; i++) {
-            Integer k = jdbc.queryForObject("SELECT iap_events_purge(interval '30 days', ?)", Integer.class, BATCH);
-            ev += k == null ? 0 : k;
-            if (k == null || k < BATCH) break;
+        // 권한 변경 이벤트(015): 기록 보존이 아니라 전달용이라 설정한 기간만 둔다(iapkit.events.keep, 기본 30일, Go판의 EventKeep과 같다)
+        long ev = 0;
+        if (events != null) {
+            ev = events.purge();
+            if (webhooks != null) webhooks.purgeFailed(); // 포기 기록은 90일
+        } else {
+            boolean on = Boolean.TRUE.equals(jdbc.queryForObject("SELECT to_regclass('iap_events') IS NOT NULL", Boolean.class)); // 이벤트 모듈(spec.md 6.1)
+            for (int i = 0; on && i < 100; i++) {
+                Integer k = jdbc.queryForObject("SELECT iap_events_purge(interval '30 days', ?)", Integer.class, BATCH);
+                ev += k == null ? 0 : k;
+                if (k == null || k < BATCH) break;
+            }
         }
-        if (ev > 0) log.info("iap purge: events={} (older than 30 days)", ev);
+        if (ev > 0) log.info("iap purge: events={} (older than the keep period)", ev);
         Purged out = new Purged(p, s, n, f);
         if (out.total() > 0) {
             // 번호는 남기지 않는다. 몇 줄을 지웠는지만 적는다
