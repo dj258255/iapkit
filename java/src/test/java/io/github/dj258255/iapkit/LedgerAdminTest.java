@@ -332,4 +332,23 @@ class LedgerAdminTest extends LedgerTestBase {
         assertEquals(-balance("y-1", "deferred_revenue"), sum);
         assertTrue(!list(out, "booked").isEmpty());
     }
+
+    /** 직접 지급과 회수에 IapAdminName이 준 이름이 남는다. 이름이 없으면 "admin" */
+    @Test
+    void grantsRecordTheOperatorName() throws Exception {
+        plan("ledger.monthly", "month");
+        String path = "/admin/iap/users/" + user + "/grants";
+        Map<String, Object> grant = body("entitlement", "plus", "reason", "x");
+        jdbc.update("DELETE FROM iap_grants WHERE user_id=?", user);
+        Resp first = admin("POST", path, "ops-a", grant);
+        assertEquals(201, first.status(), String.valueOf(first.body()));
+        assertEquals("ops-a", ((Map<String, Object>) first.body().get("grant")).get("granted_by"));
+        Resp second = admin("POST", path, "", grant);
+        var g = (Map<String, Object>) second.body().get("grant");
+        assertEquals("admin", g.get("granted_by"));
+        assertEquals("admin", jdbc.queryForObject("SELECT revoked_by FROM iap_grants WHERE id=?", String.class, num(((Map<String, Object>) first.body().get("grant")).get("id"))));
+        Resp revoked = admin("POST", "/admin/iap/grants/" + g.get("id") + "/revoke", "ops-b", null);
+        assertEquals("ops-b", ((Map<String, Object>) revoked.body().get("grant")).get("revoked_by"));
+        jdbc.update("DELETE FROM iap_grants WHERE user_id=?", user);
+    }
 }

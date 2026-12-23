@@ -65,7 +65,7 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 
 `GET /iap/me`, `GET /iap/purchases`, `POST /iap/intent`, `POST /iap/intent/release`, `POST /iap/purchases`, `GET /iap/notices`, `POST /iap/notices/read`, `POST /iap/notifications/apple`, `POST /iap/notifications/google`
 
-운영자 경로(`IapAdminCheck`가 true일 때만, 아니면 404): `GET /admin/iap/stats`, `GET /admin/iap/users/{id}`, `GET /admin/iap/lookup?order=`, `GET /admin/iap/monthly?month=YYYY-MM[&env=sandbox]`, `POST /admin/iap/purchases/{id}/resync`, `POST /admin/iap/extend?request=&days=[&user=][&dry=1]`(장애 보상으로 구독 기간 늘리기, `IapExtender`를 구현한 스토어만. 애플·구글 어댑터는 구현했지만 실제 호출은 시험하지 못했다), 운영자 지급 `POST /admin/iap/users/{id}/grants`, `POST /admin/iap/grants/{id}/revoke`, `GET /admin/iap/grants`(응답은 Go판과 같고 `GET /iap/me`에 `grants`가 실린다. `granted_by`는 늘 `admin`이다. 운영자 이름을 받는 길은 아직 없다). 거래 ID·구매 토큰은 응답에 내지 않는다.
+운영자 경로(`IapAdminCheck`가 true일 때만, 아니면 404): `GET /admin/iap/stats`, `GET /admin/iap/users/{id}`, `GET /admin/iap/lookup?order=`, `GET /admin/iap/monthly?month=YYYY-MM[&env=sandbox]`, `POST /admin/iap/purchases/{id}/resync`, `POST /admin/iap/extend?request=&days=[&user=][&dry=1]`(장애 보상으로 구독 기간 늘리기, `IapExtender`를 구현한 스토어만. 애플·구글 어댑터는 구현했지만 실제 호출은 시험하지 못했다), 운영자 지급 `POST /admin/iap/users/{id}/grants`, `POST /admin/iap/grants/{id}/revoke`, `GET /admin/iap/grants`(응답은 Go판과 같고 `GET /iap/me`에 `grants`가 실린다. `granted_by`·`revoked_by`는 `IapAdminName` 빈이 준 이름이고, 빈이 없거나 빈 값이면 `admin`이다). 거래 ID·구매 토큰은 응답에 내지 않는다.
 
 - 오류는 `{"error":{"code","message"}}`. 코드와 상태는 `docs/server.md`와 같다
 - 요청 본문은 1MiB까지. 넘으면 400(Go판의 `MaxBytesReader`와 같다). 구글 알림은 본문을 읽기 전에 인증부터 한다

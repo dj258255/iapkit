@@ -180,8 +180,8 @@ public class IapAutoConfiguration {
     @Bean
     @ConditionalOnWebApplication
     IapAdminController iapAdminController(IapService svc, IapNotifications notifications, ObjectProvider<IapAdminCheck> admin,
-                                         IapBooks books, IapBooksJob job) {
-        return new IapAdminController(svc, notifications, admin.getIfAvailable(), books, job);
+                                         ObjectProvider<IapAdminName> names, IapBooks books, IapBooksJob job) {
+        return new IapAdminController(svc, notifications, admin.getIfAvailable(), names.getIfAvailable(), books, job);
     }
 
     @Bean
