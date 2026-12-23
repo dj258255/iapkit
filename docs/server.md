@@ -142,7 +142,7 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | 이름 | 뜻 |
 |---|---|
 | `IAP_ENABLED` | `1`이면 켠다. 꺼져 있으면 경로도 정기 처리도 없다(`StoresFromEnv`가 nil) |
-| `IAP_APPLE_KEY_P8`, `IAP_APPLE_KEY_ID`, `IAP_APPLE_ISSUER_ID`, `IAP_APPLE_BUNDLE_ID` | App Store Server API 키. 넷 다 있어야 애플 경로가 생긴다 |
+| `IAP_APPLE_KEY_P8`, `IAP_APPLE_KEY_ID`, `IAP_APPLE_ISSUER_ID`, `IAP_APPLE_BUNDLE_ID` | App Store Server API 키. 넷 다 있어야 애플 경로가 생긴다. .p8 내용은 그대로, 줄바꿈 없이 한 줄로, base64로 넣어도 된다(Go) |
 | `IAP_GOOGLE_KEY_JSON`, `IAP_GOOGLE_PACKAGE` | Google Play Developer API 서비스 계정 키와 패키지 이름 |
 | `IAP_GOOGLE_PUSH_AUDIENCE`, `IAP_GOOGLE_PUSH_EMAIL` | 구글 알림(Pub/Sub 푸시)의 OIDC 토큰 확인 값. 없으면 구글 알림 경로를 열지 않고 경보(`configProblems`)를 남긴다 |
 | `IAP_SALES_PAUSED` | `1`이면 새 판매만 막는다. `GET /iap/me`의 `sales`가 false가 되고 결제 의도를 `409 iap_sales_paused`로 거절한다. 이미 결제한 거래의 제출·복원·알림·갱신·환불·대조는 그대로다. 구독은 앱이 `sales`를 받은 뒤부터 막힌다 |

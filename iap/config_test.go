@@ -1,7 +1,13 @@
 package iap
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"strings"
 	"testing"
 )
@@ -56,6 +62,43 @@ func TestDecodeKey(t *testing.T) {
 	for _, bad := range []string{"", "아무 글자", base64.StdEncoding.EncodeToString([]byte("not a key"))} {
 		if _, err := decodeKey(bad, "-----BEGIN"); err == nil {
 			t.Errorf("%q가 통과됨", bad)
+		}
+	}
+}
+
+// 한 줄짜리 입력 칸에 .p8을 붙이면 줄바꿈이 사라진다. 그래도 애플 클라이언트가 읽는 키가 나와야 한다
+func TestDecodeKeyLostNewlines(t *testing.T) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p8 := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	for name, in := range map[string]string{
+		"그대로":     p8,
+		"줄바꿈 없음":  strings.ReplaceAll(p8, "\n", ""),
+		"줄바꿈이 공백": strings.ReplaceAll(p8, "\n", " "),
+		"윈도 줄바꿈":  strings.ReplaceAll(p8, "\n", "\r\n"),
+		"글자 \\n":  strings.ReplaceAll(p8, "\n", `\n`),
+		"base64":  base64.StdEncoding.EncodeToString([]byte(p8)),
+	} {
+		got, err := decodeKey(in, "-----BEGIN")
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		b, _ := pem.Decode(got)
+		if b == nil || !bytes.Equal(b.Bytes, der) {
+			t.Errorf("%s: 키를 읽지 못함", name)
+		}
+	}
+	// 되살릴 수 없는 글은 손대지 않는다
+	for _, bad := range []string{"-----BEGIN PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----!!!-----END PRIVATE KEY-----"} {
+		if got, err := decodeKey(bad, "-----BEGIN"); err != nil || string(got) != bad {
+			t.Errorf("%q: %q %v", bad, got, err)
 		}
 	}
 }
