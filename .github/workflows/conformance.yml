@@ -5,7 +5,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths: ['conformance/**', 'java/**', 'migrations/**', '*.go', 'iap/**', 'example/**', 'go.mod', 'go.sum', '.github/workflows/conformance.yml']
+    paths: ['conformance/**', 'java/**', 'migrations/**', '*.go', 'kit/**', 'iap/**', 'example/**', 'go.mod', 'go.sum', '.github/workflows/conformance.yml']
 
 concurrency:
   group: conformance-${{ github.ref }}

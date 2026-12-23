@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/dj258255/iapkit"
+	"github.com/dj258255/iapkit/kit"
 )
 
 // spec.md 15.5: 계정 삭제

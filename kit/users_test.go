@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dj258255/iapkit/migrations"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -85,7 +86,7 @@ func TestMigrationsUsePlaceholder(t *testing.T) {
 	}
 	seen := 0
 	for _, name := range files {
-		data, err := migrations.ReadFile("migrations/" + name)
+		data, err := migrations.FS.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -122,7 +123,7 @@ func TestMigrationsRenderSameAsBefore(t *testing.T) {
 		if !ok {
 			continue // 새 파일은 이 시험이 지키는 대상이 아니다
 		}
-		data, err := migrations.ReadFile("migrations/" + name)
+		data, err := migrations.FS.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -132,7 +133,7 @@ func TestMigrationsRenderSameAsBefore(t *testing.T) {
 		}
 	}
 	for name := range want {
-		if _, err := migrations.ReadFile("migrations/" + name); err != nil {
+		if _, err := migrations.FS.ReadFile(name); err != nil {
 			t.Errorf("%s: 이미 나간 마이그레이션 파일이 없다", name)
 		}
 	}
@@ -150,7 +151,7 @@ func TestMigrationsUserIDColumnsRender(t *testing.T) {
 	uuidCfg, _ := buildUsers(Users{IDType: "UUID"})
 	total := 0
 	for _, name := range files {
-		data, err := migrations.ReadFile("migrations/" + name)
+		data, err := migrations.FS.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}

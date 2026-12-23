@@ -29,7 +29,7 @@ If your app server is not Go or Java, you can also run it as a standalone server
 
 ### 1. Requirements
 
-- Module: `github.com/dj258255/iapkit`. It is an independent module with its own `go.mod` (it does not import code from the app server). A server in the same repository uses it via `replace ./iapkit`; a server in another repository uses `go get`
+- Module: `github.com/dj258255/iapkit`; the package is in `kit/` (so are the Go files in the table above). The old top-level import path keeps working as an alias. It is an independent module with its own `go.mod` (it does not import code from the app server). A server in the same repository uses it via `replace ./iapkit`; a server in another repository uses `go get`
 - Go: the version in the kit's `go.mod` (1.27). It uses the `net/http` method path patterns (`"POST /iap/purchases"`)
 - PostgreSQL: CI tests against 14. It uses `hashtextextended`, so 11 or later
 - A user table in the app DB. The default is `users (id BIGINT PRIMARY KEY)`. The kit tables reference this table, and the per-user lock uses `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE` (it does not block writes to other tables that hold an FK)
@@ -43,7 +43,7 @@ If your app server is not Go or Java, you can also run it as a standalone server
 ### 2. Code
 
 ```go
-import "github.com/dj258255/iapkit"
+import "github.com/dj258255/iapkit/kit" // package name is iapkit
 
 // If the user table is not users(id BIGINT), pass the same option to Migrate and New:
 //   users := iapkit.WithUsers(iapkit.Users{Table: "members", ID: "member_id"})            // different name

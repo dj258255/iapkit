@@ -24,7 +24,9 @@
 ## 구성
 | 위치 | 내용 |
 |---|---|
-| `/` (Go 모듈) | 서버 쪽. PostgreSQL + pgx |
+| `/kit` | 서버 쪽 Go 패키지. PostgreSQL + pgx. 맨 위 `iapkit.go`는 예전 import 주소(`github.com/dj258255/iapkit`)를 위한 별칭 |
+| `/iap` | 스토어와 PG 어댑터(애플, 구글, 토스, PortOne, Stripe, PayPal, 나이스, KCP, 이니시스) |
+| `/migrations` | 결제 테이블 SQL. Go판과 Java판이 함께 씀 |
 | `/flutter` | 앱 쪽 Flutter 패키지 `iap_kit` |
 | `/react-native` | 앱 쪽 React Native 패키지. 실기기에서 확인 안 됨 |
 | `/java` | 서버 쪽 Java(Spring Boot)판. 초기 판. 실제 스토어와 확인 안 됨(`java/README.md`) |
@@ -37,11 +39,11 @@
 ## 상태
 - 이 저장소가 원본. 책장한켠 서버는 판 태그를 받아 씀(2026-12-10 전환, #5)
 - 책장한켠 앱에서 떼어 낸 코드. 두 스토어 샌드박스 시험 통과(2026-12)
-- 지금 판 `v0.13.0`(첫 판 `v0.1.0`). v0 동안의 약속과 변경 기록은 [`CHANGELOG.md`](CHANGELOG.md)
+- 지금 판 `v0.14.0`(첫 판 `v0.1.0`). v0 동안의 약속과 변경 기록은 [`CHANGELOG.md`](CHANGELOG.md)
 - 남은 일은 이슈와 마일스톤 참고. 앞으로의 순서는 [`docs/roadmap.md`](docs/roadmap.md), MSA·Kafka에서 쓰는 법은 [`docs/msa.md`](docs/msa.md)
 
 ## 설치
-- 서버(Go): `go get github.com/dj258255/iapkit@v0.13.0`. 붙이는 법은 [`docs/server.md`](docs/server.md)
+- 서버(Go): `go get github.com/dj258255/iapkit@v0.14.0`. import는 `github.com/dj258255/iapkit/kit`. 붙이는 법은 [`docs/server.md`](docs/server.md)
 - 앱(Flutter): git 의존성. `pubspec.yaml`에 `url`, `path: flutter`, `ref`를 적는다([`flutter/README.md`](flutter/README.md)). pub.dev에는 올리지 않았다
 - 앱(React Native): npm에 올리지 않았다. 폴더째 복사하거나 `file:` 의존성([`react-native/README.md`](react-native/README.md))
 - 서버(Java): 어디에도 배포하지 않았다. 로컬에서 `./gradlew publishToMavenLocal`([`java/README.md`](java/README.md))

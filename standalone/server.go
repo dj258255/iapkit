@@ -20,8 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/dj258255/iapkit"
 	"github.com/dj258255/iapkit/iap"
+	"github.com/dj258255/iapkit/kit"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )

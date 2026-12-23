@@ -3,9 +3,9 @@ name: java
 # Java(Spring Boot) 판 시험. java/ 아래, 같이 쓰는 migrations/, 같은 DB를 함께 쓰는 확인(cross-check.sh)에 쓰는 Go 예제와 키트가 바뀔 때 돈다
 on:
   push:
-    paths: ['java/**', 'migrations/**', '*.go', 'iap/**', 'example/**', 'go.mod', 'go.sum', '.github/workflows/java.yml']
+    paths: ['java/**', 'migrations/**', '*.go', 'kit/**', 'iap/**', 'example/**', 'go.mod', 'go.sum', '.github/workflows/java.yml']
   pull_request:
-    paths: ['java/**', 'migrations/**', '*.go', 'iap/**', 'example/**', 'go.mod', 'go.sum', '.github/workflows/java.yml']
+    paths: ['java/**', 'migrations/**', '*.go', 'kit/**', 'iap/**', 'example/**', 'go.mod', 'go.sum', '.github/workflows/java.yml']
 
 jobs:
   test:

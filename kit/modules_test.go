@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dj258255/iapkit/migrations"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -77,7 +78,7 @@ func TestMigrationModuleBoundaries(t *testing.T) {
 	sqls := map[int]string{}
 	comment := regexp.MustCompile(`--[^\n]*`)
 	for i, name := range files {
-		data, err := migrations.ReadFile("migrations/" + name)
+		data, err := migrations.FS.ReadFile(name)
 		if err != nil {
 			t.Fatal(err)
 		}
