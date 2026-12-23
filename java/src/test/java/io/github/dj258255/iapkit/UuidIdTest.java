@@ -358,4 +358,21 @@ class UuidIdTest {
         assertEquals(1, ok.get());
         assertEquals(60, count("SELECT spent FROM app_wallet"));
     }
+
+    /** 운영자 지급도 UUID 사용자에게 된다: 번호는 UUID 글자이고, UUID가 아닌 번호는 400이다 */
+    @Test
+    @SuppressWarnings("unchecked")
+    void operatorGrantWithUuidUser() throws Exception {
+        String u = newUser();
+        tokenOf(u);
+        Resp g = call("POST", "/admin/iap/users/" + u + "/grants", null, Map.of("entitlement", "pro", "reason", "운영진"), true);
+        assertEquals(201, g.status());
+        assertEquals(u, ((Map<String, Object>) g.body().get("grant")).get("user_id"));
+        Resp me = call("GET", "/iap/me", u, null);
+        assertEquals(List.of("pro"), me.body().get("entitlements"));
+        assertEquals(1, ((List<Object>) me.body().get("grants")).size());
+        assertEquals(400, call("POST", "/admin/iap/users/7/grants", null, Map.of("entitlement", "pro", "reason", "x"), true).status());
+        assertEquals(404, call("POST", "/admin/iap/users/" + newUser() + "/grants", null, Map.of("entitlement", "pro", "reason", "x"), true).status());
+        assertEquals(1, ((List<Object>) call("GET", "/admin/iap/users/" + u, null, null, true).body().get("grants")).size());
+    }
 }
