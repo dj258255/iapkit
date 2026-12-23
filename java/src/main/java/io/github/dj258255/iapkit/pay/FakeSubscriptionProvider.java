@@ -15,6 +15,13 @@ public class FakeSubscriptionProvider extends FakePaymentProvider implements Sub
         keyAtPrepare = true;
     }
 
+    @Override public synchronized void reset() {
+        super.reset();
+        keyAtPrepare = true;
+        subs.clear();
+        period = Duration.ofDays(30);
+    }
+
     /** 구독 결제창을 사용자가 마친 것으로 만든다. [세션 키, 구독 ID] */
     public synchronized String[] paySubscription(String orderId) {
         String key = payPrepared(orderId);

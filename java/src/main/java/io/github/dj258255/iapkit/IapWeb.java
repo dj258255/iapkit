@@ -23,6 +23,10 @@ class IapWeb {
     /** 경로 → 공급자. 비어 있으면 스토어 밖 결제 경로가 없는 것과 같다 */
     final Map<String, PaymentProvider> providers;
     private volatile boolean moduleSeen;
+    /** 사람이 봐야 하는 일을 이벤트로도 알린다. 자동 설정이 채운다 */
+    java.util.function.Consumer<IapAlertEvent> alerts;
+    /** 일반 결제와 운영자 취소. 자동 설정이 채운다 */
+    IapWebPay pay;
 
     IapWeb(IapService svc, Map<String, PaymentProvider> providers) {
         this.svc = svc;
@@ -84,6 +88,13 @@ class IapWeb {
         } catch (RuntimeException e) {
             throw new IllegalStateException("iap provider " + what + " failed: " + e.getClass().getSimpleName());
         }
+    }
+
+    /** 공급자가 이미 처리한 결과를 적는 동안 인터럽트 표시를 내렸다가 되돌린다({@link IapStoreCalls#uninterrupted}) */
+    static <T> T kept(Supplier<T> record) {
+        java.util.concurrent.atomic.AtomicReference<T> out = new java.util.concurrent.atomic.AtomicReference<>();
+        IapStoreCalls.uninterrupted(() -> out.set(record.get()));
+        return out.get();
     }
 
     /** 로그와 처리 기록에 남길 짧은 설명. DB 오류 문구에는 값(결제 키)이 섞일 수 있어 SQLSTATE만 적는다 */

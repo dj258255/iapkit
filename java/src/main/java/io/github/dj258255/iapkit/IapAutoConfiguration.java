@@ -102,7 +102,8 @@ public class IapAutoConfiguration {
 
     /** 스토어 밖 결제(16장). 앱이 PaymentProvider 빈을 주면 그 경로가 켜진다 */
     @Bean
-    IapWeb iapWeb(IapService svc, ObjectProvider<PaymentProvider> providers) {
+    IapWeb iapWeb(IapService svc, IapNotifications notifications, ObjectProvider<PaymentProvider> providers,
+                  org.springframework.context.ApplicationEventPublisher events) {
         Map<String, PaymentProvider> byRoute = new LinkedHashMap<>();
         providers.orderedStream().forEach(p -> byRoute.put(p.route(), p));
         for (String route : byRoute.keySet()) {
@@ -113,6 +114,8 @@ public class IapAutoConfiguration {
             }
         }
         IapWeb web = new IapWeb(svc, byRoute);
+        web.alerts = events::publishEvent;
+        web.pay = new IapWebPay(web, notifications);
         svc.web = web;
         return web;
     }
@@ -141,7 +144,7 @@ public class IapAutoConfiguration {
 
     @Bean
     IapWorker iapWorker(IapService svc, IapNotifications notifications, DataSource ds, org.springframework.context.ApplicationEventPublisher events,
-                        IapEvents iapEvents, IapWebhooks webhooks) {
+                        IapEvents iapEvents, IapWebhooks webhooks, IapWeb web) { // web: 스토어 밖 결제 단계가 쓰는 svc.web이 먼저 만들어지게
         return new IapWorker(svc, notifications, ds, events::publishEvent, iapEvents, webhooks);
     }
 
@@ -176,6 +179,13 @@ public class IapAutoConfiguration {
     @ConditionalOnWebApplication
     IapAdminController iapAdminController(IapService svc, IapNotifications notifications, ObjectProvider<IapAdminCheck> admin) {
         return new IapAdminController(svc, notifications, admin.getIfAvailable());
+    }
+
+    /** 스토어 밖 결제 경로(/iap/web/**, /admin/iap/web/**). 공급자 빈이 없으면 없는 경로처럼 404다 */
+    @Bean
+    @ConditionalOnWebApplication
+    IapWebController iapWebController(IapService svc, IapWeb web, IapController controller, ObjectProvider<IapAdminCheck> admin) {
+        return new IapWebController(svc, web, controller, admin.getIfAvailable());
     }
 
     @Bean

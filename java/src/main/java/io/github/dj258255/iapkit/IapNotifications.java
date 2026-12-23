@@ -111,6 +111,8 @@ class IapNotifications {
 
     private String[] processInner(Row n) {
         IapStore store = svc.stores.get(n.route());
+        IapWeb web = svc.web;
+        if (store == null && web != null && web.pay != null && web.providers.containsKey(n.route())) return web.pay.processNotice(web.providers.get(n.route()), n);
         if (store == null) return new String[] {"failed", "그 경로의 스토어가 꺼져 있음"};
         if (n.targetId().isEmpty()) return new String[] {"ignored", "다시 물어볼 거래가 없는 알림"};
         Kind kind = n.kind().isEmpty() ? null : Kind.of(n.kind());

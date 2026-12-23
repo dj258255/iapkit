@@ -71,7 +71,7 @@ public class IapController {
     }
 
     /** 로그인한 사용자 번호(Long 또는 UUID). 종류가 사용자 테이블 설정과 다르면 IllegalArgumentException(500) */
-    private Object user(HttpServletRequest req) {
+    Object user(HttpServletRequest req) {
         Optional<?> found = idUsers != null ? idUsers.resolve(req) : users.resolve(req);
         Object v = found.orElseThrow(() -> service.keyed(401, "unauthorized", "unauthorized"));
         return service.ledger.usersConfig().userOf(v);
@@ -209,7 +209,7 @@ public class IapController {
     }
 
     /** 이 컨트롤러의 오류를 Go판 오류 모양으로 바꾼다 */
-    @RestControllerAdvice(assignableTypes = {IapController.class, IapAdminController.class, IapWebhookAdminController.class})
+    @RestControllerAdvice(assignableTypes = {IapController.class, IapAdminController.class, IapWebhookAdminController.class, IapWebController.class})
     static class Errors {
         private final IapRules rules;
 

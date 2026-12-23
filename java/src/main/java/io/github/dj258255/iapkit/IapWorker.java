@@ -80,7 +80,7 @@ public class IapWorker {
     }
 
     /** 대조 한 바퀴(2분) 안에서 단계마다 끝나야 하는 시각(시작부터, 초). 앞 단계가 느린 스토어에 묶여도 뒤 단계가 돌 시간을 남긴다(Go판 iapSweepStages) */
-    static final int STAGE_CONFIRM = 30, STAGE_CATCH_UP = 60, STAGE_NOTICES = 80, STAGE_REFUNDS = 95, STAGE_SUBSCRIPTIONS = 115;
+    static final int STAGE_CONFIRM = 30, STAGE_CATCH_UP = 60, STAGE_NOTICES = 80, STAGE_PAYMENTS = 88, STAGE_REFUNDS = 95, STAGE_SUBSCRIPTIONS = 115;
     /** 시험용: 단계 마감 시각에 곱한다(0이면 모든 단계가 시작하자마자 마감). 진행 중인 스토어 호출은 끊지 못하고 항목 사이에서만 확인한다 */
     volatile double stageScale = 1.0;
 
@@ -147,6 +147,17 @@ public class IapWorker {
         } catch (RuntimeException e) {
             log.warn("iap sweep notices stage failed: {}", e.toString());
         }
+        // 3-1. 스토어 밖 결제(16.9): 결과 모름 · 대기를 다시 묻는다
+        int payments = 0;
+        IapWeb web = svc.web;
+        if (web != null && web.pay != null) {
+            try {
+                if (over(start, STAGE_PAYMENTS)) cut++;
+                else payments += web.pay.reconcile(() -> over(start, STAGE_PAYMENTS));
+            } catch (RuntimeException e) {
+                log.warn("iap sweep web payment stage failed: {}", IapWeb.brief(e));
+            }
+        }
         // 4. 주지 않은 거래의 환불(구글만)
         try {
             List<String> routes = svc.stores.values().stream().filter(s -> s instanceof IapRefunder && !svc.rest.resting(s.route())).map(IapStore::route).toList();
@@ -184,6 +195,8 @@ public class IapWorker {
             for (String[] d : due) {
                 if (over(start, STAGE_SUBSCRIPTIONS)) { cut++; break; }
                 IapStore store = svc.stores.get(d[0]);
+                // 공급자 구독(16.6.1)은 3-1 단계가 읽는다. 여기서 updated_at을 건드리면 그 단계의 차례가 밀린다
+                if (store == null && web != null && web.providers.containsKey(d[0])) continue;
                 if (store != null && svc.rest.resting(d[0])) { resting++; continue; } // 미루지 않는다. 쉬는 동안 순서를 흐트러뜨릴 이유가 없다
                 if (store == null) {
                     // 꺼진 경로의 줄이 매번 맨 앞에 뽑혀 다른 구독의 차례를 막지 않게 한다
@@ -232,7 +245,7 @@ public class IapWorker {
         }
         raiseAlerts();
         String summary = "confirmed=" + confirmed + " notices=" + notices + " noticesFailed=" + noticesFailed + " refunds=" + refunds + " refreshed=" + refreshed
-                + " backfilled=" + backfilled + " voided=" + voided + " renewals=" + renewals + " refundsHeld=" + heldRefunds + " resting=" + resting + " cut=" + cut;
+                + " backfilled=" + backfilled + " voided=" + voided + " renewals=" + renewals + " refundsHeld=" + heldRefunds + " resting=" + resting + " cut=" + cut + " payments=" + payments;
         log.debug("iap sweep: {}", summary);
         return summary;
     }

@@ -46,6 +46,25 @@ public class FakePaymentProvider implements PaymentProvider, Preparer, OrderLook
 
     @Override public Env env() { return env; }
 
+    /** 시험 사이에 결제 장부와 주입한 동작을 비운다 */
+    public synchronized void reset() {
+        pays.clear();
+        idem.clear();
+        calls.clear();
+        nextConfirm.clear();
+        nextCancel.clear();
+        prepared.clear();
+        alias.clear();
+        confirmLost = false;
+        cancelLost = false;
+        keyAtPrepare = false;
+        captureByUs = false;
+        sessionTtl = null;
+        getError = null;
+        delay = Duration.ZERO;
+        env = Env.PRODUCTION;
+    }
+
     synchronized void count(String method) { calls.merge(method, 1, Integer::sum); }
 
     public synchronized int calls(String method) { return calls.getOrDefault(method, 0); }

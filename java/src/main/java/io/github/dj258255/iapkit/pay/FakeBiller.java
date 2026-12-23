@@ -16,6 +16,14 @@ public class FakeBiller extends FakePaymentProvider implements Biller {
 
     public FakeBiller(String route) { super(route); }
 
+    @Override public synchronized void reset() {
+        super.reset();
+        keys.clear();
+        deleted.clear();
+        declines.clear();
+        deleteError = null;
+    }
+
     /** 다음 결제가 e를 던진다. {@link PaymentUnknownException}이면 결제는 하고 응답만 잃는다 */
     public synchronized void decline(RuntimeException e) { declines.add(e); }
 

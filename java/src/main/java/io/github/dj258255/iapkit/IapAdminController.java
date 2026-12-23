@@ -60,8 +60,10 @@ public class IapAdminController {
     }
 
     /** 쿼리 결과를 칸 이름 그대로의 JSON으로 만든다. 줄이 없으면 빈 목록이다. 시각은 UTC 초 단위 문자열이다 */
-    List<Map<String, Object>> rows(String sql, Object... args) {
-        return svc.ledger.jdbc.query(sql, (rs, i) -> {
+    List<Map<String, Object>> rows(String sql, Object... args) { return rows(svc.ledger.jdbc, sql, args); }
+
+    static List<Map<String, Object>> rows(org.springframework.jdbc.core.JdbcTemplate jdbc, String sql, Object... args) {
+        return jdbc.query(sql, (rs, i) -> {
             Map<String, Object> m = new LinkedHashMap<>();
             var md = rs.getMetaData();
             for (int c = 1; c <= md.getColumnCount(); c++) {
