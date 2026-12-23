@@ -61,7 +61,7 @@ class IapRecognition {
 
     static final class Plan {
         boolean ok, unknown, revoked;
-        long n, posted;
+        long n, posted, rowId;
         Span span;
         int days;
         String productId = "", country = "", currency = "";
@@ -192,6 +192,7 @@ class IapRecognition {
         }, route, txn);
         p.ok = true;
         IapJournal.Row cur = journal.reread(route, txn);
+        if (cur != null) p.rowId = cur.id();
         if (cur != null && cur.state().equals("revoked") && cur.revokedAt() != null) {
             p.revoked = true;
             if (limit == null || cur.revokedAt().isBefore(limit)) limit = cur.revokedAt();
@@ -215,6 +216,7 @@ class IapRecognition {
         int n = 0;
         for (IapLedgerConfig.RecogEntry r : p.entries) {
             IapJournal.Entry e = new IapJournal.Entry("recognition:" + route + ":" + txn + ":" + MONTH.format(r.month()), "recognition");
+            e.rowId = p.rowId;
             e.route = route;
             e.txn = txn;
             e.productId = p.productId;
@@ -287,14 +289,14 @@ class IapRecognition {
                     res.posted += n[0];
                 } catch (RuntimeException e) {
                     if (!stop.getAsBoolean() && res.error == null) {
-                        res.error = new IllegalStateException("recognition route=" + route + ": " + IapJournal.rootMessage(e), e);
+                        res.error = new IllegalStateException("recognition route=" + route + ": " + IapJournal.safeMessage(e));
                     }
                 }
             });
             res.next = w.next();
             res.done = w.done();
         } catch (RuntimeException e) {
-            if (!stop.getAsBoolean() && res.error == null) res.error = e;
+            if (!stop.getAsBoolean() && res.error == null) res.error = new IllegalStateException(IapJournal.safeMessage(e));
         }
         return res;
     }

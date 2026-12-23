@@ -56,6 +56,8 @@ class IapJournal {
         final String key, kind;
         String route = "", txn = "", productId = "", purchaseKind = "", country = "", currency = "";
         Instant occurredAt;
+        /** 원장 줄 번호. 오류 문구는 키 대신 이 번호로 거래를 가리킨다(없으면 0) */
+        long rowId;
         long reversesId;
         String basis = "", memo = "", actor = "";
         List<Line> lines = List.of();
@@ -68,6 +70,7 @@ class IapJournal {
         }
 
         void of(Row r) {
+            rowId = r.id();
             route = r.route();
             txn = r.txn();
             productId = r.productId();
@@ -117,20 +120,22 @@ class IapJournal {
         throw new IllegalStateException("iap journal: no open period after " + p);
     }
 
+    /** 오류 문구에 event_key를 넣지 않는다(키에 거래 ID나 구매 토큰이 들어 있다). 종류와 원장 줄 번호로만 가리킨다 */
     private static void check(Entry e, List<Line> lines) {
+        String name = "iap journal " + e.kind + (e.rowId > 0 ? " id=" + e.rowId : "");
         if (e.key.isEmpty() || e.kind.isEmpty() || e.occurredAt == null || e.currency.length() != 3) {
-            throw new IllegalStateException("iap journal \"" + e.key + "\": key, kind, currency and occurred_at are required");
+            throw new IllegalStateException(name + ": key, kind, currency and occurred_at are required");
         }
-        if (lines.isEmpty()) throw new IllegalStateException("iap journal \"" + e.key + "\": no lines");
+        if (lines.isEmpty()) throw new IllegalStateException(name + ": no lines");
         long d = 0, c = 0;
         for (Line l : lines) {
             if (!ACCOUNTS.contains(l.account()) || l.debit() < 0 || l.credit() < 0 || (l.debit() > 0) == (l.credit() > 0)) {
-                throw new IllegalStateException("iap journal \"" + e.key + "\": bad line " + l);
+                throw new IllegalStateException(name + ": bad line " + l);
             }
             d = Math.addExact(d, l.debit());
             c = Math.addExact(c, l.credit());
         }
-        if (d != c) throw new IllegalStateException("iap journal \"" + e.key + "\": unbalanced (debit " + d + ", credit " + c + ")");
+        if (d != c) throw new IllegalStateException(name + ": unbalanced (debit " + d + ", credit " + c + ")");
     }
 
     /**
@@ -314,7 +319,7 @@ class IapJournal {
                 try {
                     list = rows(POSTABLE + " AND src.id > ? AND " + st.where() + " ORDER BY src.id LIMIT ?", cursor, page);
                 } catch (RuntimeException e) {
-                    fail(res, e);
+                    fail(res, new IllegalStateException(safeMessage(e)));
                     break;
                 }
                 for (Row r : list) {
@@ -324,7 +329,7 @@ class IapJournal {
                         if (st.post().post(r)) st.add().accept(res, 1);
                     } catch (RuntimeException e) {
                         if (stop.getAsBoolean()) break pages; // 시간이 다 돼 끊긴 줄은 다음에 다시 본다
-                        fail(res, new IllegalStateException("route=" + r.route() + " id=" + r.id() + ": " + rootMessage(e), e));
+                        fail(res, new IllegalStateException("route=" + r.route() + " id=" + r.id() + ": " + safeMessage(e))); // 원인을 달지 않는다
                     }
                     last = r.id();
                     seen++;
@@ -348,8 +353,20 @@ class IapJournal {
         if (res.error == null) res.error = e;
     }
 
-    static String rootMessage(Throwable t) {
+    /**
+     * 로그와 운영자 응답에 내도 되는 오류 문구. DB 오류는 서버의 message와 SQLState만 쓴다.
+     * getMessage() 전체의 DETAIL·WHERE에는 event_key나 거래 ID 같은 줄의 값이 들어갈 수 있다.
+     */
+    static String safeMessage(Throwable t) {
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            if (c instanceof java.sql.SQLException s) {
+                // pgjdbc는 첫 줄이 "ERROR: 서버 message"이고 DETAIL·WHERE·HINT는 다음 줄부터다
+                String m = s.getMessage() == null ? "database error" : s.getMessage().split("\\R", 2)[0];
+                return m + " (SQLSTATE " + s.getSQLState() + ")";
+            }
+            if (c.getCause() == c) break;
+        }
         while (t.getCause() != null && t.getCause() != t) t = t.getCause();
-        return t.getMessage();
+        return String.valueOf(t.getMessage());
     }
 }

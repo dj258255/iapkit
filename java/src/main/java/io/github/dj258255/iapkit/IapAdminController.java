@@ -94,7 +94,7 @@ public class IapAdminController {
         try {
             if (books.moduleOn()) out.put("ledger", job.check());
         } catch (RuntimeException e) {
-            log.warn("iap ledger check failed: {}", e.toString());
+            log.warn("iap ledger check failed: {}", IapJournal.safeMessage(e));
         }
         return ok(out);
     }

@@ -107,7 +107,7 @@ class LedgerJournalTest extends LedgerTestBase {
 
     private String sqlState(Runnable r) {
         RuntimeException e = assertThrows(RuntimeException.class, r::run);
-        return IapController.Errors.sqlState(e) + " " + IapJournal.rootMessage(e);
+        return IapController.Errors.sqlState(e) + " " + IapJournal.safeMessage(e);
     }
 
     @Test
@@ -263,6 +263,35 @@ class LedgerJournalTest extends LedgerTestBase {
         }
         job.stage(Duration.ofSeconds(30));
         assertNotNull(get("purchase:apple:boom"));
+    }
+
+    /** 오류 문구에 거래 ID와 분개 키를 넣지 않는다: DB 오류의 DETAIL, 분개 검사 문구 모두 */
+    @Test
+    void errorsNeverCarryTransactionIds() throws Exception {
+        String txn = "SECRET-TXN-4711";
+        buy(txn, "2047-02-10 09:00").product().price(1_000_000L).save();
+        jdbc.execute("CREATE OR REPLACE FUNCTION ledger_test_leak() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN"
+                + " RAISE EXCEPTION 'leak test' USING ERRCODE = '23505', DETAIL = 'Key (event_key)=(' || NEW.event_key || ') already exists.'; END $$");
+        jdbc.execute("CREATE TRIGGER ledger_test_leak BEFORE INSERT ON iap_journal FOR EACH ROW EXECUTE FUNCTION ledger_test_leak()");
+        try {
+            IapJournal.Fill f = journal.fill();
+            assertEquals(1, f.failed);
+            assertTrue(f.error.getMessage().contains("leak test (SQLSTATE 23505)"), f.error.getMessage());
+            assertNull(f.error.getCause());
+            assertTrue(!f.error.getMessage().contains(txn), f.error.getMessage());
+            job.stage(Duration.ofSeconds(30));
+            assertTrue(job.lastError.contains("leak test") && !job.lastError.contains(txn), job.lastError);
+            for (String path : List.of("/admin/iap/ledger/health", "/admin/iap/stats")) {
+                String body = send("GET", path, "", null).getContentAsString();
+                assertTrue(body.contains("leak test") && !body.contains(txn), body);
+            }
+        } finally {
+            jdbc.execute("DROP TRIGGER ledger_test_leak ON iap_journal");
+        }
+        IapJournal.Entry bad = adjustment("purchase:apple:" + txn, kst("2047-02-10 09:00"), 5);
+        bad.lines = List.of(IapJournal.Line.debit("revenue", 5), IapJournal.Line.credit("refunds", 4));
+        RuntimeException err = assertThrows(RuntimeException.class, () -> books.inTx(() -> journal.insert(bad)));
+        assertTrue(err.getMessage().contains("iap journal adjustment: unbalanced") && !err.getMessage().contains(txn), err.getMessage());
     }
 
     /** 수수료 단계는 앞 바퀴가 멈춘 자리에서 이어 간다. 한 바퀴의 상한(시험은 3건) 안에서도 뒤쪽 거래에 닿는다 */

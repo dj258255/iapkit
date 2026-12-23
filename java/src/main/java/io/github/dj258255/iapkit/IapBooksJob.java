@@ -67,7 +67,7 @@ public class IapBooksJob {
                 return 0;
             }
         } catch (RuntimeException e) {
-            log.warn("iap ledger stage skipped: {}", e.toString()); // DB 오류는 다음 바퀴에 다시
+            log.warn("iap ledger stage skipped: {}", IapJournal.safeMessage(e)); // DB 오류는 다음 바퀴에 다시
             return 0;
         }
         if (left.isNegative() || left.isZero()) return 0;
@@ -96,7 +96,7 @@ public class IapBooksJob {
                     errText = fill.failed + " failed, first: " + fill.error.getMessage();
                 }
             } catch (RuntimeException e) {
-                errText = "ledger fill: " + IapJournal.rootMessage(e);
+                errText = "ledger fill: " + IapJournal.safeMessage(e);
             }
             // 수익 인식(끝난 달만이라 10분마다). 한 바퀴에 다 못 하면 본 자리에서 다음 바퀴에 이어 간다
             if ((!recogCur.isStart() || Duration.between(recogAt, now).compareTo(RECOG_EVERY) >= 0) && !stop.getAsBoolean()) {
@@ -122,7 +122,7 @@ public class IapBooksJob {
             try {
                 for (IapAlertEvent a : alertsOf(check())) alert(a, now);
             } catch (RuntimeException e) {
-                log.warn("iap ledger check failed: {}", e.toString());
+                log.warn("iap ledger check failed: {}", IapJournal.safeMessage(e));
             }
         }
         if (Duration.between(purgedAt, now).compareTo(Duration.ofHours(24)) >= 0 && !stop.getAsBoolean()) {
@@ -130,7 +130,7 @@ public class IapBooksJob {
             try {
                 purge(now);
             } catch (RuntimeException e) {
-                log.warn("iap ledger purge failed: {}", e.toString());
+                log.warn("iap ledger purge failed: {}", IapJournal.safeMessage(e));
             }
         }
         return lastPosted;
@@ -148,7 +148,7 @@ public class IapBooksJob {
             try {
                 alerts.accept(a);
             } catch (RuntimeException e) {
-                log.warn("iap alert listener failed: {}", e.toString());
+                log.warn("iap alert listener failed: {}", IapJournal.safeMessage(e));
             }
         }
     }
