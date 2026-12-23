@@ -112,6 +112,7 @@ public class IapService {
     <T> T inTx(java.util.function.Supplier<T> body) {
         return tx.execute(status -> {
             ledger.applyTimeouts();
+            IapRequestId.tag(ledger.jdbc); // 이 트랜잭션이 바꾸는 권한의 이벤트에 요청 ID를 싣는다(018 트리거). 요청 밖(정기 작업)이면 하지 않는다
             return body.get();
         });
     }

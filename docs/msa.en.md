@@ -105,8 +105,8 @@
     kit.StartWorker(ctx)
     ```
 
-  - Standalone server (C) and the Java version: run the relay `iapkit-kafka-relay` alongside (`docker build -f kafka/Dockerfile .`). It connects only to the payment DB and opens no HTTP. Environment variables: `DATABASE_URL`, `IAPKIT_KAFKA_BROKERS`, `IAPKIT_KAFKA_TOPIC`, `IAPKIT_KAFKA_NAME` (default `kafka`)
-  - There is no Java module (`iapkit-kafka`) yet. Java apps also use the relay
+  - Standalone server (C) and the Java version (until a Kafka module exists): run the relay `iapkit-kafka-relay` alongside (`docker build -f kafka/Dockerfile .`). It connects only to the payment DB and opens no HTTP. Environment variables: `DATABASE_URL`, `IAPKIT_KAFKA_BROKERS`, `IAPKIT_KAFKA_TOPIC`, `IAPKIT_KAFKA_NAME` (default `kafka`)
+  - There is no Java module (`iapkit-kafka`) yet. The Java version has `IapEventPublisher`, the `IapPublisher` bean and `IapPublishers#run` (the counterpart of `Kit.RunPublisher`), so the slot for that module exists. For now Java apps also use the relay
 - Message: the key is the user ID (the same user goes to the same partition, in order), the value is the event JSON from 14.1, and the headers are `event-id` and `event-type`. The producer is idempotent (franz-go default) with `acks=all`. Create the topic in advance
 - The publishing job runs on only one of the multiple servers per name (`pg_try_advisory_lock`). It reads `iap_events` in cursor order, 100 rows at a time, publishes them, and once all are accepted it records the cursor in the DB (`iap_webhook_state`, the same table as webhooks)
   - A cursor name must not collide with a webhook name
