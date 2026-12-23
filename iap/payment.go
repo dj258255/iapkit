@@ -150,6 +150,10 @@ type CancelRequest struct {
 	Payment Payment
 }
 
+// ApprovalKeyed는 결제 키가 승인 응답에서만 나오는 공급자(KCP tno)가 구현한다. 키트는 앱이 보낸 결제 키를 저장하기 전에 거절한다.
+// 받아 두면 남의 결제 번호를 먼저 차지해 진짜 승인이 키 중복으로 막힐 수 있다
+type ApprovalKeyed interface{ KeyFromApprovalOnly() }
+
 // PaymentHint는 웹훅 본문에서 꺼낸 "어느 결제를 다시 볼지"다. 상태는 담지 않는다(본문을 믿지 않는다).
 type PaymentHint struct {
 	ProviderKey   string // 있으면 이 키로 조회한다

@@ -440,6 +440,9 @@ func (s *Kit) iapWebConfirm(w http.ResponseWriter, r *http.Request) error {
 	if row.State != "pending" && row.State != "unknown" {
 		return s.iapWebReplyState(ctx, w, user, row)
 	}
+	if _, ok := prov.(iap.ApprovalKeyed); ok && body.ProviderKey != "" && row.ProviderKey == "" {
+		return bad // 결제 키가 승인 응답에만 있는 공급자다. 앱이 보낸 키는 저장하지 않는다
+	}
 	if body.ProviderKey == "" {
 		body.ProviderKey = row.ProviderKey
 	}

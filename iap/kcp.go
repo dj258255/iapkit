@@ -116,6 +116,10 @@ func KCPFromEnv(env func(string) string) (*KCP, error) {
 }
 
 func (k *KCP) Route() Route { return RouteKCP }
+
+// KeyFromApprovalOnly: tno는 승인 응답에만 있다(ApprovalKeyed)
+func (k *KCP) KeyFromApprovalOnly() {}
+
 func (k *KCP) Env() Env {
 	if k.c.Sandbox {
 		return EnvSandbox

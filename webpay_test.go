@@ -700,6 +700,29 @@ func TestWebPayKeyAfterConfirm(t *testing.T) {
 	}
 }
 
+// approvalKeyedPG는 결제 키가 승인 응답에서만 나오는 공급자(KCP)를 흉내 낸다
+type approvalKeyedPG struct{ *iap.FakePG }
+
+func (approvalKeyedPG) KeyFromApprovalOnly() {}
+
+func TestWebPayClientKeyNotStored(t *testing.T) {
+	w := newWebEnv(t)
+	w.srv.Payments = map[iap.Route]iap.PaymentProvider{"toss": approvalKeyedPG{w.pg}}
+	w.h = w.srv.Handler()
+	token, _ := w.user()
+	order, key := w.open(token, 2026)
+	if code, body := w.confirm(token, order, key, 4900); code != 400 {
+		t.Fatalf("앱이 보낸 결제 키를 받았다 %d %v", code, body)
+	}
+	var stored *string
+	if err := w.db.QueryRow(w.ctx, `SELECT provider_key FROM iap_payments WHERE order_id=$1`, order).Scan(&stored); err != nil || stored != nil {
+		t.Fatalf("저장된 결제 키 %v %v", stored, err)
+	}
+	if st, _, _ := w.payState(order); st != "pending" {
+		t.Fatalf("상태 %s", st)
+	}
+}
+
 func TestWebPayNoticeByOtherID(t *testing.T) {
 	// 공급자 쪽 환불 알림이 우리 결제 키가 아닌 번호(Stripe PaymentIntent)를 가리킨다 → 공급자에 물어 주문을 찾는다
 	w := newWebEnv(t)
