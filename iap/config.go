@@ -2,6 +2,7 @@ package iap
 
 import (
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"strings"
@@ -91,17 +92,38 @@ func allOrNone(getenv func(string) string, names []string) (bool, error) {
 }
 
 // decodeKey는 키를 그대로 넣었든 base64로 넣었든 원래 내용으로 돌려준다.
-// 여러 줄 값을 못 넣는 배포 환경을 위해 base64와 글자 "\n"도 받는다.
+// 여러 줄 값을 못 넣는 배포 환경을 위해 base64, 글자 "\n", 줄바꿈이 사라진 PEM도 받는다.
 func decodeKey(v, prefix string) ([]byte, error) {
 	v = strings.TrimSpace(v)
 	if strings.HasPrefix(v, prefix) {
-		return []byte(strings.ReplaceAll(v, `\n`, "\n")), nil
+		return []byte(rewrapPEM(strings.ReplaceAll(v, `\n`, "\n"))), nil
 	}
 	raw, err := base64.StdEncoding.DecodeString(v)
 	if err != nil || !strings.HasPrefix(strings.TrimSpace(string(raw)), prefix) {
 		return nil, fmt.Errorf("키 형식을 알 수 없음 (%q로 시작하는 내용이나 그 base64여야 함)", prefix)
 	}
 	return raw, nil
+}
+
+// rewrapPEM은 줄바꿈이 사라진 PEM을 되살린다. 한 줄짜리 입력 칸에 .p8을 붙이면 줄바꿈이 없어지거나 공백이 되고,
+// 그러면 켤 때는 멀쩡해 보이다가 애플에 물을 때마다 실패한다. 읽히는 PEM과 되살릴 수 없는 글은 그대로 돌려준다.
+func rewrapPEM(v string) string {
+	if b, _ := pem.Decode([]byte(v)); b != nil {
+		return v
+	}
+	label, rest, ok := strings.Cut(strings.TrimPrefix(v, "-----BEGIN "), "-----")
+	if !ok {
+		return v
+	}
+	body, _, ok := strings.Cut(rest, "-----END "+label+"-----")
+	if !ok {
+		return v
+	}
+	fixed := "-----BEGIN " + label + "-----\n" + strings.Join(strings.Fields(body), "") + "\n-----END " + label + "-----\n"
+	if b, _ := pem.Decode([]byte(fixed)); b == nil {
+		return v
+	}
+	return fixed
 }
 
 // envAppleExternal이 "on"이면 애플 외부 구매 보고를 켠다. 키는 애플 스토어 키(IAP_APPLE_*)를 그대로 쓴다

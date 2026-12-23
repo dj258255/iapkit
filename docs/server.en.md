@@ -141,7 +141,7 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | Name | Meaning |
 |---|---|
 | `IAP_ENABLED` | Turned on when `1`. When off, there are no paths and no periodic processing (`StoresFromEnv` returns nil) |
-| `IAP_APPLE_KEY_P8`, `IAP_APPLE_KEY_ID`, `IAP_APPLE_ISSUER_ID`, `IAP_APPLE_BUNDLE_ID` | App Store Server API key. All four must be present for the Apple route to exist |
+| `IAP_APPLE_KEY_P8`, `IAP_APPLE_KEY_ID`, `IAP_APPLE_ISSUER_ID`, `IAP_APPLE_BUNDLE_ID` | App Store Server API key. All four must be present for the Apple route to exist. The .p8 content can be pasted as is, on one line without line breaks, or as base64 (Go) |
 | `IAP_GOOGLE_KEY_JSON`, `IAP_GOOGLE_PACKAGE` | The Google Play Developer API service account key and the package name |
 | `IAP_GOOGLE_PUSH_AUDIENCE`, `IAP_GOOGLE_PUSH_EMAIL` | Values for verifying the OIDC token of Google notifications (Pub/Sub push). If missing, the Google notification path is not opened and an alert (`configProblems`) is left |
 | `IAP_SALES_PAUSED` | When `1`, only new sales are blocked. `sales` in `GET /iap/me` becomes false and payment intents are rejected with `409 iap_sales_paused`. Submission, restore, notifications, renewal, refund, and reconciliation of transactions already paid stay as they are. Subscriptions are blocked from the point the app has received `sales` |
