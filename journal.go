@@ -380,24 +380,24 @@ var iapLedgerNormal = map[string]string{
 	"deferred_revenue": "credit", "vat_payable": "credit", "revenue": "credit",
 }
 
-// check는 넣기 전에 분개의 모양을 본다. DB도 같은 것을 막지만(CHECK, 합 0 트리거) 여기서 먼저 알기 쉬운 오류를 준다.
+// check는 넣기 전에 분개의 모양을 본다. 오류에 분개 키를 넣지 않는다(스토어 거래 번호가 들어 있고, 문구가 로그와 경보로 나간다). DB도 같은 것을 막지만(CHECK, 합 0 트리거) 여기서 먼저 알기 쉬운 오류를 준다.
 func (e iapJournalEntry) check() error {
 	if e.Key == "" || e.Kind == "" || e.OccurredAt.IsZero() || len(e.Currency) != 3 {
-		return fmt.Errorf("iap journal %q: key, kind, currency and occurred_at are required", e.Key)
+		return fmt.Errorf("iap journal kind=%q: key, kind, currency and occurred_at are required", e.Kind)
 	}
 	if len(e.Lines) == 0 {
-		return fmt.Errorf("iap journal %q: no lines", e.Key)
+		return fmt.Errorf("iap journal kind=%q: no lines", e.Kind)
 	}
 	var d, c int64
 	for _, l := range e.Lines {
 		if !iapLedgerAccounts[l.Account] || l.Debit < 0 || l.Credit < 0 || (l.Debit > 0) == (l.Credit > 0) {
-			return fmt.Errorf("iap journal %q: bad line %+v", e.Key, l)
+			return fmt.Errorf("iap journal kind=%q: bad line %+v", e.Kind, l)
 		}
 		d += l.Debit
 		c += l.Credit
 	}
 	if d != c {
-		return fmt.Errorf("iap journal %q: unbalanced (debit %d, credit %d)", e.Key, d, c)
+		return fmt.Errorf("iap journal kind=%q: unbalanced (debit %d, credit %d)", e.Kind, d, c)
 	}
 	return nil
 }

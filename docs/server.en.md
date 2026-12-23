@@ -82,6 +82,8 @@ kit.Routes(mux)                         // if payments are off, nothing is attac
 kit.StartWorker(ctx)                    // starts a goroutine itself and reconciles every minute (do not prefix it with go, call it only once). Returns immediately if payments are off
 ```
 
+Operator requests that change something (everything except `GET` and `HEAD`) are refused without asking `Kit.Admin` when they carry `Sec-Fetch-Site: cross-site`. If `Kit.Admin` checks a cookie, also set `SameSite` on it or check a CSRF token (older browsers do not send this header).
+
 The actual wiring in 책장한켠: `server/internal/server/iap.go` (rules and auth wiring), `server/internal/server/migrate.go` (calls `iapkit.Migrate`, then `seedIAPCatalog`. The product seed is in `iap.go`)
 
 A new app also has to insert the seed into `iap_products` and `iap_plans` itself. `Migrate` only creates the tables and does not insert the products you sell.
@@ -166,6 +168,10 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `IAP_NICEPAY_CLIENT_KEY`, `IAP_NICEPAY_SECRET_KEY` | NICE Payments Start API keys. Route `nicepay`. KRW only |
 | `IAP_NICEPAY_SANDBOX` | When `true`, sandbox (`sandbox-api.nicepay.co.kr`, the keys differ from production) |
 | `IAP_NICEPAY_RETURN_URL` | The URL the checkout authentication result is POSTed to. That page passes `tid` as `providerKey` and `authToken`, `signature`, `authResultCode` as `params` to confirm |
+| `IAP_INICIS_MID`, `IAP_INICIS_SIGN_KEY` | KG INICIS standard payment (INIStdPay) merchant ID and web payment Sign Key (merchant admin > contract info > KEY info). Route `inicis`. KRW only |
+| `IAP_INICIS_API_KEY`, `IAP_INICIS_CLIENT_IP` | INIAPI key and this server's IP (as registered with INICIS). Cancel and lookup (reconciliation) need them |
+| `IAP_INICIS_SANDBOX` | When `true`, only the staging payment center (`stgstdpay.inicis.com`) is accepted. Otherwise only the production centers (`fcstdpay`, `ksstdpay`) |
+| `IAP_INICIS_RETURN_URL`, `IAP_INICIS_CLOSE_URL` | The URL the checkout authentication result (`resultCode`, `authToken`, `authUrl`, `netCancelUrl`, `idc_name`) is POSTed to, and the close URL (optional). That page leaves `providerKey` empty and passes these values as `params` to confirm. Register the virtual account deposit notice URL in the INICIS merchant admin and accept only the sender IPs (`203.238.37.15`, `183.109.71.153`) at the edge |
 | `IAP_KCP_SITE_CODE` | NHN KCP site code (`T0000` for tests). Route `kcp`. KRW only. The provider is on when this is set |
 | `IAP_KCP_CERT`, `IAP_KCP_PRIVATE_KEY`, `IAP_KCP_PRIVATE_KEY_PASSWORD` | The service certificate (`..._CERT.pem`) and private key (`..._PRIKEY.pem`) text from the partner admin certificate center. Line breaks may be written as a literal `\n`. The key may be PKCS#8 (encrypted or not) or PKCS#1; give the password if it is locked. If wrong, only KCP stays off and an `iap alert:` log line is written |
 | `IAP_KCP_SANDBOX` | When `true`, the test servers (`stg-spl.kcp.co.kr`, trade registration `testsmpay.kcp.co.kr`). Use the test certificate and key too |
@@ -225,7 +231,7 @@ Every path receives `X-Request-Id`, returns it as a response header, and carries
 | `POST /admin/iap/users/{id}/grants` | For operators. Gives an entitlement without a store payment (staff, test accounts, compensation). Body `{"entitlement":"plus","expiresAt":"2027-01-17T23:59:59+09:00","reason":"운영진"}`, and if `expiresAt` is `null` there is no expiry. Granting again to the same person for the same entitlement closes the earlier one and opens a new one (changing the expiry). It does not enter transactions, the ledger, or revenue metrics. The user receives it through `entitlements` and `grants` of `/iap/me` |
 | `POST /admin/iap/grants/{id}/revoke` · `GET /admin/iap/grants` | For operators. Revoke a grant (the entitlement disappears immediately) and list the currently valid grants. One person's grant history is in `grants` of `GET /admin/iap/users/{id}` |
 | `POST /admin/iap/extend?request=name&days=N` | For operators. Extends the period of currently valid subscriptions by N days (1 to 90) for free at the store (compensation for a service outage). With `user=ID` only one user, and with `dry=1` it only counts the targets. It handles 50 at a time, and you call the same request again until `remaining` in the response reaches 0. The same `request` name extends each subscription only once. It cannot be undone. Apple allows up to 2 times per person within 365 days |
-| `/admin/iap/ledger/*` | For operators. The accounting ledger: health check, journal entries, trial balance, per-account ledger, general ledger, monthly summary, deferred revenue table, month close, reopen, and review, CSV export, adjusting entries. See the section below on the accounting ledger and settlement reconciliation (Go version only); the request and response for each path are in [spec.en.md](spec.en.md) section 3.8 |
+| `/admin/iap/ledger/*` | For operators. The accounting ledger: health check, journal entries, trial balance, per-account ledger, general ledger, monthly summary, deferred revenue table, month close, reopen, and review, CSV export, adjusting entries. See the section below on the accounting ledger and settlement reconciliation; the request and response for each path are in [spec.en.md](spec.en.md) section 3.8 |
 | `/admin/iap/recon/*` | For operators. Upload settlement reports, reconciliation results, handling, re-matching, confirming fee differences. They are in the same place |
 
 The detailed rules of requests and responses are in the comments above each handler (`iapSubmit` and `iapTargetTokenFor` in `purchase.go`).
@@ -464,7 +470,7 @@ If you turn on or change the fee settings later: fee journal entries already rec
 
 If the configuration is wrong (unknown time zone, etc.), the ledger is not recorded and it is left in `configProblems` and the alerts. Even if you deploy without configuration, the ledger is recorded in UTC (without VAT or fees).
 
-If `Kit.AdminName` gives a name, only a person other than the one who closed can review. If there is no name, it is empty, or it is the reserved `admin`, everything is recorded as `admin` and it cannot be known whether it is the same person, and `separationChecked` in the review response is false.
+If `Kit.AdminName` gives a name, only a person other than the one who closed can review. If there is no name, it is empty, or it is the reserved `admin`, everything is recorded as `admin` and it cannot be known whether it is the same person. If either the close or the review has no name, `separationChecked` in the review response is false.
 
 ### Month-end close procedure
 

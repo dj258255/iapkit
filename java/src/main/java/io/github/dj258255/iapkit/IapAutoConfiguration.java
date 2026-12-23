@@ -215,9 +215,12 @@ public class IapAutoConfiguration {
 
     @Bean
     @ConditionalOnProperty(prefix = "iapkit", name = "worker", havingValue = "true", matchIfMissing = true)
-    SmartLifecycle iapWorkerLifecycle(IapWorker worker) {
+    SmartLifecycle iapWorkerLifecycle(IapWorker worker, IapNotifications notifications, IapService svc) {
         return new SmartLifecycle() {
             private ScheduledExecutorService pool;
+            private Thread probe;
+            /** 깨우기가 이미 줄에 있는지. 여러 알림이 한 번의 처리로 모인다(Go판 iapWake, 버퍼 1) */
+            private final java.util.concurrent.atomic.AtomicBoolean woken = new java.util.concurrent.atomic.AtomicBoolean();
 
             @Override public void start() {
                 pool = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -225,10 +228,34 @@ public class IapAutoConfiguration {
                     t.setDaemon(true);
                     return t;
                 });
-                pool.scheduleWithFixedDelay(worker::sweepOnce, 60, 60, TimeUnit.SECONDS);
+                // 켜자마자 한 번, 그 뒤 1분마다, 그리고 새 알림이 오면 바로 돈다(Go판 StartIAPWorker와 같다)
+                pool.scheduleWithFixedDelay(worker::sweepOnce, 0, 60, TimeUnit.SECONDS);
+                ScheduledExecutorService p = pool;
+                woken.set(false);
+                notifications.wake = () -> {
+                    if (!woken.compareAndSet(false, true)) return;
+                    try {
+                        p.execute(() -> {
+                            woken.set(false); // 돌기 시작한 뒤에 온 알림은 한 번 더 돌게 한다
+                            worker.sweepOnce();
+                        });
+                    } catch (java.util.concurrent.RejectedExecutionException e) {
+                        // 끄는 중이다. 알림은 DB에 있어 다음에 켠 서버가 처리한다
+                    }
+                };
+                // 알림 연결 시험(애플 테스트 알림)
+                if (svc.stores.values().stream().anyMatch(s -> s instanceof io.github.dj258255.iapkit.store.IapProber)) {
+                    probe = new Thread(() -> worker.probe.loop(IapProbe.FIRST, IapProbe.EVERY, IapProbe.RETRY, IapProbe.WAIT), "iapkit-probe");
+                    probe.setDaemon(true);
+                    probe.start();
+                }
             }
 
-            @Override public void stop() { if (pool != null) pool.shutdownNow(); }
+            @Override public void stop() {
+                notifications.wake = () -> { };
+                if (probe != null) probe.interrupt();
+                if (pool != null) pool.shutdownNow();
+            }
 
             @Override public boolean isRunning() { return pool != null && !pool.isShutdown(); }
         };

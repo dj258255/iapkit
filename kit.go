@@ -222,8 +222,14 @@ func (s *Kit) user(w http.ResponseWriter, r *http.Request) (userID, error) {
 	return userID{}, unauthorized
 }
 
-// adminOK는 운영자 요청인지다.
-func (s *Kit) adminOK(r *http.Request) bool { return s.Admin != nil && s.Admin(r) }
+// adminOK는 운영자 요청인지다. 다른 사이트의 페이지가 보낸 바꾸는 요청은 Admin에 묻지 않고 거절한다
+// (Admin이 쿠키로 확인하면 로그인한 운영자의 브라우저가 쿠키를 붙여 보낸다). 브라우저가 아닌 요청에는 이 헤더가 없다.
+func (s *Kit) adminOK(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead && strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+		return false
+	}
+	return s.Admin != nil && s.Admin(r)
+}
 
 // --- HTTP 도우미. 오류 응답 모양은 {"error":{"code","message"}}다.
 

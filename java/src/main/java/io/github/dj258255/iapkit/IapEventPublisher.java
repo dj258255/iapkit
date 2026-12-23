@@ -4,7 +4,7 @@ import java.util.List;
 
 /**
  * 이벤트 묶음을 밖으로 낸다(Go판 EventPublisher, docs/msa.md 4.3). 핵심 라이브러리는 Kafka를 모른다.
- * 이것을 구현한 쪽(나중의 iapkit-kafka 모듈)을 {@link IapPublisher} 빈으로 끼운다.
+ * 이것을 구현한 쪽(iapkit-kafka 모듈의 IapKafkaPublisher)을 {@link IapPublisher} 빈으로 끼운다.
  */
 @FunctionalInterface
 public interface IapEventPublisher {

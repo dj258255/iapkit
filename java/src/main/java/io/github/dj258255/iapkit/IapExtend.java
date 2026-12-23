@@ -157,22 +157,25 @@ class IapExtend {
         }
         jdbc.update("UPDATE iap_extensions SET attempts=attempts+1 WHERE id=?", row.id());
         try {
-            ext.extend(originalId, days, request + "-" + row.id());
+            svc.calls.detached("extend", () -> ext.extend(originalId, days, request + "-" + row.id()));
         } catch (RuntimeException e) {
             try {
-                jdbc.update("UPDATE iap_extensions SET error=? WHERE id=?", String.valueOf(e.getMessage()), row.id());
+                IapStoreCalls.uninterrupted(() -> jdbc.update("UPDATE iap_extensions SET error=? WHERE id=?", String.valueOf(e.getMessage()), row.id()));
             } catch (RuntimeException ee) {
                 log.warn("iap extend: error not recorded: {}", ee.toString());
             }
             throw e;
         }
         // 스토어는 늘렸다. 구독 줄을 맞추지 못해도 끝난 것으로 적는다(알림과 정기 대조가 맞춘다). 다시 부르면 두 번 늘어난다
-        try {
-            svc.sync.syncSubscription(store, originalId);
-        } catch (RuntimeException e) {
-            log.warn("iap extend: resync failed (store extended): route={} err={}", route, e.toString());
-        }
-        return finish(row.id());
+        IapStoreCalls.uninterrupted(() -> {
+            try {
+                svc.sync.syncSubscription(store, originalId);
+            } catch (RuntimeException e) {
+                log.warn("iap extend: resync failed (store extended): route={} err={}", route, e.toString());
+            }
+            finish(row.id());
+        });
+        return DONE;
     }
 
     private String finish(long id) {

@@ -238,17 +238,23 @@ public class IapController {
             if (state != null && (state.startsWith("23") || state.startsWith("22"))) return body(400, "bad_request", rules.message("bad_request"), Map.of());
             // 잠금을 기다리다 끊김(55P03), 문장 제한 시간(57014), 교착(40P01). 5xx라 앱은 거래를 끝내지 않고 다시 낸다
             if ("55P03".equals(state) || "57014".equals(state) || "40P01".equals(state)) {
-                log.warn("iap request busy: {}", e.toString());
+                log.warn("iap request busy: {}{}", e.toString(), req());
                 return body(503, "iap_busy", rules.message("iap_busy"), Map.of());
             }
-            log.error("iap request failed", e);
+            log.error("iap request failed: {}{}", e.toString(), req(), e);
             return body(500, "internal_error", rules.message("internal_error"), Map.of());
         }
 
         @ExceptionHandler(Exception.class)
         ResponseEntity<Object> other(Exception e) {
-            log.error("iap request failed", e);
+            log.error("iap request failed: {}{}", e.toString(), req(), e);
             return body(500, "internal_error", rules.message("internal_error"), Map.of());
+        }
+
+        /** 오류 로그 끝에 붙이는 요청 ID(spec.md 2.6, Go판 failReq). 다른 서비스 로그와 맞춰 본다 */
+        private static String req() {
+            String id = IapRequestId.current();
+            return id == null ? "" : " req=" + id;
         }
 
         static String sqlState(Throwable t) {
