@@ -21,6 +21,8 @@ public class IapProperties {
     private boolean worker = true;
     /** 앱에 보여 줄 사업자 정보(JSON 객체: name, owner, address, phone, email, bizNo, saleNo, host). 없으면 환경 변수 IAP_SELLER_JSON. 저장소에 적지 않는다 */
     private String sellerJson;
+    /** 정기 결제의 빌링키를 잠그는 키 "키ID:base64(32바이트),…"(앞이 지금 잠그는 키). 없으면 환경 변수 IAP_BILLING_KEYS. 둘 다 없으면 정기 결제가 꺼진다. 저장소에 적지 않는다 */
+    private String billingKeys;
     /** 갱신일 며칠 전부터 연 구독에 갱신 예정 고지(T4)를 쓸지. 2~60, 기본 14(한국). 벗어나면 14 */
     private int renewalNoticeDays = 14;
     /** 이벤트를 밀어 줄 받는 곳(spec.md 14.7). iapkit.webhooks[0].name/url/secrets[0]. 이벤트 모듈(iapkit.modules=events)이 있어야 한다 */
@@ -29,9 +31,12 @@ public class IapProperties {
     private final Messages messages = new Messages();
     private final Users users = new Users();
     private final Apple apple = new Apple();
+    private final Toss toss = new Toss();
     private final Google google = new Google();
 
     public Messages getMessages() { return messages; }
+
+    public Toss getToss() { return toss; }
 
     public java.util.List<IapWebhook> getWebhooks() { return webhooks; }
     public void setWebhooks(java.util.List<IapWebhook> v) { webhooks = v == null ? new java.util.ArrayList<>() : v; }
@@ -51,6 +56,22 @@ public class IapProperties {
         private String locale = "ko";
         public String getLocale() { return locale; }
         public void setLocale(String v) { locale = v; }
+    }
+
+    /** 토스페이먼츠(스토어 밖 결제). 시크릿 키가 있어야 toss 경로가 생긴다. 저장소에 적지 않는다 */
+    public static class Toss {
+        /** 시크릿 키(test_sk…면 샌드박스). 없으면 환경 변수 IAP_TOSS_SECRET_KEY */
+        private String secretKey;
+        /** 웹훅 서명 키(쉼표로 둘까지). 비면 서명을 보지 않고 조회로만 확인한다. 없으면 환경 변수 IAP_TOSS_WEBHOOK_KEYS */
+        private String webhookKeys;
+        /** 비면 https://api.tosspayments.com. 시험용 */
+        private String baseUrl;
+        public String getSecretKey() { return secretKey; }
+        public void setSecretKey(String v) { secretKey = v; }
+        public String getWebhookKeys() { return webhookKeys; }
+        public void setWebhookKeys(String v) { webhookKeys = v; }
+        public String getBaseUrl() { return baseUrl; }
+        public void setBaseUrl(String v) { baseUrl = v; }
     }
 
     /** 애플 App Store Server API. 키·번들 ID가 모두 있어야 애플 경로가 생긴다 */
@@ -131,6 +152,8 @@ public class IapProperties {
     public void setRefundDailyCap(int refundDailyCap) { this.refundDailyCap = refundDailyCap; }
     public boolean isWorker() { return worker; }
     public void setWorker(boolean worker) { this.worker = worker; }
+    public String getBillingKeys() { return billingKeys; }
+    public void setBillingKeys(String v) { billingKeys = v; }
     public String getSellerJson() { return sellerJson; }
     public void setSellerJson(String sellerJson) { this.sellerJson = sellerJson; }
     public int getRenewalNoticeDays() { return renewalNoticeDays; }

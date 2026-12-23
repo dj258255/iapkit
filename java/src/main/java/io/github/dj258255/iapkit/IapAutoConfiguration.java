@@ -1,6 +1,7 @@
 package io.github.dj258255.iapkit;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.dj258255.iapkit.pay.PaymentProvider;
 import io.github.dj258255.iapkit.store.IapStore;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -99,6 +100,30 @@ public class IapAutoConfiguration {
     @Bean
     IapNotifications iapNotifications(IapService svc) { return new IapNotifications(svc); }
 
+    /** 스토어 밖 결제(16장). 앱이 PaymentProvider 빈을 주면 그 경로가 켜진다 */
+    @Bean
+    IapWeb iapWeb(IapService svc, IapNotifications notifications, ObjectProvider<PaymentProvider> providers,
+                  org.springframework.context.ApplicationEventPublisher events, IapProperties props) {
+        Map<String, PaymentProvider> byRoute = new LinkedHashMap<>();
+        providers.orderedStream().forEach(p -> byRoute.put(p.route(), p));
+        for (String route : byRoute.keySet()) {
+            if (svc.stores.containsKey(route)) {
+                String problem = "payment provider route " + route + " is also a store route: its notifications route is off";
+                LoggerFactory.getLogger(IapAutoConfiguration.class).error("iap alert: {}", problem);
+                svc.configProblems = java.util.stream.Stream.concat(svc.configProblems.stream(), java.util.stream.Stream.of(problem)).toList();
+            }
+        }
+        IapWeb web = new IapWeb(svc, byRoute);
+        web.alerts = events::publishEvent;
+        web.pay = new IapWebPay(web, notifications);
+        // 빌링키를 잠그는 키. 설정이 없으면 환경 변수 IAP_BILLING_KEYS(Go판과 같은 이름). 형식이 틀리면 시작하지 않는다
+        String keys = props.getBillingKeys();
+        web.billing = new IapWebBilling(web, IapBillingCipher.parse(keys == null || keys.isBlank() ? System.getenv("IAP_BILLING_KEYS") : keys));
+        web.pay.subs = web.billing;
+        svc.web = web;
+        return web;
+    }
+
     /** 권한 변경 이벤트 꺼내 가기와 UserDeleted(spec.md 14장). 앱이 주입받아 쓴다 */
     @Bean
     @ConditionalOnMissingBean
@@ -144,7 +169,8 @@ public class IapAutoConfiguration {
 
     @Bean
     IapWorker iapWorker(IapService svc, IapNotifications notifications, DataSource ds, org.springframework.context.ApplicationEventPublisher events,
-                        IapEvents iapEvents, IapWebhooks webhooks, IapBooksJob books) {
+                        IapEvents iapEvents, IapWebhooks webhooks, IapBooksJob books,
+                        IapWeb web) { // web: 스토어 밖 결제 단계가 쓰는 svc.web이 먼저 만들어지게
         IapWorker w = new IapWorker(svc, notifications, ds, events::publishEvent, iapEvents, webhooks);
         w.books = books;
         return w;
@@ -196,6 +222,14 @@ public class IapAutoConfiguration {
     IapReconAdminController iapReconAdminController(IapBooks books, IapBooksJob job, ObjectProvider<IapAdminCheck> admin,
                                                     ObjectProvider<IapAdminName> names, ObjectProvider<IapSettler> settlers, ObjectMapper json) {
         return new IapReconAdminController(books, job, admin.getIfAvailable(), names.getIfAvailable(), settlers.orderedStream().toList(), json);
+    }
+
+    /** 스토어 밖 결제 경로(/iap/web/**, /admin/iap/web/**). 공급자 빈이 없으면 없는 경로처럼 404다 */
+    @Bean
+    @ConditionalOnWebApplication
+    IapWebController iapWebController(IapService svc, IapWeb web, IapController controller, ObjectProvider<IapAdminCheck> admin,
+                                      ObjectProvider<IapAdminName> names) {
+        return new IapWebController(svc, web, controller, admin.getIfAvailable(), names.getIfAvailable());
     }
 
     @Bean

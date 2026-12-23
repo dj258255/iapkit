@@ -53,6 +53,8 @@ public class IapService {
     private final TransactionTemplate tx;
     private final ObjectMapper json;
     IapSync sync;
+    /** 스토어 밖 결제(16장). 자동 설정이 채운다 */
+    volatile IapWeb web;
     /** 스토어가 한도(429)를 알려 와 쉬는 경로 */
     final IapRest rest = new IapRest();
     /** 스토어 호출 제한 시간(15초) */
@@ -136,6 +138,9 @@ public class IapService {
         // 지금 유효한 운영자 지급(사유와 준 사람은 싣지 않는다)
         out.put("grants", ledger.userGrants(user));
         out.put("routes", stores.keySet().stream().sorted().toList());
+        // 스토어 밖 결제(PG)로 파는 상품과 금액. 공급자가 켜져 있고 web 모듈이 깔렸을 때만
+        List<Map<String, Object>> webPrices = web == null ? null : web.webPrices();
+        if (webPrices != null) out.put("web", webPrices);
         // 새 구매를 받는지. false면 앱이 결제를 시작하지 않는다(가진 것과 복원은 그대로)
         out.put("sales", !props.isSalesPaused());
         // 사업자 정보(ADR-0003 L14). 설정돼 있을 때만 준다

@@ -24,6 +24,9 @@
 - Java판 회계 장부와 정산 대사: 분개, 수익 인식, 월 마감·검토, 조회·CSV, 조정 분개, 구글·애플 정산 보고서 대사. `iapkit.modules=ledger`, 빈 `IapAccounting`·`IapAdminName`
   - 같은 거래 600건으로 Go판과 분개 줄이 모두 같음을 확인했다. PG 정산 대사는 앱이 `IapSettler` 빈을 줄 때만 된다
   - Java 운영자 경로도 다른 사이트에서 온 바꾸는 요청을 거절한다
+- Java판 스토어 밖 결제: 일반 결제, 빌링키 정기 결제, 공급자가 갱신하는 구독, 운영자 조회·취소. `iapkit.modules=web`과 `PaymentProvider` 빈
+  - 상태, 멱등 키, 잠금 이름, 빌링키 암호문 형식이 Go판과 같다. 실제 토스로는 확인하지 않았다
+  - 어댑터는 토스만 있다. 외부 구매 보고(16.20, 16.21)는 없다
 - 보안: 스토어 밖 결제(Go판)
   - PortOne: 테스트 채널로 한 결제를 실연동 주문의 결제로 받을 수 있었다. 조회 응답의 `channel.type`을 보고 주문의 환경과 다르면 지급하지 않는다. 새 칸 `iap.Payment.Env`. PortOne을 쓰면 올린다
   - 웹훅 원문을 `iap_notifications.payload`에 적지 않는다. 입금 `secret`과 구매자 연락처가 남을 수 있었다
