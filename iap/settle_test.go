@@ -30,7 +30,9 @@ func TestTossSettlements(t *testing.T) {
 		 {"paymentKey":"pk1","orderId":"o1","transactionKey":"tx1","currency":"KRW","amount":4900,"payOutAmount":4740,"supplyAmount":146,"vat":14,"interestFee":0,
 		  "approvedAt":"2026-12-03T10:00:00+09:00","paidOutDate":"2026-12-06","cancel":null},
 		 {"paymentKey":"pk1","orderId":"o1","transactionKey":"tx2","currency":"KRW","amount":-1000,"payOutAmount":-970,"supplyAmount":-27,"vat":-3,
-		  "approvedAt":"2026-12-03T10:00:00+09:00","cancel":{"canceledAt":"2026-12-04T09:00:00+09:00"}}]`)
+		  "approvedAt":"2026-12-03T10:00:00+09:00","cancel":{"canceledAt":"2026-12-04T09:00:00+09:00"}},
+		 {"paymentKey":"pk2","orderId":"o2","transactionKey":"tx3","currency":"USD","amount":10.50,"payOutAmount":10.08,"supplyAmount":0.38,"vat":0.04,
+		  "approvedAt":"2026-12-05T10:00:00+09:00","cancel":null}]`+strings.Repeat(" ", 2<<20))
 	}))
 	defer srv.Close()
 	lines, err := NewToss(TossConfig{SecretKey: "test_sk_x", BaseURL: srv.URL}).Settlements(context.Background(), settleFrom, settleTo)
@@ -40,8 +42,11 @@ func TestTossSettlements(t *testing.T) {
 	if len(queries) != 1 || !strings.Contains(queries[0], "startDate=2026-12-01") || !strings.Contains(queries[0], "endDate=2026-12-31") {
 		t.Fatalf("query %v", queries)
 	}
-	if len(lines) != 2 {
+	if len(lines) != 3 {
 		t.Fatalf("lines %+v", lines)
+	}
+	if l := lines[2]; l.Amount != 1050 || l.Fee != 42 || l.Net != 1008 || l.Currency != "USD" {
+		t.Fatalf("달러 %+v", l)
 	}
 	p, c := lines[0], lines[1]
 	if p.Kind != SettlePayment || p.OrderID != "o1" || p.ProviderKey != "pk1" || p.Amount != 4900 || p.Fee != 160 || p.Net != 4740 || p.PayoutOn.IsZero() {
@@ -71,7 +76,7 @@ func TestStripeSettlements(t *testing.T) {
 		default:
 			io.WriteString(w, `{"has_more":false,"data":[
 			 {"id":"txn_2","type":"refund","amount":-500,"fee":0,"net":-500,"currency":"usd","created":1765000200,
-			  "source":{"id":"re_1","object":"refund","payment_intent":"pi_2","metadata":{}}},
+			  "source":{"id":"re_1","object":"refund","amount":700,"currency":"eur","payment_intent":"pi_2","metadata":{}}},
 			 {"id":"txn_3","type":"adjustment","amount":-1050,"fee":1500,"net":-2550,"currency":"usd","created":1765000300,
 			  "source":{"id":"dp_1","object":"dispute","payment_intent":"pi_1","metadata":{"order_id":"o1"}}}]}`)
 		}
@@ -90,7 +95,7 @@ func TestStripeSettlements(t *testing.T) {
 	if l := lines[0]; l.Kind != SettlePayment || l.OrderID != "o1" || l.Amount != 1050 || l.Fee != 61 || l.Net != 989 || l.Currency != "USD" || l.Ref != "pi_1" {
 		t.Fatalf("charge %+v", l)
 	}
-	if l := lines[1]; l.Kind != SettleCancel || l.OrderID != "o2" || l.Amount != 500 || l.Net != -500 {
+	if l := lines[1]; l.Kind != SettleCancel || l.OrderID != "o2" || l.Amount != 700 || l.Currency != "EUR" || l.Net != -500 || l.NetCurrency != "USD" {
 		t.Fatalf("refund %+v", l)
 	}
 	if l := lines[2]; l.Kind != SettleDispute || l.OrderID != "o1" || l.Fee != 1500 {
@@ -112,7 +117,8 @@ func TestPayPalSettlements(t *testing.T) {
 		 {"transaction_info":{"transaction_id":"C1","transaction_event_code":"T0006","custom_field":"o1",
 		  "transaction_amount":{"currency_code":"USD","value":"10.50"},"fee_amount":{"currency_code":"USD","value":"-0.61"},"transaction_initiation_date":"2026-12-03T00:00:00Z"}},
 		 {"transaction_info":{"transaction_id":"W1","transaction_event_code":"T0400",
-		  "transaction_amount":{"currency_code":"USD","value":"0.00"},"transaction_initiation_date":"2026-12-03T00:00:00Z"}}]}`
+		  "transaction_amount":{"currency_code":"USD","value":"-900.00"},"transaction_initiation_date":"2026-12-03T00:00:00Z"}},
+		 {"transaction_info":{"transaction_id":"H1","transaction_event_code":"T1503","transaction_amount":{"currency_code":"USD","value":"-3.00"}}}]}`
 	})
 	lines, err := p.Settlements(context.Background(), settleFrom, settleTo)
 	if err != nil {

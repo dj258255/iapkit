@@ -158,6 +158,35 @@ func TestPortOneCancel(t *testing.T) {
 	}
 }
 
+// 답을 놓친 부분 취소를 다시 눌러도 같은 금액이 두 번 나가지 않는다
+func TestPortOnePartialCancelRetry(t *testing.T) {
+	canceled, posts := 0, 0
+	p, _ := newFakePortOne(t, func(r *http.Request, _ string) (int, string) {
+		if r.Method == "POST" {
+			posts++
+			canceled += 1000
+			return 502, "bad gateway" // 처리는 됐는데 답을 놓쳤다
+		}
+		st := "PAID"
+		if canceled > 0 {
+			st = "PARTIAL_CANCELLED"
+		}
+		return 200, `{"status":"` + st + `","channel":{"type":"LIVE"},"id":"o_1","currency":"KRW","amount":{"total":4900,"cancelled":` + strconv.Itoa(canceled) + `}}`
+	})
+	req := CancelRequest{ProviderKey: "o_1", Amount: 1000, Payment: Payment{Amount: 4900}}
+	if _, err := p.Cancel(context.Background(), req); !errors.Is(err, ErrPaymentUnknown) {
+		t.Fatalf("답을 놓친 취소 %v", err)
+	}
+	if got, err := p.Cancel(context.Background(), req); err != nil || got.Balance != 3900 || posts != 1 {
+		t.Fatalf("다시 누름 %+v %v 취소 %d번", got, err, posts)
+	}
+	req.Payment.Cancels = []PayCancel{{Amount: 1000}} // 반영한 뒤의 새 부분 취소는 나간다
+	_, _ = p.Cancel(context.Background(), req)
+	if posts != 2 {
+		t.Fatalf("새 부분 취소 %d", posts)
+	}
+}
+
 func TestPortOneDecodeStates(t *testing.T) {
 	va := `{"status":"VIRTUAL_ACCOUNT_ISSUED","channel":{"type":"LIVE"},"id":"o_3","currency":"KRW","amount":{"total":10000},
 		"method":{"type":"PaymentMethodVirtualAccount","accountNumber":"110-123","expiredAt":"2026-12-20T14:59:59Z"}}`
@@ -219,6 +248,10 @@ func TestPortOneWebhook(t *testing.T) {
 	hint, err = open.ParseWebhook(http.Header{}, []byte(`{"payment_id":"o_old","tx_id":"t","status":"Paid"}`))
 	if err != nil || hint.ProviderKey != "o_old" || !strings.HasPrefix(hint.DedupID, "sha256:") || hint.Kind != "legacy:Paid" {
 		t.Fatalf("구버전 %+v %v", hint, err)
+	}
+	// 풀 수 없는 시크릿만 있으면 검증을 끄지 않고 거절한다
+	if _, err = NewPortOne(PortOneConfig{WebhookSecrets: []string{"whsec_***"}}).ParseWebhook(http.Header{}, body); !errors.Is(err, ErrBadSignature) {
+		t.Fatalf("틀린 시크릿 %v", err)
 	}
 	// 빌링키 이벤트는 결제 번호가 없다
 	hint, err = open.ParseWebhook(http.Header{}, []byte(`{"type":"BillingKey.Issued","data":{"billingKey":"bk"}}`))

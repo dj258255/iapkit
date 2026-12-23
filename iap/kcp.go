@@ -224,7 +224,10 @@ func (k *KCP) Confirm(ctx context.Context, r ConfirmRequest) (Payment, error) {
 	}
 	if paid != r.Amount {
 		// 승인됐는데 금액이 다르다. 돈이 나갔으니 되돌리고 거절로 닫는다
-		_, _ = k.cancelCall(ctx, res.TNO, "STSC", 0, 0, "금액 불일치 자동 취소")
+		if _, err = k.cancelCall(ctx, res.TNO, "STSC", 0, 0, "금액 불일치 자동 취소"); err != nil {
+			// 되돌리지 못했다. 거절로 닫으면 받은 돈이 묻힌다. 결과 모름으로 두면 기한 뒤 키트가 운영자에게 경보한다
+			return Payment{}, fmt.Errorf("%w: kcp approved a different amount and the cancel failed", ErrPaymentUnknown)
+		}
 		return Payment{}, &PaymentError{Status: 200, Code: "AMOUNT_MISMATCH", Message: "승인 금액이 주문 금액과 다르다", Final: true}
 	}
 	return Payment{Route: RouteKCP, ProviderKey: res.TNO, OrderID: r.OrderID, State: PayPaid, ProviderState: res.ResCd, Method: res.PayMethod,
@@ -253,8 +256,8 @@ func kcpTime(s string) time.Time {
 }
 
 // Get은 항상 결과 모름이다: KCP 문서에 거래 조회 API가 없다
-func (k *KCP) Get(_ context.Context, tno string) (Payment, error) {
-	return Payment{}, fmt.Errorf("%w: kcp has no inquiry API (tno %s)", ErrPaymentUnknown, tno)
+func (k *KCP) Get(_ context.Context, _ string) (Payment, error) {
+	return Payment{}, fmt.Errorf("%w: kcp has no inquiry API", ErrPaymentUnknown)
 }
 
 // Cancel은 전액(STSC) 또는 일부(STPC)를 취소한다. 부분 취소에는 남은 금액이 필요해 r.Payment.Amount(승인 금액)와

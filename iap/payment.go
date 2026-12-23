@@ -149,8 +149,15 @@ type CancelRequest struct {
 	Reason         string
 	IdempotencyKey string
 	// Payment는 키트가 아는 그 결제의 지금 모습이다(주문 번호, 승인 금액, 이미 반영된 취소 기록). 결제 조회가 없는 공급자(KCP)는
-	// 부분 취소의 남은 금액을 여기서 구하고, 응답에 이번 취소를 얹어 준다. 조회가 되는 공급자는 쓰지 않는다
+	// 부분 취소의 남은 금액을 여기서 구하고, 응답에 이번 취소를 얹어 준다. 멱등 키가 없는 공급자(PortOne, 이니시스)는
+	// 공급자의 남은 금액과 견줘 앞선 취소가 이미 처리됐는지 본다
 	Payment Payment
+}
+
+// alreadyApplied는 부분 취소를 보내기 전에, 키트가 아직 모르는 취소가 공급자에 이미 있는지 본다. 답을 놓친 취소를 다시 누른 때다.
+// 참이면 취소를 보내지 않고 지금 상태를 준다(같은 금액이 두 번 나가지 않는다). 전액 취소는 남은 것만 돌려주므로 보지 않는다
+func (r CancelRequest) alreadyApplied(cur Payment) bool {
+	return r.Amount > 0 && r.Payment.Amount > 0 && cur.Balance < r.Payment.Amount-r.Payment.Canceled()
 }
 
 // ApprovalKeyed는 결제 키가 승인 응답에서만 나오는 공급자(KCP tno)가 구현한다. 키트는 앱이 보낸 결제 키를 저장하기 전에 거절한다.

@@ -128,7 +128,7 @@ func TestNicePayCancelAndDecode(t *testing.T) {
 		}
 		return 200, niceBody("paid", 4900, "")
 	})
-	req := CancelRequest{ProviderKey: "nictest00m0101", Amount: 1000, Reason: "r", IdempotencyKey: "cancel:7:auto"}
+	req := CancelRequest{ProviderKey: "nictest00m0101", Amount: 1000, Reason: "r", IdempotencyKey: "cancel:7:auto", Payment: Payment{Amount: 4900}}
 	got, err := n.Cancel(context.Background(), req)
 	if err != nil || got.State != PayPartialCanceled || got.Balance != 3900 || len(got.Cancels) != 1 || got.Cancels[0].At.IsZero() {
 		t.Fatalf("부분 취소 %+v %v", got, err)
@@ -140,6 +140,14 @@ func TestNicePayCancelAndDecode(t *testing.T) {
 	// 같은 취소를 다시 보내면 같은 orderId라 나이스가 받지 않는다 → 지금 상태(취소됨)를 준다
 	if got, err := n.Cancel(context.Background(), req); err != nil || got.State != PayPartialCanceled || (*bodies)[1]["orderId"] != b["orderId"] {
 		t.Fatalf("다시 취소 %+v %v", got, err)
+	}
+	// 전에 반영한 부분 취소만 있으면 이번 취소는 거절된 것이다
+	req.Payment.Cancels, req.Reason = []PayCancel{{Amount: 1000}}, strings.Repeat("가", 40)
+	if _, err := n.Cancel(context.Background(), req); !IsPaymentFinal(err) {
+		t.Fatalf("거절된 새 취소 %v", err)
+	}
+	if s := (*bodies)[len(*bodies)-2]["reason"]; s != strings.Repeat("가", 33) {
+		t.Fatalf("사유 %v", s)
 	}
 	if _, err := n.Cancel(context.Background(), CancelRequest{ProviderKey: "t", Amount: -1}); !IsPaymentFinal(err) {
 		t.Fatalf("음수 %v", err)

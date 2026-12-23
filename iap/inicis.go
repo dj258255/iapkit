@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -102,10 +103,13 @@ func (n *Inicis) inicisHost(u *url.URL, idc string) bool {
 	return false
 }
 
-// checkURL은 앱이 준 주소가 이니시스 도메인인지 본다
-func (n *Inicis) checkURL(raw, idc string) (string, bool) {
+const inicisApprovePath, inicisNetCancelPath = "/api/payAuth", "/api/netCancel"
+
+// checkURL은 앱이 준 주소가 이니시스 도메인의 정해진 경로인지 본다. 경로와 쿼리를 앱이 고를 수 있으면, 엉뚱한 답을 받게 해
+// 이미 지급한 결제의 authToken으로 망취소를 걸게 하거나(물건은 받고 돈은 돌려받는다) 요청에 값을 끼워 넣을 수 있다
+func (n *Inicis) checkURL(raw, idc, path string) (string, bool) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || !n.allowURL(u, idc) {
+	if err != nil || u.Host == "" || u.EscapedPath() != path || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !n.allowURL(u, idc) {
 		return "", false
 	}
 	return u.String(), true
@@ -201,11 +205,11 @@ func (n *Inicis) Confirm(ctx context.Context, r ConfirmRequest) (Payment, error)
 		return fail("INVALID_REQUEST", "authToken과 결제 번호를 같이 보낼 수 없다") // tid는 승인 응답으로만 안다
 	}
 	idc := r.Params["idc_name"]
-	authURL, ok := n.checkURL(r.Params["authUrl"], idc)
+	authURL, ok := n.checkURL(r.Params["authUrl"], idc, inicisApprovePath)
 	if !ok {
 		return fail("BAD_AUTH_URL", "승인 주소가 이니시스 도메인이 아니다")
 	}
-	netCancelURL, ok := n.checkURL(r.Params["netCancelUrl"], idc) // 없거나 틀리면 망취소를 걸지 못한다(아래에서 결과 모름으로 둔다)
+	netCancelURL, ok := n.checkURL(r.Params["netCancelUrl"], idc, inicisNetCancelPath) // 없거나 틀리면 망취소를 걸지 못한다(아래에서 결과 모름으로 둔다)
 	if !ok {
 		netCancelURL = ""
 	}
@@ -236,9 +240,14 @@ func (n *Inicis) Confirm(ctx context.Context, r ConfirmRequest) (Payment, error)
 	if err != nil {
 		return Payment{}, n.netCancel(ctx, netCancelURL, tok, fmt.Errorf("%w: %v", ErrPaymentUnknown, err))
 	}
-	// 승인은 됐다. 우리 주문과 다르면 되돌린다
-	if p.OrderID != r.OrderID || p.Amount != r.Amount {
-		mismatch := &PaymentError{Status: 200, Code: "MISMATCH", Message: "승인 결과의 주문 번호나 금액이 주문과 다르다", Final: true}
+	if p.OrderID != r.OrderID {
+		// 다른 주문의 승인이다. 이미 지급한 결제의 authToken을 다시 보냈을 수 있어 망취소하지 않는다
+		log.Printf("iap alert: inicis approval belongs to another order: asked=%s approved=%s", r.OrderID, p.OrderID)
+		return fail("BAD_ORDER", "다른 주문의 승인이다")
+	}
+	// 승인은 됐다. 금액이 다르면 되돌린다
+	if p.Amount != r.Amount {
+		mismatch := &PaymentError{Status: 200, Code: "MISMATCH", Message: "승인 금액이 주문과 다르다", Final: true}
 		if nerr := n.netCancel(ctx, netCancelURL, tok, mismatch); nerr != mismatch {
 			return Payment{}, nerr
 		}
@@ -379,11 +388,14 @@ func (n *Inicis) inicisAPI(ctx context.Context, path, typ string, data any) (hea
 	ts := n.c.Now().In(kst).Format("20060102150405")
 	body := map[string]any{"mid": n.c.MID, "type": typ, "timestamp": ts, "clientIp": n.c.ClientIP,
 		"hashData": inicisSHA512(n.c.APIKey + n.c.MID + typ + ts + dj), "data": json.RawMessage(dj)}
-	b, err := json.Marshal(body)
-	if err != nil {
+	// 해시한 글자를 그대로 보낸다. json.Marshal은 data 안의 <, >, &를 \u003c 모양으로 바꾼다
+	var rb bytes.Buffer
+	enc = json.NewEncoder(&rb)
+	enc.SetEscapeHTML(false)
+	if err = enc.Encode(body); err != nil {
 		return head, nil, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.c.APIBaseURL+path, bytes.NewReader(b))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, n.c.APIBaseURL+path, &rb)
 	if err != nil {
 		return head, nil, err
 	}
@@ -497,7 +509,7 @@ func (n *Inicis) Cancel(ctx context.Context, r CancelRequest) (Payment, error) {
 	if cur.State == PayCanceled {
 		return cur, nil
 	}
-	if cur.State == PayWaitingDeposit || strings.EqualFold(cur.Method, "VBank") {
+	if cur.State == PayWaitingDeposit || strings.EqualFold(cur.Method, "VBank") || strings.EqualFold(cur.Method, "Vacct") {
 		return Payment{}, &PaymentError{Status: 400, Code: "VBANK_REFUND_UNSUPPORTED", Message: "가상 계좌는 환불 계좌가 필요해 여기서 취소하지 않는다", Final: true}
 	}
 	msg := r.Reason
@@ -508,8 +520,14 @@ func (n *Inicis) Cancel(ctx context.Context, r CancelRequest) (Payment, error) {
 		_, size := lastRune(msg)
 		msg = msg[:len(msg)-size]
 	}
+	if r.alreadyApplied(cur) {
+		return cur, nil
+	}
+	if r.Amount > cur.Balance {
+		return Payment{}, &PaymentError{Status: 400, Code: "INVALID_REQUEST", Message: "남은 금액보다 많이 취소할 수 없다", Final: true}
+	}
 	var h inicisAPIHead
-	if r.Amount == 0 || r.Amount >= cur.Balance {
+	if r.Amount == 0 || r.Amount == cur.Balance {
 		h, _, err = n.inicisAPI(ctx, "/v2/pg/refund", "refund", inicisData{TID: r.ProviderKey, Msg: msg})
 	} else {
 		h, _, err = n.inicisAPI(ctx, "/v2/pg/partialRefund", "partialRefund", inicisData{TID: r.ProviderKey, Msg: msg,
@@ -543,7 +561,7 @@ func lastRune(s string) (rune, int) {
 func (n *Inicis) ParseWebhook(_ http.Header, body []byte) (PaymentHint, error) {
 	v, err := url.ParseQuery(string(body))
 	if err != nil {
-		return PaymentHint{}, fmt.Errorf("iap: inicis noti: %v", err)
+		return PaymentHint{}, fmt.Errorf("%w: inicis noti: %v", ErrBadNotice, err)
 	}
 	sum := sha256.Sum256(body)
 	hint := PaymentHint{DedupID: "sha256:" + base64.RawURLEncoding.EncodeToString(sum[:])}

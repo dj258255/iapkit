@@ -203,6 +203,14 @@ func TestKCPConfirmUnknown(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
+	// 금액이 다르게 승인됐는데 되돌리지 못했으면 거절로 닫지 않는다
+	cancel := f.cancel
+	f.approve = func(map[string]string) (int, string) { return 200, `{"res_cd":"0000","tno":"T9","amount":"100"}` }
+	f.cancel = func(map[string]string) (int, string) { return 200, `{"res_cd":"8133","res_msg":"취소 불가"}` }
+	if _, err := k.Confirm(context.Background(), kcpConfirmReq()); !errors.Is(err, ErrPaymentUnknown) {
+		t.Fatalf("되돌리지 못한 금액 불일치: %v", err)
+	}
+	f.cancel = cancel
 	// 시간 초과
 	k.c.Client = &http.Client{Timeout: 30 * time.Millisecond}
 	f.approve = func(map[string]string) (int, string) { time.Sleep(200 * time.Millisecond); return 200, "{}" }

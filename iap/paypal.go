@@ -269,9 +269,12 @@ func (p *PayPal) call(ctx context.Context, method, path string, body any, reqID 
 		}
 		var rd io.Reader
 		if body != nil {
-			b, err := json.Marshal(body)
-			if err != nil {
-				return nil, err
+			b, ok := body.([]byte) // 이미 만든 JSON은 그대로 보낸다
+			if !ok {
+				var err error
+				if b, err = json.Marshal(body); err != nil {
+					return nil, err
+				}
 			}
 			rd = bytes.NewReader(b)
 		}
@@ -433,7 +436,12 @@ func paypalDecode(raw []byte) (Payment, error) {
 			out.Cancels = append(out.Cancels, PayCancel{Key: r.ID, Amount: amt, Reason: r.NoteToPayer, At: at})
 			out.Balance -= amt
 		}
-		if out.Balance <= 0 {
+		// 환불 목록이 비었거나 모자라도 capture의 상태를 따른다. 환불된 결제를 지급하지 않는다
+		captured := pu.Payments.Captures[0].Status
+		if captured == "PARTIALLY_REFUNDED" && out.Balance == out.Amount {
+			return Payment{}, fmt.Errorf("iap: paypal order %s partially refunded without a completed refund", o.ID)
+		}
+		if out.Balance <= 0 || captured == "REFUNDED" {
 			out.Balance, out.State = 0, PayCanceled
 		} else if out.Balance < out.Amount {
 			out.State = PayPartialCanceled
@@ -504,7 +512,7 @@ func (p *PayPal) verify(h http.Header, body []byte) error {
 	req := map[string]any{
 		"auth_algo": h.Get("PAYPAL-AUTH-ALGO"), "cert_url": h.Get("PAYPAL-CERT-URL"), "transmission_id": h.Get("PAYPAL-TRANSMISSION-ID"),
 		"transmission_sig": h.Get("PAYPAL-TRANSMISSION-SIG"), "transmission_time": h.Get("PAYPAL-TRANSMISSION-TIME"),
-		"webhook_id": p.c.WebhookID, "webhook_event": json.RawMessage(body), // 받은 그대로 돌려보낸다
+		"webhook_id": p.c.WebhookID,
 	}
 	if req["transmission_id"] == "" || req["transmission_sig"] == "" {
 		return ErrBadSignature
@@ -512,9 +520,15 @@ func (p *PayPal) verify(h http.Header, body []byte) error {
 	if !json.Valid(body) {
 		return ErrBadSignature
 	}
+	// 이벤트는 받은 바이트 그대로 붙인다. json.Marshal을 거치면 공백과 <, >, &가 바뀌어 서명이 어긋날 수 있다
+	b, err := json.Marshal(req)
+	if err != nil {
+		return err
+	}
+	b = append(append(append(b[:len(b)-1], `,"webhook_event":`...), body...), '}')
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	data, err := p.call(ctx, http.MethodPost, "/v1/notifications/verify-webhook-signature", req, "")
+	data, err := p.call(ctx, http.MethodPost, "/v1/notifications/verify-webhook-signature", b, "")
 	if err != nil {
 		// 확인하지 못했다: 401로 답해 PayPal이 다시 보내게 한다(3일 동안 25번)
 		return fmt.Errorf("%w: paypal verify unavailable: %v", ErrBadSignature, err)
