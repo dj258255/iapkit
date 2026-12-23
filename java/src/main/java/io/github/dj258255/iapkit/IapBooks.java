@@ -61,7 +61,7 @@ public class IapBooks {
 
     /** 장부·대사 경로의 문: 운영자가 아니면 모듈이 있는지도 알리지 않는다 */
     void requireAdmin(IapAdminCheck admin, jakarta.servlet.http.HttpServletRequest req) {
-        if (admin == null || !admin.isAdmin(req)) throw svc.keyed(404, "not_found", "not_found");
+        if (!IapAdminGate.allowed(admin, req)) throw svc.keyed(404, "not_found", "not_found");
         if (!moduleOn()) throw IapService.api(404, "iap_module_off", "선택 모듈 ledger가 깔리지 않았다");
     }
 

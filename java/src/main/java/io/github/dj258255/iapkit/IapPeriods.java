@@ -200,9 +200,12 @@ class IapPeriods {
         return out;
     }
 
-    /** 닫힌 달을 검토했다고 남긴다. named면 마감한 사람과 같은 이름을 거절한다 */
-    void review(LocalDate p, String actor, boolean named, String note) {
-        books.longTx(() -> {
+    /**
+     * 닫힌 달을 검토했다고 남긴다. named면 마감한 사람과 같은 이름을 거절한다. "마감한 사람과 다른 사람"을 확인했는지 준다:
+     * 검토자에게 이름이 있고 마감한 사람이 예약된 "admin"(이름 없음)이 아닐 때만 참이다
+     */
+    boolean review(LocalDate p, String actor, boolean named, String note) {
+        return books.longTx(() -> {
             lock();
             String[] row = books.sql.first("SELECT state, closed_by, reviewed_at::text FROM iap_periods WHERE period = ?",
                     (rs, i) -> new String[] {rs.getString(1), rs.getString(2), rs.getString(3)}, p);
@@ -211,7 +214,7 @@ class IapPeriods {
             if (named && actor.equals(row[1])) throw IapService.api(409, "ledger_same_reviewer", "마감한 사람과 다른 사람이 검토해야 해요");
             books.sql.update("UPDATE iap_periods SET reviewed_at = now(), reviewed_by = ? WHERE period = ?", actor, p);
             books.sql.update("INSERT INTO iap_period_log (period, action, actor, reason) VALUES (?, 'review', ?, nullif(?, ''))", p, actor, note);
-            return null;
+            return named && !"admin".equalsIgnoreCase(row[1]);
         });
     }
 

@@ -145,6 +145,13 @@ class LedgerPeriodTest extends LedgerTestBase {
         assertEquals(200, post(base + "2031-04/close", "ops-a", null).status());
         assertEquals("409 ledger_same_reviewer", status(post(base + "2031-04/review", "ops-a", null)));
         assertEquals(true, post(base + "2031-04/review", "ops-b", null).body().get("separationChecked"));
+        // 마감한 사람이 이름 없이("admin") 닫았으면 검토는 되지만 다른 사람인지 확인한 것이 아니다
+        assertEquals(200, post(base + "2031-04/reopen", "ops-a", Map.of("reason", "검토 이름 시험")).status());
+        assertEquals(200, post(base + "2031-04/close", "", null).status());
+        r = post(base + "2031-04/review", "ops-b", null);
+        assertEquals(200, r.status());
+        assertEquals("ops-b", r.body().get("reviewedBy"));
+        assertEquals(false, r.body().get("separationChecked"));
         // 운영자가 아니면 없는 경로
         assertEquals(404, call("POST", base + "2031-05/close", null, null).status());
     }

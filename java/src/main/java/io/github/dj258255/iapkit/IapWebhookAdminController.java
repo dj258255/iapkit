@@ -33,7 +33,7 @@ public class IapWebhookAdminController {
     }
 
     private void require(HttpServletRequest req) {
-        if (admin == null || !admin.isAdmin(req) || !events.moduleOn()) throw svc.keyed(404, "not_found", "not_found");
+        if (!IapAdminGate.allowed(admin, req) || !events.moduleOn()) throw svc.keyed(404, "not_found", "not_found");
     }
 
     private List<Map<String, Object>> rows(String sql) {

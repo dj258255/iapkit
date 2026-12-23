@@ -56,7 +56,7 @@ public class IapAdminController {
     }
 
     private void require(HttpServletRequest req) {
-        if (admin == null || !admin.isAdmin(req)) throw svc.keyed(404, "not_found", "not_found");
+        if (!IapAdminGate.allowed(admin, req)) throw svc.keyed(404, "not_found", "not_found");
     }
 
     private static ResponseEntity<Object> ok(Object body) {

@@ -19,6 +19,7 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
    - `IapCatalog`: 파는 상품(구독, 한 번 사는 상품, 요금제). 켤 때마다 `ON CONFLICT DO NOTHING`으로 없는 줄만 넣는다
    - `IapRules`: 대상·상한·문구. 없으면 대상 없는 앱(`IapRules.none()`)
    - `IapAdminCheck`: 운영자 확인(`HttpServletRequest` → boolean). 없으면 `/admin/iap/*`는 모두 404
+   - `IapAdminCheck`가 쿠키로 운영자를 확인하면 쿠키의 `SameSite`나 CSRF 토큰이 여전히 필요하다. 키트는 `Sec-Fetch-Site: cross-site`인 `/admin/iap/*`의 GET·HEAD 아닌 요청만 404로 거절한다(헤더 없는 요청은 지나간다)
 5. 스토어: 아래 설정으로 실제 스토어를 켜거나, 앱이 `IapStore` 빈을 직접 준다(시험은 `FakeIapStore`)
 
 ```java

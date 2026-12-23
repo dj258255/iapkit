@@ -62,7 +62,7 @@ public class IapLedgerAdminController {
 
     /**
      * 마감, 다시 열기, 검토. POST /admin/iap/ledger/periods/{period}/close, /reopen, /review. 본문 {"reason"}(reopen만 필수).
-     * 검토 응답의 separationChecked는 "마감한 사람과 다른 사람" 조건을 봤는지다(운영자 이름이 없으면 false).
+     * 검토 응답의 separationChecked는 "마감한 사람과 다른 사람" 조건을 확인했는지다(검토자나 마감한 사람의 이름이 없으면 false).
      */
     @PostMapping("/admin/iap/ledger/periods/{period}/{action}")
     ResponseEntity<Object> periodAction(HttpServletRequest req, @PathVariable("period") String period, @PathVariable("action") String action) {
@@ -86,10 +86,10 @@ public class IapLedgerAdminController {
             }
             case "reopen" -> out.put("reopened", periods.reopen(p, actor.name(), reason));
             default -> {
-                periods.review(p, actor.name(), actor.named(), reason);
+                boolean separated = periods.review(p, actor.name(), actor.named(), reason);
                 out.put("period", IapPeriods.MONTH.format(p));
                 out.put("reviewedBy", actor.name());
-                out.put("separationChecked", actor.named());
+                out.put("separationChecked", separated);
             }
         }
         return ok(out);
