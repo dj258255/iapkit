@@ -196,6 +196,9 @@ class KcpPaymentProviderTest {
         assertEquals("AMOUNT_MISMATCH", assertThrows(PaymentException.class, () -> k.confirm(confirm("", params()))).code());
         assertEquals("/gw/mod/v1/cancel", server.last().path());
         assertEquals("STSC", server.last().json().get("mod_type").asText());
+        // 되돌리지 못했으면 거절로 닫지 않는다
+        server.reply = r -> r.path().endsWith("/cancel") ? new FakePgServer.Res(200, "{\"res_cd\":\"8133\"}") : approve;
+        assertThrows(PaymentUnknownException.class, () -> k.confirm(confirm("", params())));
     }
 
     @Test

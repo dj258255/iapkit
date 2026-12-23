@@ -132,6 +132,28 @@ class PortOnePaymentProviderTest {
     }
 
     @Test
+    void 답을_놓친_부분_취소를_다시_눌러도_두_번_나가지_않는다() {
+        int[] posts = {0};
+        PgFakeServer f = servers.serve(r -> {
+            if (r.method().equals("POST")) {
+                posts[0]++;
+                return new PgFakeServer.Res(502, "bad gateway");
+            }
+            return new PgFakeServer.Res(200, "{\"status\":\"" + (posts[0] > 0 ? "PARTIAL_CANCELLED" : "PAID")
+                    + "\",\"channel\":{\"type\":\"LIVE\"},\"id\":\"o_1\",\"currency\":\"KRW\",\"amount\":{\"total\":4900,\"cancelled\":" + posts[0] * 1000 + "}}");
+        });
+        Payment known = new Payment();
+        known.amount = 4900;
+        CancelRequest req = new CancelRequest("o_1", 1000, "KRW", "r", "i", known);
+        assertThrows(PaymentUnknownException.class, () -> portOne(f.url()).cancel(req));
+        assertEquals(3900, portOne(f.url()).cancel(req).balance);
+        assertEquals(1, posts[0]);
+        known.cancels.add(new PayCancel("c", 1000, "", null)); // 반영한 뒤의 새 부분 취소는 나간다
+        assertThrows(PaymentUnknownException.class, () -> portOne(f.url()).cancel(req));
+        assertEquals(2, posts[0]);
+    }
+
+    @Test
     void 취소() {
         AtomicReference<String> state = new AtomicReference<>(
                 "{\"status\":\"PAID\",\"channel\":{\"type\":\"LIVE\"},\"id\":\"o_1\",\"currency\":\"KRW\",\"amount\":{\"total\":4900,\"cancelled\":0}}");
@@ -227,6 +249,9 @@ class PortOnePaymentProviderTest {
         assertEquals("o_old", legacy.providerKey());
         assertTrue(legacy.dedupId().startsWith("sha256:"));
         assertEquals("legacy:Paid", legacy.kind());
+        // 풀 수 없는 시크릿만 있으면 검증을 끄지 않고 거절한다
+        PortOnePaymentProvider broken = new PortOnePaymentProvider(new PortOnePaymentProvider.Config("", "", "", false, List.of("whsec_***"), null, null));
+        assertThrows(BadSignatureException.class, () -> broken.parseWebhook(new HttpHeaders(), body));
         // 빌링키 이벤트는 결제 번호가 없다
         PaymentHint billing = open.parseWebhook(new HttpHeaders(), "{\"type\":\"BillingKey.Issued\",\"data\":{\"billingKey\":\"bk\"}}".getBytes());
         assertEquals("", billing.providerKey());

@@ -50,19 +50,26 @@ public class TossSettler implements IapSettler {
         }
     }
 
-    private static double number(JsonNode n, String name) {
+    /** 그 통화의 최소 단위로 바꾼 금액. 부호는 그대로 둔다 */
+    private static long minor(JsonNode n, String name, String currency) {
         JsonNode v = PgSupport.field(n, name);
         if (v == null) return 0;
         if (!v.isNumber()) throw new PgSupport.Mismatch(name);
-        return v.doubleValue();
+        try {
+            long m = Currencies.minorFrom(v.decimalValue().abs().toPlainString(), currency);
+            return v.decimalValue().signum() < 0 ? -m : m;
+        } catch (IllegalArgumentException e) {
+            throw new PgSupport.Mismatch(name);
+        }
     }
 
     private static Line line(JsonNode r) {
         if (!r.isObject()) throw new PgSupport.Mismatch("row");
         String currency = PgSupport.str(r, "currency");
-        long amount = Math.abs((long) number(r, "amount"));
-        long net = Math.abs((long) number(r, "payOutAmount"));
-        long fee = (long) (number(r, "supplyAmount") + number(r, "vat") + number(r, "interestFee"));
+        currency = currency.isEmpty() ? "KRW" : currency.toUpperCase(Locale.ROOT);
+        long amount = Math.abs(minor(r, "amount", currency));
+        long net = Math.abs(minor(r, "payOutAmount", currency));
+        long fee = minor(r, "supplyAmount", currency) + minor(r, "vat", currency) + minor(r, "interestFee", currency);
         String kind = PAYMENT, at = PgSupport.str(r, "approvedAt");
         JsonNode cancel = PgSupport.field(r, "cancel");
         if (cancel != null) {
@@ -72,7 +79,7 @@ public class TossSettler implements IapSettler {
             net = -net;
         }
         return new Line(kind, PgSupport.str(r, "orderId"), PgSupport.str(r, "paymentKey"), PgSupport.str(r, "transactionKey"), amount, fee, net,
-                currency.isEmpty() ? "KRW" : currency.toUpperCase(Locale.ROOT), "", instant(at), payout(PgSupport.str(r, "paidOutDate")));
+                currency, "", instant(at), payout(PgSupport.str(r, "paidOutDate")));
     }
 
     private static Instant instant(String s) {

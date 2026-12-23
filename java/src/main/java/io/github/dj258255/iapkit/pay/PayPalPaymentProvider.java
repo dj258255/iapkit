@@ -286,7 +286,11 @@ public class PayPalPaymentProvider implements PaymentProvider, Preparer {
             p.cancels.add(new PayCancel(text(r, "id"), amount, text(r, "note_to_payer"), PgHttp.instant(text(r, "create_time"))));
             p.balance -= amount;
         }
-        if (p.balance <= 0) {
+        // 환불 목록이 비었거나 모자라도 capture의 상태를 따른다. 환불된 결제를 지급하지 않는다
+        if (p.providerState.equals("COMPLETED/PARTIALLY_REFUNDED") && p.balance == p.amount) {
+            throw new IllegalStateException("iap: paypal partially refunded without a completed refund");
+        }
+        if (p.balance <= 0 || p.providerState.equals("COMPLETED/REFUNDED")) {
             p.balance = 0;
             p.state = PayState.CANCELED;
         } else if (p.balance < p.amount) {
@@ -333,12 +337,12 @@ public class PayPalPaymentProvider implements PaymentProvider, Preparer {
         req.put("transmission_time", header(headers, "PAYPAL-TRANSMISSION-TIME"));
         req.put("webhook_id", c.webhookId());
         if (req.get("transmission_id").isEmpty() || req.get("transmission_sig").isEmpty() || !valid(body)) throw new BadSignatureException();
-        // 본문은 트리로 풀었다 다시 쓰지 않고 글자를 옮긴다
+        // 이벤트는 받은 바이트 그대로 붙인다. 풀었다 다시 쓰면 공백과 글자가 바뀌어 서명이 어긋날 수 있다
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] head = PgHttp.json(req);
         out.write(head, 0, head.length - 1);
         out.writeBytes(",\"webhook_event\":".getBytes(StandardCharsets.UTF_8));
-        out.writeBytes(compact(body));
+        out.writeBytes(body);
         out.write('}');
         ObjectNode reply;
         try {
@@ -362,39 +366,5 @@ public class PayPalPaymentProvider implements PaymentProvider, Preparer {
         } catch (IOException e) {
             return false;
         }
-    }
-
-    /**
-     * Go판 json.Marshal이 json.RawMessage를 쓸 때와 같은 바이트: 글자 밖의 공백을 지우고 &lt; &gt; &amp; U+2028 U+2029를 \\u로 바꾼다.
-     * body는 올바른 JSON이어야 한다
-     */
-    static byte[] compact(byte[] body) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream(body.length);
-        boolean inString = false, escaped = false;
-        for (int i = 0; i < body.length; i++) {
-            byte b = body[i];
-            if (b == '<' || b == '>' || b == '&') {
-                out.writeBytes(String.format(Locale.ROOT, "\\u%04x", (int) b).getBytes(StandardCharsets.UTF_8));
-                escaped = false;
-                continue;
-            }
-            if (b == (byte) 0xE2 && i + 2 < body.length && body[i + 1] == (byte) 0x80 && (body[i + 2] & 0xFE) == 0xA8) {
-                out.writeBytes(((body[i + 2] & 1) == 0 ? "\\u2028" : "\\u2029").getBytes(StandardCharsets.UTF_8));
-                i += 2;
-                escaped = false;
-                continue;
-            }
-            if (inString) {
-                if (escaped) escaped = false;
-                else if (b == '\\') escaped = true;
-                else if (b == '"') inString = false;
-            } else if (b == '"') {
-                inString = true;
-            } else if (b == ' ' || b == '\t' || b == '\r' || b == '\n') {
-                continue;
-            }
-            out.write(b);
-        }
-        return out.toByteArray();
     }
 }

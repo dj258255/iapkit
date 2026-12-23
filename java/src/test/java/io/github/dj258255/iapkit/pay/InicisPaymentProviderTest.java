@@ -191,24 +191,29 @@ class InicisPaymentProviderTest {
         cases.put("idc mismatch", m -> m.put("idc_name", "ks"));
         cases.put("port", m -> m.put("authUrl", "https://stgstdpay.inicis.com:8443/api/payAuth"));
         cases.put("empty", m -> m.remove("authUrl"));
+        cases.put("other path", m -> m.put("authUrl", "https://stgstdpay.inicis.com/stdjs/INIStdPay.js"));
+        cases.put("dot path", m -> m.put("authUrl", "https://stgstdpay.inicis.com/api/x/../payAuth"));
+        cases.put("query", m -> m.put("authUrl", "https://stgstdpay.inicis.com/api/payAuth?price=1"));
+        cases.put("empty query", m -> m.put("authUrl", "https://stgstdpay.inicis.com/api/payAuth?"));
+        cases.put("fragment", m -> m.put("authUrl", "https://stgstdpay.inicis.com/api/payAuth#x"));
         cases.forEach((name, change) -> {
             Map<String, String> p = new LinkedHashMap<>(base);
             change.accept(p);
             PaymentException e = assertThrows(PaymentException.class, () -> n.confirm(new ConfirmRequest("", "o", 100, "KRW", "i", p)), name);
             assertEquals("BAD_AUTH_URL", e.code(), name);
         });
-        assertNotNull(n.checkUrl("https://stgstdpay.inicis.com:443/api/payAuth", "stg"));
+        assertNotNull(n.checkUrl("https://stgstdpay.inicis.com:443/api/payAuth", "stg", "/api/payAuth"));
         // 운영 설정은 운영 센터만, 스테이징은 받지 않는다
         InicisPaymentProvider prod = offline(false);
-        assertNotNull(prod.checkUrl("https://fcstdpay.inicis.com/api/payAuth", ""));
-        assertNotNull(prod.checkUrl("https://ksstdpay.inicis.com/api/payAuth", ""));
-        assertNull(prod.checkUrl("https://stgstdpay.inicis.com/api/payAuth", ""));
+        assertNotNull(prod.checkUrl("https://fcstdpay.inicis.com/api/payAuth", "", "/api/payAuth"));
+        assertNotNull(prod.checkUrl("https://ksstdpay.inicis.com/api/payAuth", "", "/api/payAuth"));
+        assertNull(prod.checkUrl("https://stgstdpay.inicis.com/api/payAuth", "", "/api/payAuth"));
     }
 
     @Test
     void 결과를_모르거나_주문과_다르면_망취소한다() {
         for (FakePgServer.Res bad : List.of(res(502, ""), res(302, ""), ok("<html>oops</html>"), ok("{\"resultCode\":\"0000\",\"resultMsg\":\"ok\"}"),
-                ok(approval("o_abc", 100, "Card")), ok(approval("o_other", 4900, "Card")))) {
+                ok(approval("o_abc", 100, "Card")))) {
             stop();
             InicisPaymentProvider n = inicis();
             approve = r -> bad;
@@ -223,6 +228,43 @@ class InicisPaymentProviderTest {
             assertEquals(AUTH_VERIFICATION, form.get("verification"));
             assertNull(form.get("price"));
         }
+    }
+
+    @Test
+    void 이미_지급한_다른_주문의_authToken으로_망취소하지_않는다() {
+        InicisPaymentProvider n = inicis();
+        approve = r -> ok(approval("o_paid_before", 4900, "Card"));
+        PaymentException e = assertThrows(PaymentException.class, () -> n.confirm(confirm("", authParams())));
+        assertEquals("BAD_ORDER", e.code());
+        assertEquals(List.of("/api/payAuth"), paths(server));
+    }
+
+    @Test
+    void 답을_놓친_부분_취소를_다시_눌러도_두_번_나가지_않는다() {
+        InicisPaymentProvider n = inicis();
+        int[] state = {4900, 0, 1}; // 남은 금액, 취소 횟수, 조회도 실패하는지
+        api = r -> {
+            if (r.path().equals("/v2/pg/partialRefund")) {
+                state[0] -= 1000;
+                state[1]++;
+                return res(500, "");
+            }
+            if (state[2] == 1 && state[1] == 1) return res(500, "");
+            return ok(inquiry(state[0] < 4900 ? "PART_CANCEL" : "APPROVAL", 4900, state[0]));
+        };
+        Payment known = new Payment();
+        known.amount = 4900;
+        CancelRequest req = new CancelRequest("TID1", 1000, "KRW", "r", "k", known);
+        assertThrows(PaymentUnknownException.class, () -> n.cancel(req));
+        state[2] = 0;
+        assertEquals(3900, n.cancel(req).balance);
+        assertEquals(1, state[1]);
+        // 키트가 그 취소를 반영한 뒤의 새 부분 취소는 나간다
+        known.cancels.add(new PayCancel("c", 1000, "", null));
+        n.cancel(req);
+        assertEquals(2, state[1]);
+        assertThrows(PaymentException.class, () -> n.cancel(new CancelRequest("TID1", 5000, "KRW", "r", "k", null)));
+        assertEquals(2, state[1]);
     }
 
     /** 부른 스레드가 인터럽트돼도(키트의 제한 시간) 망취소는 끝까지 나간다 */
@@ -333,13 +375,13 @@ class InicisPaymentProviderTest {
     }
 
     @Test
-    void 해시는_Go판의_JSON_글자와_같다() {
+    void 해시한_글자를_그대로_보낸다() {
         InicisPaymentProvider n = inicis();
         api = r -> ok(r.path().endsWith("inquiry") ? inquiry("APPROVAL", 4900, 4900) : "{\"resultCode\":\"00\"}");
         String reason = "a<b>&\"\\\n\t\b\f\r\u0001\u001f\u2028é";
         n.cancel(new CancelRequest("T", 0, "KRW", reason, "k", null));
         String body = server.requests.get(1).body();
-        assertTrue(body.contains("\"data\":{\"tid\":\"T\",\"msg\":\"a\\u003cb\\u003e\\u0026\\\"\\\\\\n\\t\\b\\f\\r\\u0001\\u001f\\u2028é\"}"), body);
+        assertTrue(body.contains("\"data\":{\"tid\":\"T\",\"msg\":\"a<b>&\\\"\\\\\\n\\t\\b\\f\\r\\u0001\\u001f\\u2028é\"}"), body);
         assertEquals(ESCAPED_HASH, server.requests.get(1).json().get("hashData").asText());
     }
 

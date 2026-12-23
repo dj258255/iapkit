@@ -17,8 +17,8 @@ import java.util.Map;
 
 /**
  * PayPal 거래 검색으로 보는 정산 내역(Go판 iap/settle.go). 한 번에 31일까지라 나눠 부른다. 주문 번호는 custom_field(우리가 custom_id로
- * 넣었다)에서 읽고, 없으면(환불 줄) 같은 응답의 원 거래(paypal_reference_id)에서 이어받는다. 금액 부호로 결제(+)와 환불(−)을 나누고,
- * 이벤트 코드 T12 · T15는 분쟁으로 본다
+ * 넣었다)에서 읽고, 없으면(환불 줄) 같은 응답의 원 거래(paypal_reference_id)에서 이어받는다. 이벤트 코드로
+ * 결제 · 환불 · 분쟁만 고른다({@link #kind})
  */
 public class PayPalSettler implements IapSettler {
     private static final int MAX_LINES = 200_000;
@@ -64,17 +64,27 @@ public class PayPalSettler implements IapSettler {
         return out;
     }
 
+    /**
+     * 거래 이벤트 코드의 종류. 출금(T04) · 환전(T02) · 계정 보류(T15) · 조정처럼 주문과 상관없는 줄은 null이다.
+     * 코드표(2026-12-23 확인): developer.paypal.com/docs/transaction-search/transaction-event-codes
+     */
+    private static String kind(String code, Money amount) {
+        return switch (code) {
+            case "T1106", "T1107", "T1120" -> amount.negative() ? CANCEL : null; // 결제 되돌림, 환불, 승인 거래의 환불
+            case "T1201", "T1202", "T1205" -> DISPUTE; // 차지백, 차지백 되돌림, 차지백 보전
+            // 받은 결제. 음수는 우리가 보낸 결제다
+            default -> code.startsWith("T00") && !amount.negative() && amount.minor() > 0 ? PAYMENT : null;
+        };
+    }
+
     private static Line line(JsonNode i, Map<String, String> orderOf) {
         Money amount = Money.of(i.path("transaction_amount"));
         Money charged = Money.of(i.path("fee_amount"));
         // PayPal은 뗀 수수료를 음수로 적는다(우리는 +). 양수면 돌려받은 수수료다(우리는 −)
         long fee = charged.negative() ? charged.minor() : -charged.minor();
         String code = text(i, "transaction_event_code");
-        String kind;
-        if (code.startsWith("T12") || code.startsWith("T15")) kind = DISPUTE;
-        else if (amount.negative()) kind = CANCEL;
-        else if (amount.minor() > 0) kind = PAYMENT;
-        else return null;
+        String kind = kind(code, amount);
+        if (kind == null) return null;
         String id = text(i, "transaction_id"), ref = text(i, "paypal_reference_id");
         String order = text(i, "custom_field");
         if (order.isEmpty()) order = text(i, "invoice_id");

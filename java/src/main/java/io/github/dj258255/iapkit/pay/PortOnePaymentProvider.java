@@ -79,13 +79,11 @@ public class PortOnePaymentProvider implements PaymentProvider, Preparer, OrderL
         for (String s : c.webhookSecrets()) {
             String v = s.strip();
             if (v.startsWith("whsec_")) v = v.substring("whsec_".length());
-            // 풀 수 없는 시크릿은 건너뛴다(Go판과 같다)
-            if (v.length() % 4 != 0) continue;
             try {
                 byte[] key = Base64.getDecoder().decode(v);
                 if (key.length > 0) keys.add(key);
             } catch (IllegalArgumentException e) {
-                // 위와 같다
+                // 풀 수 없는 시크릿은 쓰지 않는다. 쓸 수 있는 것이 하나도 없으면 웹훅을 모두 거절한다(parseWebhook)
             }
         }
     }
@@ -166,11 +164,15 @@ public class PortOnePaymentProvider implements PaymentProvider, Preparer, OrderL
     /** 결제 번호 = 주문 번호 */
     @Override public Payment getByOrder(String orderId) { return get(orderId); }
 
-    /** 지금 남은 금액을 currentCancellableAmount로 함께 보낸다 */
+    /**
+     * 지금 남은 금액을 currentCancellableAmount로 함께 보낸다(그사이 바뀌었으면 PortOne이 거절한다).
+     * 멱등 키가 없어서, 키트가 모르는 취소가 이미 있으면 부분 취소를 보내지 않고 지금 상태를 준다
+     */
     @Override public Payment cancel(CancelRequest r) {
         if (r.amount() < 0) throw PaymentException.rejected(400, "INVALID_REQUEST");
         Payment cur = get(r.providerKey());
         if (cur.balance == 0 || cur.state == PayState.CANCELED) return cur; // 이미 다 취소됐다(다시 부른 취소)
+        if (r.alreadyApplied(cur)) return cur;
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("reason", r.reason() == null || r.reason().isEmpty() ? "취소" : r.reason());
         body.put("currentCancellableAmount", cur.balance);
@@ -220,7 +222,7 @@ public class PortOnePaymentProvider implements PaymentProvider, Preparer, OrderL
             };
         }
         // 결제가 끝났는데 채널을 모르면 시험 결제인지 알 수 없다(명세에서 channel은 필수 칸이다)
-        if (p.env == null && (state == PayState.PAID || state == PayState.WAITING_DEPOSIT)) {
+        if (p.env == null && (state == PayState.PAID || state == PayState.PARTIAL_CANCELED || state == PayState.WAITING_DEPOSIT)) {
             throw new IllegalStateException("iap: portone payment without channel type");
         }
         p.amount = amount(n.path("amount"), "total");
@@ -246,7 +248,7 @@ public class PortOnePaymentProvider implements PaymentProvider, Preparer, OrderL
      */
     @Override public PaymentHint parseWebhook(HttpHeaders headers, byte[] body) {
         String id = headers.getFirst("webhook-id");
-        if (!keys.isEmpty()) checkSignature(id, headers.getFirst("webhook-timestamp"), headers.getFirst("webhook-signature"), body);
+        if (!c.webhookSecrets().isEmpty()) checkSignature(id, headers.getFirst("webhook-timestamp"), headers.getFirst("webhook-signature"), body);
         ObjectNode n = PgHttp.object(body);
         if (n == null) throw new BadWebhookException();
         String dedup = id;

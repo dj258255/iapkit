@@ -134,7 +134,7 @@ public class TossPaymentProvider implements PaymentProvider, Preparer, OrderLook
         try {
             res = http.send(req.build(), info -> HttpResponse.BodySubscribers.mapping(HttpResponse.BodySubscribers.ofInputStream(), in -> {
                 try (in) {
-                    return in.readNBytes(1 << 20);
+                    return in.readNBytes(path.startsWith("/v1/settlements?") ? 32 << 20 : 1 << 20); // 정산은 한 쪽에 5000건까지 온다
                 } catch (IOException e) {
                     return null;
                 }

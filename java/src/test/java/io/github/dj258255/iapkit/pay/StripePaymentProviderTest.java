@@ -227,6 +227,25 @@ class StripePaymentProviderTest {
         return new StripePaymentProvider(new StripePaymentProvider.Config("", null, null, secrets, null, null, CLOCK));
     }
 
+    /** 펼친 환불은 최근 10건뿐이다. 더 있으면 전부 읽는다 */
+    @Test
+    void 환불이_많으면_전부_읽는다() {
+        PgFakeServer f = servers.serve(r -> {
+            if (!r.path().equals("/v1/refunds")) {
+                return new PgFakeServer.Res(200, PAID.replace("\"refunds\":{\"data\":[]}",
+                        "\"refunds\":{\"has_more\":true,\"data\":[{\"id\":\"re_2\",\"amount\":100,\"status\":\"succeeded\",\"created\":2}]}"));
+            }
+            assertEquals("ch_1", r.query().get("charge"));
+            return new PgFakeServer.Res(200, r.query().get("starting_after") == null
+                    ? "{\"has_more\":true,\"data\":[{\"id\":\"re_2\",\"amount\":100,\"status\":\"succeeded\",\"created\":2}]}"
+                    : "{\"has_more\":false,\"data\":[{\"id\":\"re_1\",\"amount\":950,\"status\":\"succeeded\",\"created\":1}]}");
+        });
+        Payment p = stripe(f.url()).get("cs_test_1");
+        assertEquals(PayState.CANCELED, p.state);
+        assertEquals(0, p.balance);
+        assertEquals(2, p.cancels.size());
+    }
+
     @Test
     void 웹훅_서명과_해석() throws Exception {
         StripePaymentProvider s = webhooks(List.of("whsec_old", "whsec_new"));
@@ -368,7 +387,7 @@ class StripePaymentProviderTest {
             return new PgFakeServer.Res(200, """
                     {"has_more":false,"data":[
                      {"id":"txn_2","type":"refund","amount":-500,"fee":0,"net":-500,"currency":"usd","created":1765000200,
-                      "source":{"id":"re_1","object":"refund","payment_intent":"pi_2","metadata":{}}},
+                      "source":{"id":"re_1","object":"refund","amount":700,"currency":"eur","payment_intent":"pi_2","metadata":{}}},
                      {"id":"txn_3","type":"adjustment","amount":-1050,"fee":1500,"net":-2550,"currency":"usd","created":1765000300,
                       "source":{"id":"dp_1","object":"dispute","payment_intent":"pi_1","metadata":{"order_id":"o1"}}}]}""");
         });
@@ -386,11 +405,13 @@ class StripePaymentProviderTest {
         assertEquals("data.source", f.seen.get(0).query().get("expand[]"));
         assertEquals("txn_p", f.seen.get(1).query().get("starting_after"));
         IapSettler.Line pay = lines.get(0), refund = lines.get(1), dispute = lines.get(2);
-        assertEquals(new IapSettler.Line(IapSettler.PAYMENT, "o1", "", "pi_1", 1050, 61, 989, "USD", "",
+        assertEquals(new IapSettler.Line(IapSettler.PAYMENT, "o1", "", "pi_1", 1050, 61, 989, "USD", "USD",
                 Instant.ofEpochSecond(1765000000), Instant.ofEpochSecond(1765400000)), pay);
         assertEquals(IapSettler.CANCEL, refund.kind());
         assertEquals("o2", refund.orderId());
-        assertEquals(500, refund.amount());
+        assertEquals(700, refund.amount());
+        assertEquals("EUR", refund.currency());
+        assertEquals("USD", refund.netCurrency());
         assertEquals(-500, refund.net());
         assertNull(refund.payoutAt());
         assertEquals(IapSettler.DISPUTE, dispute.kind());

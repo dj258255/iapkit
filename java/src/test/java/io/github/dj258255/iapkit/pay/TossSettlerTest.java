@@ -59,6 +59,16 @@ class TossSettlerTest {
     }
 
     @Test
+    void 외화와_큰_응답() throws Exception {
+        TossSettler s = settler("""
+                [{"paymentKey":"pk2","orderId":"o2","transactionKey":"tx3","currency":"USD","amount":10.50,"payOutAmount":10.08,"supplyAmount":0.38,"vat":0.04,
+                  "approvedAt":"2026-12-05T10:00:00+09:00","cancel":null}]""" + " ".repeat(2 << 20));
+        IapSettler.Line l = s.settlements(FROM, TO).get(0);
+        assertEquals(List.of(1050L, 42L, 1008L), List.of(l.amount(), l.fee(), l.net()));
+        assertEquals("USD", l.currency());
+    }
+
+    @Test
     void 오류_문구의_경로에_조회_값이_없다() {
         assertEquals("/v1/settlements", TossPaymentProvider.logPath("/v1/settlements?page=1"));
         TossSettler s = settler("{}");

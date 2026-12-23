@@ -61,8 +61,15 @@ public class StripeSettler implements IapSettler {
                 if (order.isEmpty() && !intent.isEmpty()) order = orderOfIntent(intent, orders);
                 String ref = !intent.isEmpty() ? intent : !text(source, "id").isEmpty() ? text(source, "id") : after;
                 long available = integer(b, "available_on");
-                out.add(new Line(kind, order, "", ref, Math.abs(integer(b, "amount")), integer(b, "fee"), integer(b, "net"),
-                        text(b, "currency").toUpperCase(Locale.ROOT), "", Instant.ofEpochSecond(integer(b, "created")),
+                // 잔액 거래의 금액은 정산 통화다. 다른 통화로 받은 결제는 원 객체의 금액과 통화가 우리 주문의 것이다
+                String netCurrency = text(b, "currency").toUpperCase(Locale.ROOT), currency = netCurrency;
+                long amount = Math.abs(integer(b, "amount")), charged = integer(source, "amount");
+                if (charged != 0 && !text(source, "currency").isEmpty()) {
+                    amount = Math.abs(charged);
+                    currency = text(source, "currency").toUpperCase(Locale.ROOT);
+                }
+                out.add(new Line(kind, order, "", ref, amount, integer(b, "fee"), integer(b, "net"), currency, netCurrency,
+                        Instant.ofEpochSecond(integer(b, "created")),
                         available > 0 ? Instant.ofEpochSecond(available) : null));
             }
             if (out.size() > MAX_LINES) throw new IllegalStateException("iap: stripe settlements: too many lines, use a shorter range");

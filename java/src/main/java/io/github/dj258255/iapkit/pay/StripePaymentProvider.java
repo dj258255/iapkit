@@ -182,7 +182,17 @@ public class StripePaymentProvider implements PaymentProvider, Preparer, Subscri
             key = text(first, "id");
             if (key.isEmpty()) throw new PaymentUnknownException("stripe session list body");
         }
-        return decode(call("/v1/checkout/sessions/{id}", "GET", "/v1/checkout/sessions/" + segment(key) + EXPAND, null, null));
+        byte[] data = call("/v1/checkout/sessions/{id}", "GET", "/v1/checkout/sessions/" + segment(key) + EXPAND, null, null);
+        Payment p = decode(data);
+        // 펼친 환불 목록은 최근 10건뿐이다. 더 있으면 전부 읽어 다시 센다
+        JsonNode charge = PgHttp.body(data, "stripe session").path("payment_intent").path("latest_charge");
+        if (!p.cancels.isEmpty() && charge.path("refunds").path("has_more").asBoolean(false)) {
+            p.cancels.clear();
+            p.balance = p.amount;
+            p.state = PayState.PAID;
+            applyRefunds(p, refundsOf(text(charge, "id")));
+        }
+        return p;
     }
 
     /** PaymentIntent를 환불한다(금액 0이면 남은 전액). 사유는 metadata에 둔다(Stripe reason은 정해진 세 값뿐이다) */
@@ -235,13 +245,28 @@ public class StripePaymentProvider implements PaymentProvider, Preparer, Subscri
         if (charge == null || p.state != PayState.PAID) return p;
         p.approvedAt = Instant.ofEpochSecond(integer(charge, "created"));
         JsonNode refunds = child(charge, "refunds");
-        if (refunds != null) {
-            for (JsonNode r : refunds.path("data")) {
-                if (!text(r, "status").equals("succeeded")) continue; // 처리 중 · 실패한 환불은 세지 않는다
-                long amount = integer(r, "amount");
-                p.cancels.add(new PayCancel(text(r, "id"), amount, text(r.path("metadata"), "reason"), Instant.ofEpochSecond(integer(r, "created"))));
-                p.balance -= amount;
-            }
+        applyRefunds(p, refunds == null ? List.of() : refunds.path("data"));
+        return p;
+    }
+
+    /** charge의 환불 전부 */
+    private List<JsonNode> refundsOf(String charge) {
+        List<JsonNode> all = new ArrayList<>();
+        while (true) {
+            String after = all.isEmpty() ? "" : "&starting_after=" + query(text(all.get(all.size() - 1), "id"));
+            ObjectNode page = PgHttp.body(call("/v1/refunds?charge=", "GET", "/v1/refunds?limit=100&charge=" + query(charge) + after, null, null), "stripe refunds");
+            page.path("data").forEach(all::add);
+            if (!page.path("has_more").asBoolean(false) || page.path("data").isEmpty()) return all;
+        }
+    }
+
+    /** 끝난 환불을 취소 기록으로 얹고 남은 금액과 상태를 정한다 */
+    private static void applyRefunds(Payment p, Iterable<JsonNode> refunds) {
+        for (JsonNode r : refunds) {
+            if (!text(r, "status").equals("succeeded")) continue; // 처리 중 · 실패한 환불은 세지 않는다
+            long amount = integer(r, "amount");
+            p.cancels.add(new PayCancel(text(r, "id"), amount, text(r.path("metadata"), "reason"), Instant.ofEpochSecond(integer(r, "created"))));
+            p.balance -= amount;
         }
         if (p.balance <= 0) {
             p.balance = 0;
@@ -249,7 +274,6 @@ public class StripePaymentProvider implements PaymentProvider, Preparer, Subscri
         } else if (p.balance < p.amount) {
             p.state = PayState.PARTIAL_CANCELED;
         }
-        return p;
     }
 
     /** ID 글자이거나 펼친 객체({"id": …})인 칸에서 ID를 꺼낸다 */

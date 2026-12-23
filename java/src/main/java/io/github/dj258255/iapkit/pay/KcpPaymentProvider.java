@@ -207,7 +207,8 @@ public class KcpPaymentProvider implements PaymentProvider, Preparer, WebhookAck
             try {
                 cancelCall(tno, "STSC", 0, 0, "금액 불일치 자동 취소");
             } catch (RuntimeException ignored) {
-                // Go판과 같이 취소 결과는 보지 않는다
+                // 되돌리지 못했다. 거절로 닫으면 받은 돈이 묻힌다. 결과 모름으로 두면 기한 뒤 키트가 운영자에게 경보한다
+                throw new PaymentUnknownException("kcp approved a different amount and the cancel failed");
             }
             throw PaymentException.rejected(200, "AMOUNT_MISMATCH");
         }

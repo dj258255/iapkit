@@ -30,6 +30,9 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import org.springframework.http.HttpHeaders;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 /**
  * KG이니시스 표준결제(INIStdPay) 서버 승인 모델 + INIAPI v2(취소·조회). Go판 iap/inicis.go.
  * <ul>
@@ -90,6 +93,9 @@ public class InicisPaymentProvider implements PaymentProvider, Preparer, OrderLo
     private final Clock clock;
     private final Duration timeout;
     /** 승인·망취소 주소를 받을지 정한다. 기본은 이니시스 결제 센터 도메인만. 시험에서만 바꾼다 */
+    private static final Logger log = LoggerFactory.getLogger(InicisPaymentProvider.class);
+    private static final String APPROVE_PATH = "/api/payAuth", NET_CANCEL_PATH = "/api/netCancel";
+
     private final BiPredicate<URI, String> allowUrl;
     private final HttpClient http = PgSupport.client();
 
@@ -122,13 +128,16 @@ public class InicisPaymentProvider implements PaymentProvider, Preparer, OrderLo
     }
 
     /** 앱이 준 주소가 이니시스 도메인이면 그 주소, 아니면 null */
-    URI checkUrl(String raw, String idc) {
+    URI checkUrl(String raw, String idc, String path) {
         URI u;
         try {
             u = new URI(raw);
         } catch (URISyntaxException e) {
             return null;
         }
+        // 경로와 쿼리를 앱이 고를 수 있으면, 엉뚱한 답을 받게 해 이미 지급한 결제의 authToken으로 망취소를 걸게 하거나
+        // (물건은 받고 돈은 돌려받는다) 요청에 값을 끼워 넣을 수 있다
+        if (!path.equals(u.getRawPath()) || u.getRawQuery() != null || u.getRawFragment() != null) return null;
         return u.getRawAuthority() != null && allowUrl.test(u, idc) ? u : null;
     }
 
@@ -201,10 +210,10 @@ public class InicisPaymentProvider implements PaymentProvider, Preparer, OrderLo
         // tid는 승인 응답으로만 안다
         if (!r.providerKey().isEmpty()) throw PaymentException.rejected(400, "INVALID_REQUEST");
         String idc = params.getOrDefault("idc_name", "");
-        URI authUrl = checkUrl(params.getOrDefault("authUrl", ""), idc);
+        URI authUrl = checkUrl(params.getOrDefault("authUrl", ""), idc, APPROVE_PATH);
         if (authUrl == null) throw PaymentException.rejected(400, "BAD_AUTH_URL");
         // 없거나 틀리면 망취소를 걸지 못한다(아래에서 결과 모름으로 둔다)
-        URI netCancelUrl = checkUrl(params.getOrDefault("netCancelUrl", ""), idc);
+        URI netCancelUrl = checkUrl(params.getOrDefault("netCancelUrl", ""), idc, NET_CANCEL_PATH);
 
         Map<String, String> form = authForm(token);
         form.put("price", Long.toString(r.amount()));
@@ -226,8 +235,13 @@ public class InicisPaymentProvider implements PaymentProvider, Preparer, OrderLo
         } catch (RuntimeException e) {
             throw netCancel(netCancelUrl, token, new PaymentUnknownException("inicis approval reply unreadable"));
         }
-        // 승인은 됐다. 우리 주문과 다르면 되돌린다
-        if (!p.orderId.equals(r.orderId()) || p.amount != r.amount()) throw netCancel(netCancelUrl, token, PaymentException.rejected(200, "MISMATCH"));
+        if (!p.orderId.equals(r.orderId())) {
+            // 다른 주문의 승인이다. 이미 지급한 결제의 authToken을 다시 보냈을 수 있어 망취소하지 않는다
+            log.error("iap alert: inicis approval belongs to another order: asked={} approved={}", r.orderId(), p.orderId);
+            throw PaymentException.rejected(400, "BAD_ORDER");
+        }
+        // 승인은 됐다. 금액이 다르면 되돌린다
+        if (p.amount != r.amount()) throw netCancel(netCancelUrl, token, PaymentException.rejected(200, "MISMATCH"));
         return p;
     }
 
@@ -372,11 +386,9 @@ public class InicisPaymentProvider implements PaymentProvider, Preparer, OrderLo
         if (config.apiKey().isEmpty() || config.clientIp().isEmpty()) throw new IllegalStateException("iap: inicis INIAPI needs apiKey and clientIp");
         String ts = TIME.format(LocalDateTime.ofInstant(clock.instant(), KST));
         String hash = PgSupport.hex("SHA-512", (config.apiKey() + config.mid() + type + ts + data).getBytes(StandardCharsets.UTF_8));
-        // Go판은 본문에 실을 때 data 안의 <, >, &를 \\u003c 모양으로 바꾼다(해시는 바꾸기 전 글자). 똑같이 보낸다
-        String sent = data.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026");
         StringBuilder body = new StringBuilder("{\"clientIp\":");
         quote(body, config.clientIp());
-        body.append(",\"data\":").append(sent).append(",\"hashData\":\"").append(hash).append("\",\"mid\":");
+        body.append(",\"data\":").append(data).append(",\"hashData\":\"").append(hash).append("\",\"mid\":");
         quote(body, config.mid());
         body.append(",\"timestamp\":\"").append(ts).append("\",\"type\":");
         quote(body, type);
@@ -443,15 +455,17 @@ public class InicisPaymentProvider implements PaymentProvider, Preparer, OrderLo
         if (r.amount() < 0) throw PaymentException.rejected(400, "INVALID_REQUEST");
         Payment before = get(r.providerKey());
         if (before.state == PayState.CANCELED) return before;
-        if (before.state == PayState.WAITING_DEPOSIT || before.method.equalsIgnoreCase("VBank")) {
+        if (before.state == PayState.WAITING_DEPOSIT || before.method.equalsIgnoreCase("VBank") || before.method.equalsIgnoreCase("Vacct")) {
             throw PaymentException.rejected(400, "VBANK_REFUND_UNSUPPORTED");
         }
+        if (r.alreadyApplied(before)) return before;
+        if (r.amount() > before.balance) throw PaymentException.rejected(400, "INVALID_REQUEST");
         String msg = r.reason() == null || r.reason().isEmpty() ? "취소" : r.reason();
         // 80바이트 한도. 글자 중간을 자르지 않는다
         while (msg.getBytes(StandardCharsets.UTF_8).length > 80) msg = msg.substring(0, msg.offsetByCodePoints(msg.length(), -1));
         ApiReply h;
         try {
-            if (r.amount() == 0 || r.amount() >= before.balance) {
+            if (r.amount() == 0 || r.amount() == before.balance) {
                 h = api("/v2/pg/refund", "refund", data(List.of("tid", r.providerKey(), "msg", msg)));
             } else {
                 h = api("/v2/pg/partialRefund", "partialRefund", data(List.of("tid", r.providerKey(), "msg", msg,

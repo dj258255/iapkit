@@ -223,12 +223,14 @@ class PayPalPaymentProviderTest {
                 order("VOIDED", "", ""), PayState.EXPIRED,
                 order("COMPLETED", "PENDING", ""), PayState.PENDING,
                 order("COMPLETED", "DECLINED", ""), PayState.FAILED,
+                order("COMPLETED", "REFUNDED", ""), PayState.CANCELED, // 환불 목록이 비어도 지급하지 않는다
                 order("COMPLETED", "REFUNDED", "{\"id\":\"RF\",\"status\":\"COMPLETED\",\"amount\":{\"currency_code\":\"USD\",\"value\":\"10.50\"}}"), PayState.CANCELED);
         cases.forEach((body, want) -> {
             Payment d = p.decode(body.getBytes(StandardCharsets.UTF_8));
             assertEquals(want, d.state, body);
             assertFalse(d.needsConfirm);
         });
+        assertThrows(IllegalStateException.class, () -> p.decode(order("COMPLETED", "PARTIALLY_REFUNDED", "").getBytes(StandardCharsets.UTF_8)));
         assertThrows(IllegalStateException.class, () -> p.decode(order("WEIRD", "", "").getBytes(StandardCharsets.UTF_8)));
         PaymentException e = assertThrows(PaymentException.class, () -> p.cancel(new CancelRequest("PP1", -1, "USD", "", "i", null)));
         assertTrue(e.isFinal());
@@ -246,7 +248,7 @@ class PayPalPaymentProviderTest {
         AtomicReference<String> verified = new AtomicReference<>("SUCCESS");
         Fake f = new Fake(r -> new PgFakeServer.Res(200, "{\"verification_status\":\"" + verified.get() + "\"}"));
         PayPalPaymentProvider p = f.provider("WH-ID");
-        byte[] body = "{\"id\":\"WH-1\",\"event_type\":\"CHECKOUT.ORDER.APPROVED\",\"resource_type\":\"checkout-order\",\"resource\":{\"id\":\"PP1\"}}".getBytes();
+        byte[] body = "{\"id\":\"WH-1\",\"event_type\":\"CHECKOUT.ORDER.APPROVED\",\"resource_type\":\"checkout-order\", \"summary\":\"A&B <c>\",\"resource\":{\"id\":\"PP1\"}}".getBytes();
         PaymentHint hint = p.parseWebhook(transmission(), body);
         assertEquals("PP1", hint.providerKey());
         assertEquals("WH-1", hint.dedupId());
@@ -256,6 +258,7 @@ class PayPalPaymentProviderTest {
         assertEquals("WH-ID", sent.path("webhook_id").asText());
         assertEquals("sig", sent.path("transmission_sig").asText());
         assertEquals("WH-1", sent.path("webhook_event").path("id").asText());
+        assertTrue(f.reqs.get(0).body().contains(new String(body)), "이벤트는 받은 그대로 보낸다");
         verified.set("FAILURE");
         assertThrows(BadSignatureException.class, () -> p.parseWebhook(transmission(), body));
         assertThrows(BadSignatureException.class, () -> p.parseWebhook(new HttpHeaders(), body));
@@ -269,14 +272,6 @@ class PayPalPaymentProviderTest {
                 "{\"id\":\"WH-4\",\"event_type\":\"CUSTOMER.DISPUTE.CREATED\",\"resource_type\":\"dispute\",\"resource\":{\"disputed_transactions\":[{\"seller_transaction_id\":\"CAP1\"}]}}", "capture:CAP1")
                 .forEach((b, want) -> assertEquals(want, open.parseWebhook(new HttpHeaders(), b.getBytes(StandardCharsets.UTF_8)).providerKey(), b));
         assertThrows(BadWebhookException.class, () -> open.parseWebhook(new HttpHeaders(), "{}".getBytes()));
-    }
-
-    /** Go판 json.Marshal(json.RawMessage)의 출력과 같다 */
-    @Test
-    void 검증에_보내는_본문() {
-        assertEquals("{\"s\":\"\\u003ca\\u0026b\\u003e \\\" \\\\\",\"n\":1.50,\"u\":\"\\u2028가\"}",
-                new String(PayPalPaymentProvider.compact("{ \"s\": \"<a&b> \\\" \\\\\",\n \"n\": 1.50, \"u\":\"\u2028가\" }".getBytes(StandardCharsets.UTF_8)),
-                        StandardCharsets.UTF_8));
     }
 
     private static final Instant FROM = Instant.parse("2026-11-30T15:00:00Z"), TO = Instant.parse("2026-12-31T15:00:00Z");
@@ -296,7 +291,8 @@ class PayPalPaymentProviderTest {
                      {"transaction_info":{"transaction_id":"C1","transaction_event_code":"T0006","custom_field":"o1",
                       "transaction_amount":{"currency_code":"USD","value":"10.50"},"fee_amount":{"currency_code":"USD","value":"-0.61"},"transaction_initiation_date":"2026-12-03T00:00:00Z"}},
                      {"transaction_info":{"transaction_id":"W1","transaction_event_code":"T0400",
-                      "transaction_amount":{"currency_code":"USD","value":"0.00"},"transaction_initiation_date":"2026-12-03T00:00:00Z"}}]}""");
+                      "transaction_amount":{"currency_code":"USD","value":"-900.00"},"transaction_initiation_date":"2026-12-03T00:00:00Z"}},
+                     {"transaction_info":{"transaction_id":"H1","transaction_event_code":"T1503","transaction_amount":{"currency_code":"USD","value":"-3.00"}}}]}""");
         });
         IapSettler settler = new PayPalSettler(f.provider());
         assertEquals("paypal", settler.route());

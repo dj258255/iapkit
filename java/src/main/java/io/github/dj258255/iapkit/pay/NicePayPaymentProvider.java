@@ -16,7 +16,6 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.DateTimeParseException;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -140,26 +139,27 @@ public class NicePayPaymentProvider implements PaymentProvider, Preparer, OrderL
     /** 주문 번호로 찾는다. 나이스는 주문 날짜(KST)가 필요해 오늘과 어제를 본다(대조는 24시간 안에 끝난다) */
     @Override public Payment getByOrder(String orderId) {
         LocalDate today = LocalDate.ofInstant(clock.instant(), KST);
-        PaymentException last = null;
+        String last = "";
         for (LocalDate d : new LocalDate[] {today, today.minusDays(1)}) {
             try {
                 return decode(call("GET", "/v1/payments/find/" + PgSupport.segment(orderId) + "?orderDate=" + d.format(DateTimeFormatter.BASIC_ISO_DATE),
                         "/v1/payments/find/{orderId}", null));
             } catch (PaymentException e) {
                 if (!e.isFinal()) throw e;
-                last = e;
+                last = " " + e.code();
+            } catch (PaymentNotFoundException e) {
+                // 다음 날짜를 본다
             }
         }
-        throw new PaymentNotFoundException("nicepay order " + last.code());
+        throw new PaymentNotFoundException("nicepay order" + last);
     }
 
     /** 취소 요청마다 고유한 orderId(멱등 키에서 만든다)를 붙인다. 같은 취소를 다시 보내면 나이스가 받지 않아 지금 상태를 준다 */
     @Override public Payment cancel(CancelRequest r) {
         if (r.amount() < 0) throw PaymentException.rejected(400, "INVALID_REQUEST");
         String reason = r.reason() == null || r.reason().isEmpty() ? "취소" : r.reason();
-        // Go판과 같이 100바이트에서 자른다
-        byte[] bytes = reason.getBytes(StandardCharsets.UTF_8);
-        if (bytes.length > 100) reason = new String(Arrays.copyOf(bytes, 100), StandardCharsets.UTF_8);
+        // 100바이트 한도. 글자 중간을 자르지 않는다
+        while (reason.getBytes(StandardCharsets.UTF_8).length > 100) reason = reason.substring(0, reason.offsetByCodePoints(reason.length(), -1));
         String edi = ediDate();
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("reason", reason);
@@ -172,10 +172,11 @@ public class NicePayPaymentProvider implements PaymentProvider, Preparer, OrderL
             data = call("POST", "/v1/payments/" + PgSupport.segment(r.providerKey()) + "/cancel", "/v1/payments/{tid}/cancel", body);
         } catch (PaymentException e) {
             if (e.isFinal()) {
-                // 이미 처리한 취소(같은 orderId)일 수 있다: 지금 상태를 보고 취소가 반영됐으면 그대로 준다
+                // 이미 처리한 취소(같은 orderId)일 수 있다: 다 취소됐거나 키트가 모르는 취소가 있으면 지금 상태를 준다.
+                // 전에 반영한 부분 취소만 있으면 이번 취소는 거절된 것이다
                 try {
                     Payment now = get(r.providerKey());
-                    if (now.state == PayState.CANCELED || now.state == PayState.PARTIAL_CANCELED) return now;
+                    if (now.state == PayState.CANCELED || r.alreadyApplied(now)) return now;
                 } catch (RuntimeException ignored) {
                     // 처음 거절을 올린다
                 }

@@ -142,6 +142,8 @@ class NicePayPaymentProviderTest {
         assertEquals(2, server.requests.size());
         assertEquals("/v1/payments/find/o_abc", server.requests.get(0).path());
         assertEquals("orderDate=20261218", server.requests.get(1).query());
+        server.reply = r -> r.query().equals("orderDate=20261219") ? new FakePgServer.Res(404, "{\"resultCode\":\"P001\"}") : ok(body("paid", 4900, ""));
+        assertEquals(TID, n.getByOrder("o_abc").providerKey);
         server.reply = r -> ok("{\"resultCode\":\"P001\"}");
         assertThrows(PaymentNotFoundException.class, () -> n.getByOrder("o_abc"));
     }
@@ -155,7 +157,9 @@ class NicePayPaymentProviderTest {
                     ",\"cancels\":[{\"tid\":\"c1\",\"amount\":1000,\"cancelledAt\":\"2026-12-19T11:00:00.000+0900\",\"reason\":\"r\"}]")
                     : body("paid", 4900, ""));
         });
-        CancelRequest req = new CancelRequest(TID, 1000, "KRW", "r", "cancel:7:auto", null);
+        Payment known = new Payment();
+        known.amount = 4900;
+        CancelRequest req = new CancelRequest(TID, 1000, "KRW", "r", "cancel:7:auto", known);
         Payment p = n.cancel(req);
         assertEquals(PayState.PARTIAL_CANCELED, p.state);
         assertEquals(3900, p.balance);
@@ -169,6 +173,10 @@ class NicePayPaymentProviderTest {
         // 같은 취소를 다시 보내면 같은 orderId라 나이스가 받지 않는다 → 지금 상태(취소됨)를 준다
         assertEquals(PayState.PARTIAL_CANCELED, n.cancel(req).state);
         assertEquals(CANCEL_ID, server.requests.get(1).json().get("orderId").asText());
+        // 전에 반영한 부분 취소만 있으면 이번 취소는 거절된 것이다. 사유는 글자 단위로 자른다
+        known.cancels.add(new PayCancel("c1", 1000, "", null));
+        assertThrows(PaymentException.class, () -> n.cancel(new CancelRequest(TID, 1000, "KRW", "가".repeat(40), "cancel:8", known)));
+        assertEquals("가".repeat(33), server.requests.get(server.requests.size() - 2).json().get("reason").asText());
         PaymentException negative = assertThrows(PaymentException.class, () -> n.cancel(new CancelRequest("t", -1, "KRW", "", "", null)));
         assertTrue(negative.isFinal());
 
