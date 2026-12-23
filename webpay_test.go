@@ -872,3 +872,80 @@ func TestWebPayAdminCancel(t *testing.T) {
 		t.Fatalf("없는 결제 %d", code)
 	}
 }
+
+// cumulativePG는 이니시스처럼 취소를 건별이 아니라 합계 하나로 주고, 멱등 키가 없는 공급자다
+type cumulativePG struct {
+	iap.PaymentProvider
+	mu    sync.Mutex
+	total map[string]int64
+	calls int
+}
+
+func (c *cumulativePG) view(p iap.Payment) iap.Payment {
+	if n := c.total[p.ProviderKey]; n > 0 {
+		p.Balance, p.State = p.Amount-n, iap.PayPartialCanceled
+		if p.Balance == 0 {
+			p.State = iap.PayCanceled
+		}
+		p.Cancels = []iap.PayCancel{{Key: p.ProviderKey + ":cancels", Amount: n, Cumulative: true}}
+	}
+	return p
+}
+
+func (c *cumulativePG) Get(ctx context.Context, key string) (iap.Payment, error) {
+	p, err := c.PaymentProvider.Get(ctx, key)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.view(p), err
+}
+
+func (c *cumulativePG) Cancel(ctx context.Context, r iap.CancelRequest) (iap.Payment, error) {
+	p, err := c.Get(ctx, r.ProviderKey)
+	if err != nil {
+		return p, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if r.Amount > 0 && p.Balance < r.Payment.Amount-r.Payment.Canceled() {
+		return p, nil // 키트가 모르는 취소가 있다(어댑터의 alreadyApplied와 같은 판단)
+	}
+	c.calls++
+	if r.Amount == 0 {
+		r.Amount = p.Balance
+	}
+	c.total[r.ProviderKey] += r.Amount
+	return c.view(p), nil
+}
+
+// 취소를 합계로만 주는 공급자에서도 부분 취소를 거듭하면 매번 공급자에 나가고, 건별로 기록된다
+func TestWebPayCumulativeCancels(t *testing.T) {
+	w := newWebEnv(t)
+	t.Setenv("ADMIN_TOKEN", "pay-admin")
+	pg := &cumulativePG{PaymentProvider: w.pg, total: map[string]int64{}}
+	w.srv.Payments["toss"] = pg
+	w.h = w.srv.Handler()
+	token, _ := w.user()
+	order, key := w.open(token, 2026)
+	if code, body := w.confirm(token, order, key, 4900); code != 200 {
+		t.Fatalf("confirm %d %v", code, body)
+	}
+	var id int64
+	if err := w.db.QueryRow(w.ctx, `SELECT id FROM iap_payments WHERE order_id=$1`, order).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/admin/iap/web/payments/%d/cancel", id)
+	for i := int64(1); i <= 3; i++ {
+		if code, body := w.grantCall("POST", path, "pay-admin", map[string]any{"amount": 1000, "reason": "부분"}); code != 200 {
+			t.Fatalf("%d번째 부분 취소 %d %v", i, code, body)
+		}
+		if _, _, canceled := w.payState(order); canceled != 1000*i || pg.total[key] != 1000*i || pg.calls != int(i) {
+			t.Fatalf("%d번째 뒤 결제 줄 %d 공급자 %d 호출 %d", i, canceled, pg.total[key], pg.calls)
+		}
+		w.webhook(fmt.Sprintf("cum-%s-%d", order, i), key) // 같은 합계를 다시 받아도 기록이 늘지 않는다
+		w.sweep()
+	}
+	var amounts string
+	if err := w.db.QueryRow(w.ctx, `SELECT string_agg(amount::text, ',' ORDER BY id) FROM iap_payment_cancels WHERE payment_id=$1`, id).Scan(&amounts); err != nil || amounts != "1000,1000,1000" {
+		t.Fatalf("취소 기록 %s %v", amounts, err)
+	}
+}

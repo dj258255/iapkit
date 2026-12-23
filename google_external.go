@@ -63,44 +63,52 @@ func (s *Kit) iapGoogleExternalSweep(ctx context.Context, over func(context.Cont
 
 // iapGoogleTxns는 구글 토큰으로 일어난 원장 줄에서 보낼 거래를 만든다
 func (s *Kit) iapGoogleTxns(ctx context.Context, over func(context.Context) bool) (int, error) {
-	rows, err := s.DB.Query(ctx, `SELECT pu.id, pu.route, pu.original_id, pu.product_id, pu.kind, coalesce(pu.price_milli,0),
-			coalesce(pu.currency,''), coalesce(pu.country,''), pu.purchased_at, tok.google_external_token
-		FROM iap_purchases pu
-		JOIN LATERAL (SELECT p.google_external_token FROM iap_payments p
-			WHERE p.route=pu.route AND p.google_external_token IS NOT NULL AND (p.purchase_id=pu.id OR p.subscription_id=pu.original_id)
-			ORDER BY p.id LIMIT 1) tok ON true
-		WHERE pu.route = ANY($1) AND NOT EXISTS (SELECT 1 FROM iap_google_external_txns t WHERE t.purchase_id=pu.id)
-		ORDER BY pu.id LIMIT $2`, s.iapPayRoutes(), iapGoogleExternalBatch)
-	if err != nil {
-		return 0, err
-	}
-	var todo []iapExternalLedger
-	for rows.Next() {
-		var l iapExternalLedger
-		if err = rows.Scan(&l.id, &l.route, &l.orig, &l.productID, &l.kind, &l.priceMilli, &l.currency, &l.country, &l.at, &l.token); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		todo = append(todo, l)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
-		return 0, err
-	}
-	n := 0
+	n, after := 0, int64(math.MinInt64)
 	var errs []error
-	for _, l := range todo {
-		if over(ctx) {
-			break
-		}
-		made, err := s.iapGoogleTxn(ctx, l)
+	// 계속 실패하는 줄(가격이나 세금을 모르는 줄)이 한 묶음을 채워도 뒤의 줄을 막지 않게, 만든 줄이 한 묶음이 될 때까지 넘겨 본다
+pages:
+	for n < iapGoogleExternalBatch {
+		rows, err := s.DB.Query(ctx, `SELECT pu.id, pu.route, pu.original_id, pu.product_id, pu.kind, coalesce(pu.price_milli,0),
+				coalesce(pu.currency,''), coalesce(pu.country,''), pu.purchased_at, tok.google_external_token
+			FROM iap_purchases pu
+			JOIN LATERAL (SELECT p.google_external_token FROM iap_payments p
+				WHERE p.route=pu.route AND p.google_external_token IS NOT NULL AND (p.purchase_id=pu.id OR p.subscription_id=pu.original_id)
+				ORDER BY p.id LIMIT 1) tok ON true
+			WHERE pu.route = ANY($1) AND NOT EXISTS (SELECT 1 FROM iap_google_external_txns t WHERE t.purchase_id=pu.id)
+			AND pu.id > $3 ORDER BY pu.id LIMIT $2`, s.iapPayRoutes(), iapGoogleExternalBatch, after)
 		if err != nil {
-			log.Printf("iap google external txn: purchase=%d err=%v", l.id, err)
-			errs = append(errs, err)
-			continue
+			return n, err
 		}
-		if made {
-			n++
+		var todo []iapExternalLedger
+		for rows.Next() {
+			var l iapExternalLedger
+			if err = rows.Scan(&l.id, &l.route, &l.orig, &l.productID, &l.kind, &l.priceMilli, &l.currency, &l.country, &l.at, &l.token); err != nil {
+				rows.Close()
+				return n, err
+			}
+			todo = append(todo, l)
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return n, err
+		}
+		for _, l := range todo {
+			if over(ctx) {
+				break pages
+			}
+			after = l.id
+			made, err := s.iapGoogleTxn(ctx, l)
+			if err != nil {
+				log.Printf("iap google external txn: purchase=%d err=%v", l.id, err)
+				errs = append(errs, err)
+				continue
+			}
+			if made {
+				n++
+			}
+		}
+		if len(todo) < iapGoogleExternalBatch {
+			break
 		}
 	}
 	if len(errs) > 0 {

@@ -226,7 +226,18 @@ func (s *Kit) iapCancelBase(ctx context.Context, row iapPayRow) (iap.Payment, er
 		}
 		p.Cancels = append(p.Cancels, c)
 	}
-	return p, rows.Err()
+	if err = rows.Err(); err != nil {
+		return p, err
+	}
+	// 취소 합계의 기준은 결제 줄이다. 건별 기록이 모자라면(키 없는 취소) 채워, 이미 반영한 취소를 모르는 취소로 보지 않게 한다
+	var canceled int64
+	if err = s.DB.QueryRow(ctx, `SELECT canceled_amount FROM iap_payments WHERE id=$1`, row.ID).Scan(&canceled); err != nil {
+		return p, err
+	}
+	if left := canceled - p.Canceled(); left > 0 {
+		p.Cancels = append(p.Cancels, iap.PayCancel{Amount: left})
+	}
+	return p, nil
 }
 
 func (s *Kit) iapCancelKeys(ctx context.Context, id int64) ([]string, error) {

@@ -145,18 +145,10 @@ func (s *Kit) iapNotify(route iap.Route) handler {
 				return err
 			}
 		}
-		if inserted && n.ExternalToken != nil {
-			// 외부 구매 토큰 알림: 토큰을 적어 두면 정기 처리가 보고한다
-			note, err := s.iapExternalNoticed(ctx, *n.ExternalToken)
-			if err != nil {
+		if n.ExternalToken != nil {
+			// 외부 구매 토큰 알림: 토큰을 적어 두면 정기 처리가 보고한다. 이미 받은 알림이어도 한다(앞서 알림만 적고 토큰을 못 적었을 수 있다)
+			if err = s.iapExternalNotice(ctx, route, n); err != nil {
 				return err // 스토어가 다시 보내게 한다
-			}
-			result := "processed"
-			if note != "" {
-				result = "ignored"
-			}
-			if err = iapFinishNotification(ctx, s.DB, route, n.ID, result, note); err != nil {
-				return err
 			}
 		}
 		if inserted && !n.Test && n.ExternalToken == nil {
