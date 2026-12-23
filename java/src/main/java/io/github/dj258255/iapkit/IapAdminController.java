@@ -44,11 +44,15 @@ public class IapAdminController {
     private final IapService svc;
     private final IapNotifications notifications;
     private final IapAdminCheck admin;
+    private final IapBooks books;
+    private final IapBooksJob job;
 
-    IapAdminController(IapService svc, IapNotifications notifications, IapAdminCheck admin) {
+    IapAdminController(IapService svc, IapNotifications notifications, IapAdminCheck admin, IapBooks books, IapBooksJob job) {
         this.svc = svc;
         this.notifications = notifications;
         this.admin = admin;
+        this.books = books;
+        this.job = job;
     }
 
     private void require(HttpServletRequest req) {
@@ -86,6 +90,12 @@ public class IapAdminController {
             counts.put((String) r.get("kind"), r.get("n"));
         }
         out.put("notices30Days", counts);
+        // 장부 건강(GET /admin/iap/ledger/health와 같다). 모듈이 없거나 점검이 실패해도 통계는 준다
+        try {
+            if (books.moduleOn()) out.put("ledger", job.check());
+        } catch (RuntimeException e) {
+            log.warn("iap ledger check failed: {}", e.toString());
+        }
         return ok(out);
     }
 

@@ -33,6 +33,8 @@ public class IapWorker {
     final IapRetention retention;
 
     private final IapEvents events;
+    /** 장부 단계(Go판 7단계). 자동 설정이 채운다 */
+    IapBooksJob books;
 
     IapWorker(IapService svc, IapNotifications notifications, DataSource dataSource, java.util.function.Consumer<IapAlertEvent> alerts) {
         this(svc, notifications, dataSource, alerts, null, null);
@@ -229,8 +231,10 @@ public class IapWorker {
             log.warn("iap retention purge failed: {}", e.toString());
         }
         raiseAlerts();
+        // 8. 장부: 원장을 읽어 빠진 분개를 채운다. 지급과 떨어진 일이라 맨 뒤에 두고, 대조 2분 가운데 남은 시간 안에서 돈다
+        int journaled = books == null ? 0 : books.stage(java.time.Duration.ofSeconds(120).minusNanos(System.nanoTime() - start));
         String summary = "confirmed=" + confirmed + " notices=" + notices + " noticesFailed=" + noticesFailed + " refunds=" + refunds + " refreshed=" + refreshed
-                + " backfilled=" + backfilled + " voided=" + voided + " renewals=" + renewals + " refundsHeld=" + heldRefunds + " resting=" + resting + " cut=" + cut;
+                + " backfilled=" + backfilled + " voided=" + voided + " renewals=" + renewals + " refundsHeld=" + heldRefunds + " resting=" + resting + " cut=" + cut + " journaled=" + journaled;
         log.debug("iap sweep: {}", summary);
         return summary;
     }
