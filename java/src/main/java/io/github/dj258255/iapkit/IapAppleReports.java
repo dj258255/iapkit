@@ -199,43 +199,49 @@ class IapAppleReports {
     /** 토큰으로 일어난 원장 줄마다 BUY 줄을 만든다 */
     private int buyLines(BooleanSupplier over) {
         if (web.providers.isEmpty()) return 0;
-        List<Ledger> todo = web.svc.ledger.named.query("""
-                SELECT pu.id, pu.route, pu.original_id, pu.product_id, pu.kind, coalesce(pu.price_milli,0),
-                    coalesce(pu.currency,''), coalesce(pu.country,''), pu.purchased_at, pu.service_period_start, pu.service_period_end, tok.external_purchase_id
-                FROM iap_purchases pu
-                JOIN LATERAL (SELECT p.external_purchase_id FROM iap_payments p
-                    WHERE p.route=pu.route AND p.external_purchase_id IS NOT NULL AND (p.purchase_id=pu.id OR p.subscription_id=pu.original_id)
-                    ORDER BY p.id LIMIT 1) tok ON true
-                WHERE pu.route IN (:routes) AND NOT EXISTS (SELECT 1 FROM iap_external_lines l WHERE l.purchase_id=pu.id)
-                ORDER BY pu.id LIMIT :limit""",
-                IapWeb.routesParam(web.routes()).addValue("limit", BATCH),
-                (rs, i) -> new Ledger(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getLong(6), rs.getString(7),
-                        rs.getString(8), IapLedger.instant(rs, "purchased_at"), IapLedger.instant(rs, "service_period_start"),
-                        IapLedger.instant(rs, "service_period_end"), rs.getString(12)));
         int n = 0, failed = 0;
+        long after = Long.MIN_VALUE;
         String first = "";
-        for (Ledger l : todo) {
-            if (over.getAsBoolean()) break;
-            try {
-                buyLine(l);
-                n++;
-            } catch (Exception e) {
-                String why = IapWeb.brief(e);
-                log.warn("iap external buy line: purchase={} err={}", l.id(), why);
-                if (failed++ == 0) first = why;
+        // 계속 실패하는 줄(가격이나 세금을 모르는 줄)이 한 묶음을 채워도 뒤의 줄을 막지 않게, 만든 줄이 한 묶음이 될 때까지 넘겨 본다
+        pages:
+        while (n < BATCH) {
+            List<Ledger> todo = web.svc.ledger.named.query("""
+                    SELECT pu.id, pu.route, pu.original_id, pu.product_id, pu.kind, coalesce(pu.price_milli,0),
+                        coalesce(pu.currency,''), coalesce(pu.country,''), pu.purchased_at, pu.service_period_start, pu.service_period_end, tok.external_purchase_id
+                    FROM iap_purchases pu
+                    JOIN LATERAL (SELECT p.external_purchase_id FROM iap_payments p
+                        WHERE p.route=pu.route AND p.external_purchase_id IS NOT NULL AND (p.purchase_id=pu.id OR p.subscription_id=pu.original_id)
+                        ORDER BY p.id LIMIT 1) tok ON true
+                    WHERE pu.route IN (:routes) AND NOT EXISTS (SELECT 1 FROM iap_external_lines l WHERE l.purchase_id=pu.id)
+                    AND pu.id > :after ORDER BY pu.id LIMIT :limit""",
+                    IapWeb.routesParam(web.routes()).addValue("limit", BATCH).addValue("after", after),
+                    (rs, i) -> new Ledger(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getLong(6), rs.getString(7),
+                            rs.getString(8), IapLedger.instant(rs, "purchased_at"), IapLedger.instant(rs, "service_period_start"),
+                            IapLedger.instant(rs, "service_period_end"), rs.getString(12)));
+            for (Ledger l : todo) {
+                if (over.getAsBoolean()) break pages;
+                after = l.id();
+                try {
+                    if (buyLine(l)) n++;
+                } catch (Exception e) {
+                    String why = IapWeb.brief(e);
+                    log.warn("iap external buy line: purchase={} err={}", l.id(), why);
+                    if (failed++ == 0) first = why;
+                }
             }
+            if (todo.size() < BATCH) break;
         }
         if (failed > 0) web.pay.alert("apple external purchase lines failed: " + failed + " (first: " + first + ")");
         return n;
     }
 
-    private void buyLine(Ledger l) throws Exception {
+    private boolean buyLine(Ledger l) throws Exception {
         if (l.priceMilli() <= 0 || l.currency().isEmpty()) throw new IllegalStateException("purchase " + l.id() + " has no price");
         IapExternalTax.Tax tax = web.externalTax.tax(new IapExternalTax.Input("apple", l.productId(), l.country(), l.currency(), l.priceMilli(), l.at()));
         Amounts a = amounts(l.currency(), l.priceMilli(), tax);
         String id = UUID.randomUUID().toString();
         boolean subscription = l.kind().equals("subscription");
-        svc().inTx(() -> {
+        return svc().inTx(() -> {
             String event = "", ref = null;
             long start = 0, end = 0;
             Integer days = null;
@@ -244,7 +250,7 @@ class IapAppleReports {
                 Boolean waiting = jdbc().queryForObject("""
                         SELECT EXISTS(SELECT 1 FROM iap_purchases pu WHERE pu.route=? AND pu.original_id=? AND pu.id < ?
                         AND NOT EXISTS (SELECT 1 FROM iap_external_lines l WHERE l.purchase_id=pu.id))""", Boolean.class, l.route(), l.originalId(), l.id());
-                if (Boolean.TRUE.equals(waiting)) return null;
+                if (Boolean.TRUE.equals(waiting)) return false;
                 // 원장 줄을 JOIN하지 않는다: 탈퇴한 사용자의 구독 시작 원장 줄은 보관 정리로 옮겨졌을 수 있다(#146)
                 List<Object[]> first = jdbc().query("""
                         SELECT line_item_id::text, (body->>'subscriptionStartDate')::bigint FROM iap_external_lines
@@ -274,7 +280,7 @@ class IapAppleReports {
                     INSERT INTO iap_external_lines(line_item_id, external_purchase_id, event_type, purchase_id, route, original_id, reference_line_id, body)
                     VALUES(?::uuid,?,'BUY',?,?,?,?::uuid,?::jsonb) ON CONFLICT DO NOTHING""",
                     id, l.token(), l.id(), l.route(), subscription ? l.originalId() : null, ref, write(item));
-            return null;
+            return true;
         });
     }
 

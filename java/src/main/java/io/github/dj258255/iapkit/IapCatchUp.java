@@ -105,6 +105,7 @@ class IapCatchUp {
                         boolean inserted;
                         try {
                             inserted = notifications.record(p.notice(), p.payload());
+                            if (p.notice().externalToken() != null) notifications.externalNotice(route, p.notice()); // 이미 받은 알림이어도 토큰은 못 적었을 수 있다
                         } catch (RuntimeException ex) {
                             log.warn("iap notification history save failed: route={} err={}", route, ex.toString());
                             failed(route, now); // 받은 목록을 다 넣지 못했다. 6시간을 기다리지 않고 곧 다시

@@ -75,13 +75,16 @@ class IapNotifications {
         boolean inserted = record(n, new String(body, java.nio.charset.StandardCharsets.UTF_8));
         svc.metrics.count(IapMetrics.NOTIFY_RECEIVED, "route", route, "result", !inserted ? "duplicate" : n.test() ? "test" : "accepted");
         if (inserted && n.test()) finish(route, n.id(), "ignored", "연결 확인용 알림");
-        if (inserted && n.externalToken() != null) {
-            // 외부 구매 토큰 알림(16.20): 토큰을 적어 두면 정기 처리가 보고한다. 적지 못하면 5xx로 답한다
-            String note = svc.web == null ? "외부 구매 보고 꺼짐" : svc.web.apple.noticed(n.externalToken());
-            finish(route, n.id(), note.isEmpty() ? "processed" : "ignored", note);
-        }
+        // 외부 구매 토큰 알림(16.20). 이미 받은 알림이어도 한다(앞서 알림만 적고 토큰을 못 적었을 수 있다). 적지 못하면 5xx로 답한다
+        if (n.externalToken() != null) externalNotice(route, n);
         if (inserted && !n.test() && n.externalToken() == null) wake.run();
         return 200; // 이미 받은 알림에도 200(5xx를 주면 애플이 재시도를 처음부터 다시 한다)
+    }
+
+    /** 외부 구매 토큰 알림의 토큰을 적고 알림을 닫는다. 적어 두면 정기 처리가 보고한다. 여러 번 불러도 된다 */
+    void externalNotice(String route, Notice n) {
+        String note = svc.web == null ? "외부 구매 보고 꺼짐" : svc.web.apple.noticed(n.externalToken());
+        finish(route, n.id(), note.isEmpty() ? "processed" : "ignored", note);
     }
 
     record Row(String route, String id, String kind, String targetId, String originalId, String orderId, String type) {}

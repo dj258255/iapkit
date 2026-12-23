@@ -300,6 +300,55 @@ class ExternalReportTest extends WebTestBase {
         assertEquals(1, apple.count());
     }
 
+    // 알림만 적고 토큰을 못 적은 채 끊겨도, 스토어가 다시 보낸 알림과 이력 메우기가 토큰을 적는다
+    @Test
+    void 끊긴_토큰_알림을_다시_받으면_토큰을_적는다() throws Exception {
+        java.util.function.Function<String, io.github.dj258255.iapkit.store.Notice> notice = id -> {
+            try {
+                return new io.github.dj258255.iapkit.store.Notice("apple", "n-" + id, "EXTERNAL_PURCHASE_TOKEN/UNREPORTED", io.github.dj258255.iapkit.store.Env.PRODUCTION,
+                        Instant.now(), false, null, "", "", false, ExternalPurchaseToken.decode(token(id)));
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        };
+        var again = notice.apply("ext_n1");
+        var missed = notice.apply("ext_n2");
+        var known = notice.apply("ext_n3");
+        notifications.record(again, "{}"); // 앞선 요청이 알림 줄만 남기고 끊겼다
+        notifications.record(known, "{}");
+        var store = new io.github.dj258255.iapkit.store.FakeIapStore("apple", "com.example.app") {
+            @Override public io.github.dj258255.iapkit.store.Notice parseNotice(byte[] body) { return again; }
+        };
+        store.history.addAll(List.of(missed, known));
+        assertEquals(200, notifications.receive(store, new byte[] {'{', '}'}));
+        var before = service.stores.put("apple", store);
+        try {
+            worker.catchUp.reset();
+            worker.catchUp.run(() -> false);
+        } finally {
+            if (before == null) service.stores.remove("apple");
+            else service.stores.put("apple", before);
+        }
+        assertEquals("ext_n1,ext_n2,ext_n3", sql("SELECT string_agg(external_purchase_id, ',' ORDER BY external_purchase_id) FROM iap_external_tokens"));
+        assertEquals("3", sql("SELECT count(*)::text FROM iap_notifications WHERE result='processed'"));
+    }
+
+    // 가격이 없어 계속 실패하는 줄이 한 묶음보다 많아도 뒤의 줄은 보고한다
+    @Test
+    void 실패하는_줄이_뒤의_줄을_막지_않는다() throws Exception {
+        long user = user();
+        send(user, token("ext_f1"));
+        String order = buy(user, "ext_f1").str("orderId");
+        assertEquals(200, confirm(user, order, toss.authorize(order, 4900, "KRW"), 4900).status());
+        jdbc.update("UPDATE iap_payments SET subscription_id='sub_f'");
+        jdbc.update("""
+                INSERT INTO iap_purchases SELECT (jsonb_populate_record(NULL::iap_purchases, to_jsonb(p) || jsonb_build_object('id', -i, 'transaction_id', 'f'||i,
+                'original_id', 'sub_f', 'price_milli', NULL, 'target', 'f'||i))).* FROM iap_purchases p, generate_series(1, 120) i""");
+        sweep();
+        assertEquals("1", sql("SELECT count(*)::text FROM iap_external_lines"));
+        assertEquals("LINE_ITEM", apple.last().path("status").asText());
+    }
+
     // 지어낸 토큰을 쏟아붓지 못하게 결제 없는 보고 전 토큰 수를 묶는다
     @Test
     void 보고_전_토큰_상한과_앞날짜() throws Exception {

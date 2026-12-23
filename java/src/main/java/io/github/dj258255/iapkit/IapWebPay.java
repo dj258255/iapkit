@@ -447,12 +447,21 @@ class IapWebPay {
         // 취소 기록. 공급자 취소 키로 한 번만 넣는다
         for (PayCancel c : p.cancels) {
             if (c.key() == null || c.key().isEmpty() || c.amount() <= 0) continue;
+            String key = c.key();
+            long amount = c.amount();
+            if (c.cumulative()) {
+                // 합계만 주는 공급자: 이미 적은 것을 뺀 만큼이 새 취소다. 키에 합계를 붙여 같은 응답을 다시 받아도 한 번만 넣는다
+                Long known = ledger().jdbc.queryForObject("SELECT coalesce(sum(amount),0)::bigint FROM iap_payment_cancels WHERE payment_id=?", Long.class, row.id());
+                amount -= known == null ? 0 : known;
+                if (amount <= 0) continue;
+                key = c.key() + ":" + c.amount();
+            }
             String reason = c.reason() == null || c.reason().isEmpty() ? "-" : c.reason();
             if (reason.codePointCount(0, reason.length()) > REASON_MAX) reason = reason.substring(0, reason.offsetByCodePoints(0, REASON_MAX));
             ledger().jdbc.update("""
                     INSERT INTO iap_payment_cancels(payment_id, provider_cancel_key, amount, reason, requested_by, canceled_at)
                     VALUES(?,?,?,?,'provider',coalesce(?, now())) ON CONFLICT (payment_id, provider_cancel_key) DO NOTHING""",
-                    row.id(), c.key(), c.amount(), reason, IapLedger.ts(c.at()));
+                    row.id(), key, amount, reason, IapLedger.ts(c.at()));
         }
 
         Long purchaseId = row.purchaseId();
@@ -562,6 +571,10 @@ class IapWebPay {
         p.currency = row.currency();
         p.cancels = new ArrayList<>(ledger().jdbc.query("SELECT provider_cancel_key, amount FROM iap_payment_cancels WHERE payment_id=? ORDER BY canceled_at, id",
                 (rs, i) -> new PayCancel(rs.getString(1), rs.getLong(2), "", null), row.id()));
+        // 취소 합계의 기준은 결제 줄이다. 건별 기록이 모자라면(키 없는 취소) 채워, 이미 반영한 취소를 모르는 취소로 보지 않게 한다
+        Long canceled = ledger().jdbc.queryForObject("SELECT canceled_amount FROM iap_payments WHERE id=?", Long.class, row.id());
+        long left = (canceled == null ? 0 : canceled) - p.canceled();
+        if (left > 0) p.cancels.add(new PayCancel("", left, "", null));
         return p;
     }
 

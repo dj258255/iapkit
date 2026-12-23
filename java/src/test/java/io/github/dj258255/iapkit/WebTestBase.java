@@ -47,6 +47,8 @@ abstract class WebTestBase {
 
         @Bean AckingProvider nicepay() { return new AckingProvider(); }
 
+        @Bean CumulativeProvider inicis() { return new CumulativeProvider(); }
+
         @Bean @Primary IapRules webRules() {
             return IapRules.builder().targetRequired(true).validTarget(t -> t.matches("20[0-9]{2}")).cap(3).build();
         }
@@ -59,6 +61,30 @@ abstract class WebTestBase {
     /** 결제 키가 승인 응답에서만 나오는 공급자(KCP) 흉내 */
     static class KeyedProvider extends FakePaymentProvider implements io.github.dj258255.iapkit.pay.ApprovalKeyed {
         KeyedProvider() { super("kcp"); }
+    }
+
+    /** 이니시스처럼 취소를 건별이 아니라 합계 하나로 주고, 멱등 키가 없는 공급자 */
+    static class CumulativeProvider extends FakePaymentProvider {
+        int sent;
+
+        CumulativeProvider() { super("inicis"); }
+
+        private static io.github.dj258255.iapkit.pay.Payment sum(io.github.dj258255.iapkit.pay.Payment p) {
+            long n = p.canceled();
+            p.cancels = new java.util.ArrayList<>();
+            if (n > 0) p.cancels.add(new io.github.dj258255.iapkit.pay.PayCancel(p.providerKey + ":cancels", n, "", null, true));
+            return p;
+        }
+
+        @Override public synchronized io.github.dj258255.iapkit.pay.Payment get(String key) { return sum(super.get(key)); }
+
+        @Override public synchronized io.github.dj258255.iapkit.pay.Payment cancel(io.github.dj258255.iapkit.pay.CancelRequest r) {
+            var cur = get(r.providerKey());
+            // 키트가 모르는 취소가 있으면 보내지 않는다(어댑터의 alreadyApplied와 같은 판단)
+            if (r.amount() > 0 && cur.balance < r.payment().amount - r.payment().canceled()) return cur;
+            sent++;
+            return sum(super.cancel(r));
+        }
     }
 
     /** 웹훅 답 본문을 정하는 공급자(나이스 "OK") 흉내 */
@@ -79,6 +105,7 @@ abstract class WebTestBase {
     @Autowired FakeSubscriptionProvider stripe;
     @Autowired KeyedProvider kcp;
     @Autowired AckingProvider nicepay;
+    @Autowired CumulativeProvider inicis;
 
     @DynamicPropertySource
     static void db(DynamicPropertyRegistry r) throws Exception {
@@ -95,11 +122,12 @@ abstract class WebTestBase {
         jdbc.execute("TRUNCATE iap_payment_cancels, iap_payments, iap_web_subscriptions, iap_billing_keys, iap_consents, iap_web_prices, iap_plans, iap_products, "
                 + "iap_withdrawn_purchases, iap_withdrawn_subscriptions, iap_withdrawn_notices, iap_notices, iap_notifications, iap_purchases, iap_subscriptions, "
                 + "iap_account_tokens, iap_reservations, iap_grants, iap_rate, users CASCADE");
-        for (String route : List.of("toss", "kcp", "nicepay")) {
+        for (String route : List.of("toss", "kcp", "nicepay", "inicis")) {
             jdbc.update("INSERT INTO iap_products(route,product_id,kind,entitlement,units) VALUES(?,?,'product',NULL,2)", route, ITEM);
             jdbc.update("INSERT INTO iap_web_prices(route,product_id,currency,amount) VALUES(?,?,'KRW',4900)", route, ITEM);
         }
-        for (FakePaymentProvider p : new FakePaymentProvider[] {toss, stripe, kcp, nicepay}) p.reset();
+        for (FakePaymentProvider p : new FakePaymentProvider[] {toss, stripe, kcp, nicepay, inicis}) p.reset();
+        inicis.sent = 0;
     }
 
     record Resp(int status, Map<String, Object> body, MvcResult raw) {

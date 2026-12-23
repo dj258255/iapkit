@@ -308,4 +308,18 @@ class GoogleExternalReportTest extends WebTestBase {
         assertEquals(new IapGoogleReports.Amounts(100_000_000, 18_000_000, "IN", "KERALA"),
                 IapGoogleReports.amounts("INR", 118_000, new IapExternalTax.Tax("in", 18_000, "", 0, "kerala")));
     }
+
+    // 가격이 없어 계속 실패하는 줄이 한 묶음보다 많아도 뒤의 줄은 보고한다
+    @Test
+    void 실패하는_줄이_뒤의_줄을_막지_않는다() throws Exception {
+        long user = user();
+        String order = buy(user, 2026, "gtok-f").str("orderId");
+        assertEquals(200, confirm(user, order, toss.authorize(order, 4900, "KRW"), 4900).status());
+        jdbc.update("UPDATE iap_payments SET subscription_id='sub_f'");
+        jdbc.update("""
+                INSERT INTO iap_purchases SELECT (jsonb_populate_record(NULL::iap_purchases, to_jsonb(p) || jsonb_build_object('id', -i, 'transaction_id', 'f'||i,
+                'original_id', 'sub_f', 'price_milli', NULL, 'target', 'f'||i))).* FROM iap_purchases p, generate_series(1, 120) i""");
+        sweep();
+        assertEquals(1, play.creates);
+    }
 }

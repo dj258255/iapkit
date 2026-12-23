@@ -85,29 +85,36 @@ class IapGoogleReports {
     /** 구글 토큰으로 일어난 원장 줄에서 보낼 거래를 만든다 */
     private int txns(BooleanSupplier over) {
         if (web.providers.isEmpty()) return 0;
-        List<Ledger> todo = web.svc.ledger.named.query("""
-                SELECT pu.id, pu.route, pu.original_id, pu.product_id, pu.kind, coalesce(pu.price_milli,0),
-                    coalesce(pu.currency,''), coalesce(pu.country,''), pu.purchased_at, tok.google_external_token
-                FROM iap_purchases pu
-                JOIN LATERAL (SELECT p.google_external_token FROM iap_payments p
-                    WHERE p.route=pu.route AND p.google_external_token IS NOT NULL AND (p.purchase_id=pu.id OR p.subscription_id=pu.original_id)
-                    ORDER BY p.id LIMIT 1) tok ON true
-                WHERE pu.route IN (:routes) AND NOT EXISTS (SELECT 1 FROM iap_google_external_txns t WHERE t.purchase_id=pu.id)
-                ORDER BY pu.id LIMIT :limit""",
-                IapWeb.routesParam(web.routes()).addValue("limit", BATCH),
-                (rs, i) -> new Ledger(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getLong(6), rs.getString(7),
-                        rs.getString(8), IapLedger.instant(rs, "purchased_at"), rs.getString(10)));
         int n = 0, failed = 0;
+        long after = Long.MIN_VALUE;
         String first = "";
-        for (Ledger l : todo) {
-            if (over.getAsBoolean()) break;
-            try {
-                if (txn(l)) n++;
-            } catch (Exception e) {
-                String why = IapWeb.brief(e);
-                log.warn("iap google external txn: purchase={} err={}", l.id(), why);
-                if (failed++ == 0) first = why;
+        // 계속 실패하는 줄(가격이나 세금을 모르는 줄)이 한 묶음을 채워도 뒤의 줄을 막지 않게, 만든 줄이 한 묶음이 될 때까지 넘겨 본다
+        pages:
+        while (n < BATCH) {
+            List<Ledger> todo = web.svc.ledger.named.query("""
+                    SELECT pu.id, pu.route, pu.original_id, pu.product_id, pu.kind, coalesce(pu.price_milli,0),
+                        coalesce(pu.currency,''), coalesce(pu.country,''), pu.purchased_at, tok.google_external_token
+                    FROM iap_purchases pu
+                    JOIN LATERAL (SELECT p.google_external_token FROM iap_payments p
+                        WHERE p.route=pu.route AND p.google_external_token IS NOT NULL AND (p.purchase_id=pu.id OR p.subscription_id=pu.original_id)
+                        ORDER BY p.id LIMIT 1) tok ON true
+                    WHERE pu.route IN (:routes) AND NOT EXISTS (SELECT 1 FROM iap_google_external_txns t WHERE t.purchase_id=pu.id)
+                    AND pu.id > :after ORDER BY pu.id LIMIT :limit""",
+                    IapWeb.routesParam(web.routes()).addValue("limit", BATCH).addValue("after", after),
+                    (rs, i) -> new Ledger(rs.getLong(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getString(5), rs.getLong(6), rs.getString(7),
+                            rs.getString(8), IapLedger.instant(rs, "purchased_at"), rs.getString(10)));
+            for (Ledger l : todo) {
+                if (over.getAsBoolean()) break pages;
+                after = l.id();
+                try {
+                    if (txn(l)) n++;
+                } catch (Exception e) {
+                    String why = IapWeb.brief(e);
+                    log.warn("iap google external txn: purchase={} err={}", l.id(), why);
+                    if (failed++ == 0) first = why;
+                }
             }
+            if (todo.size() < BATCH) break;
         }
         if (failed > 0) web.pay.alert("google external transactions failed: " + failed + " (first: " + first + ")");
         return n;

@@ -555,4 +555,22 @@ class WebPayTest extends WebTestBase {
         assertEquals(1, count("iap_payment_cancels WHERE payment_id=?", payId(o.order())));
         assertEquals(1, count("iap_payments WHERE order_id=? AND canceled_amount=1000", o.order()));
     }
+
+    // 취소를 합계로만 주는 공급자에서도 부분 취소를 거듭하면 매번 공급자에 나가고, 건별로 기록된다
+    @Test
+    void 합계로만_오는_취소를_거듭한다() throws Exception {
+        long user = user();
+        Resp c = call("POST", "/iap/web/checkout", user, map("route", "inicis", "productId", ITEM, "target", "2026"));
+        String order = c.str("orderId");
+        String key = inicis.authorize(order, 4900, "KRW");
+        assertEquals(200, call("POST", "/iap/web/confirm", user, map("route", "inicis", "orderId", order, "providerKey", key, "amount", 4900)).status());
+        for (int i = 1; i <= 3; i++) {
+            assertEquals(200, admin("POST", "/admin/iap/web/payments/" + payId(order) + "/cancel", map("amount", 1000, "reason", "부분")).status());
+            assertEquals(i, inicis.sent, "공급자에 나간 취소");
+            assertEquals(1, count("iap_payments WHERE order_id=? AND canceled_amount=" + 1000 * i, order));
+            notify("inicis", "id", "cum-" + i, "paymentKey", key); // 같은 합계를 다시 받아도 기록이 늘지 않는다
+            sweep();
+        }
+        assertEquals("1000,1000,1000", sql("SELECT string_agg(amount::text, ',' ORDER BY id) FROM iap_payment_cancels WHERE payment_id=?", payId(order)));
+    }
 }
