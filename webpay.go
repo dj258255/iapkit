@@ -51,6 +51,7 @@ const (
 //   - Stripe: IAP_STRIPE_SECRET_KEY(sk_test_…면 샌드박스), IAP_STRIPE_SUCCESS_URL, IAP_STRIPE_CANCEL_URL, IAP_STRIPE_WEBHOOK_SECRETS, IAP_STRIPE_API_VERSION
 //   - PayPal: IAP_PAYPAL_CLIENT_ID, IAP_PAYPAL_CLIENT_SECRET, IAP_PAYPAL_SANDBOX, IAP_PAYPAL_RETURN_URL, IAP_PAYPAL_CANCEL_URL, IAP_PAYPAL_WEBHOOK_ID, IAP_PAYPAL_BRAND
 //   - 나이스페이: IAP_NICEPAY_CLIENT_KEY, IAP_NICEPAY_SECRET_KEY, IAP_NICEPAY_SANDBOX, IAP_NICEPAY_RETURN_URL
+//   - KG이니시스: IAP_INICIS_MID, IAP_INICIS_SIGN_KEY, IAP_INICIS_API_KEY, IAP_INICIS_CLIENT_IP, IAP_INICIS_SANDBOX, IAP_INICIS_RETURN_URL, IAP_INICIS_CLOSE_URL
 //   - NHN KCP: IAP_KCP_SITE_CODE, IAP_KCP_CERT, IAP_KCP_PRIVATE_KEY, IAP_KCP_PRIVATE_KEY_PASSWORD, IAP_KCP_SANDBOX, IAP_KCP_RETURN_URL, IAP_KCP_MOBILE
 //
 // 돌아올 주소의 {ORDER_ID}는 주문 번호로 바뀐다
@@ -88,6 +89,11 @@ func PaymentsFromEnv() map[iap.Route]iap.PaymentProvider {
 	if ck := env("IAP_NICEPAY_CLIENT_KEY"); ck != "" {
 		out[iap.RouteNicePay] = iap.NewNicePay(iap.NicePayConfig{ClientKey: ck, SecretKey: env("IAP_NICEPAY_SECRET_KEY"),
 			Sandbox: env("IAP_NICEPAY_SANDBOX") == "true", ReturnURL: env("IAP_NICEPAY_RETURN_URL")})
+	}
+	if mid := env("IAP_INICIS_MID"); mid != "" {
+		out[iap.RouteInicis] = iap.NewInicis(iap.InicisConfig{MID: mid, SignKey: env("IAP_INICIS_SIGN_KEY"), APIKey: env("IAP_INICIS_API_KEY"),
+			ClientIP: env("IAP_INICIS_CLIENT_IP"), Sandbox: env("IAP_INICIS_SANDBOX") == "true", ReturnURL: env("IAP_INICIS_RETURN_URL"),
+			CloseURL: env("IAP_INICIS_CLOSE_URL")})
 	}
 	if k, err := iap.KCPFromEnv(env); err != nil { // NHN KCP: 인증서·개인키가 틀리면 그 PG만 켜지 않는다
 		log.Printf("iap alert: kcp config ignored: %v", err)
