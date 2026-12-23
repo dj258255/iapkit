@@ -12,6 +12,7 @@
 ## v0.15.0 (2026-12-24)
 
 - DB: 023(`iap_purchases`, `iap_withdrawn_purchases`에 `refund_milli_percent`). 칸만 더하므로 기존 줄은 그대로다. 새 서버를 켜기 전에 적용한다
+  - 되돌리기: 023이 적용된 DB에서는 v0.14 서버가 새로 켜지지 않는다(이미 켜진 서버는 계속 돈다). 돌아가려면 먼저 한 트랜잭션에서 `ALTER TABLE iap_purchases DROP COLUMN refund_milli_percent; ALTER TABLE iap_withdrawn_purchases DROP COLUMN refund_milli_percent; DELETE FROM iapkit_schema_history WHERE version=23;`. 저장한 비율은 사라지고, 다시 올린 뒤 '다시 확인'으로 채운다
 - 고침: 애플 부분 환불(`REFUND_PRORATED`)을 전액 환불로 적던 것(#171, Go판, Java판)
   - 장부: 매출, 선수수익, 부가세, 수수료를 환불 비율만큼만 되돌린다. 구독이면 돌려주지 않은 선수수익은 매출이 된다
   - 한 번 사는 상품: 돌려주지 않은 비율의 수량(내림)은 남는다. 전에는 모두 회수했다. 1개짜리는 전과 같이 회수한다. 구독 권한은 바뀐 것이 없다
