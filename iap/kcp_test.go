@@ -146,6 +146,16 @@ func TestKCPConfirmSuccess(t *testing.T) {
 	}
 }
 
+// 앱이 보낸 결제 번호와 인증 데이터를 같이 받지 않는다(남의 결제 번호로 묶이는 길)
+func TestKCPConfirmRejectsClientKey(t *testing.T) {
+	k, f := newKCPTest(t, false)
+	r := kcpConfirmReq()
+	r.ProviderKey = "남의번호"
+	if _, err := k.Confirm(context.Background(), r); !IsPaymentFinal(err) || len(f.reqs) != 0 {
+		t.Fatalf("%v %v", err, f.reqs)
+	}
+}
+
 func TestKCPConfirmFailures(t *testing.T) {
 	k, f := newKCPTest(t, false)
 	// 거절: 확정 실패
@@ -252,6 +262,9 @@ func TestKCPCancelSigned(t *testing.T) {
 	}
 	if _, err = k.Cancel(context.Background(), CancelRequest{ProviderKey: "T1", Amount: 10}); !IsPaymentFinal(err) || len(f.reqs) != n {
 		t.Fatalf("금액 모름 %v", err)
+	}
+	if _, err = k.Cancel(context.Background(), CancelRequest{ProviderKey: "T1"}); !IsPaymentFinal(err) || len(f.reqs) != n {
+		t.Fatalf("전액 취소도 승인 금액이 있어야 한다 %v", err)
 	}
 }
 

@@ -178,7 +178,11 @@ func (k *KCP) Prepare(ctx context.Context, r CheckoutRequest) (Checkout, error) 
 // Confirm은 인증 결과(enc_data·enc_info·tran_cd)로 승인한다. 승인 응답에서 tno가 나온다.
 // params에 enc_data가 없으면(대조가 다시 부름) 조회할 방법이 없어 결과 모름이다
 func (k *KCP) Confirm(ctx context.Context, r ConfirmRequest) (Payment, error) {
-	if r.ProviderKey != "" && r.Params["enc_data"] == "" {
+	if r.ProviderKey != "" {
+		// 거래번호(tno)는 승인 응답으로만 안다. 앱이 보낸 번호와 인증 데이터를 같이 받으면 남의 결제 번호로 묶일 수 있어 받지 않는다
+		if r.Params["enc_data"] != "" {
+			return Payment{}, &PaymentError{Status: 400, Code: "INVALID_REQUEST", Message: "enc_data와 결제 번호를 같이 보낼 수 없다", Final: true}
+		}
 		return k.Get(ctx, r.ProviderKey)
 	}
 	encData, encInfo, tran := r.Params["enc_data"], r.Params["enc_info"], r.Params["tran_cd"]
@@ -262,9 +266,10 @@ func (k *KCP) Cancel(ctx context.Context, r CancelRequest) (Payment, error) {
 	balance := base.Amount - base.Canceled()
 	modType := "STSC"
 	switch {
-	case r.Amount > 0 && base.Amount == 0:
-		return Payment{}, &PaymentError{Status: 400, Code: "INVALID_REQUEST", Message: "부분 취소에는 승인 금액(Payment.Amount)이 필요하다", Final: true}
-	case base.Amount > 0 && (balance <= 0 || r.Amount > balance):
+	case base.Amount <= 0:
+		// 전액 취소도 승인 금액이 있어야 한다. 없으면 얼마를 돌려줬는지 0으로 적힌다
+		return Payment{}, &PaymentError{Status: 400, Code: "INVALID_REQUEST", Message: "취소에는 승인 금액(Payment.Amount)이 필요하다", Final: true}
+	case balance <= 0 || r.Amount > balance:
 		return Payment{}, &PaymentError{Status: 400, Code: "INVALID_REQUEST", Message: "남은 금액보다 많이 취소할 수 없다", Final: true}
 	case r.Amount > 0 && r.Amount < balance:
 		modType = "STPC"
