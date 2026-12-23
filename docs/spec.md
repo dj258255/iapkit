@@ -328,7 +328,7 @@
 | `POST /admin/iap/ledger/periods/{YYYY-MM}/review` | (Go판만) 닫힌 달에 한 번. 운영자 이름이 있으면 마감한 사람과 같을 때 `409 ledger_same_reviewer`. 이름이 없거나 예약된 `admin`이면 그 조건을 볼 수 없다. 응답 `{period, reviewedBy, separationChecked}`. 두 번째는 `409 ledger_already_reviewed` |
 | `GET /admin/iap/ledger/export?period=YYYY-MM&kind=totals\|lines\|account[&account=&currency=]` | (Go판만) CSV(UTF-8 BOM, 수식 주입 막음). `totals`: 통화 × 계정의 시작·차변·대변·끝. `lines`: 분개 줄마다 한 행. `account`: 계정별 원장(`account`, `currency` 필수). 시작 잔액 행, 줄마다 한 행(상대 계정, 잔액), 끝 행 |
 | `POST /admin/iap/ledger/adjustments` | (Go판만) 사람이 적는 조정 분개. `{period, currency, reason, basis?, requestId?, lines[{account, debitMilli\|creditMilli}]}`. `period`는 v0.9.0부터 필수(없거나 틀리면 `400 bad_request`). 사유 필수, 줄 2~50개, 금액은 그 통화의 최소 단위의 배수(KRW는 1000, USD는 10의 배수. 아니면 `400 ledger_amount_unit`, v0.9.0), 합 0(`400 ledger_unbalanced`), 계정은 정해진 목록, 앞으로의 달 금지, 닫힌 달이면 `409 ledger_period_closed`. 새로 적으면 `201 {id, period, posted: true}`, 같은 `requestId`면 `200 posted: false` |
-| `POST /admin/iap/recon/reports?kind=&period=YYYY-MM&name=[&timezone=]` | (Go판만) 정산 보고서 올리기. 본문은 파일 바이트 그대로(32 MiB, 푼 크기 256 MiB, 100만 줄까지). `kind`: `google_earnings`, `google_sales`, `apple_financial`, `apple_financial_detail`. 응답 `201 {report, counts, superseded}`, 같은 파일이면 `200 {report, counts, duplicate: true}`. 오류 `400 recon_bad_file`, `recon_missing_columns`, `recon_period_mismatch`, `413 recon_too_large` |
+| `POST /admin/iap/recon/reports?kind=&period=YYYY-MM&name=[&timezone=]` | (Go판만) 정산 보고서 올리기. 본문은 파일 바이트 그대로(32 MiB, 푼 크기 256 MiB, 100만 줄, 한 줄 500칸까지). `kind`: `google_earnings`, `google_sales`, `apple_financial`, `apple_financial_detail`. 응답 `201 {report, counts, superseded}`, 같은 파일이면 `200 {report, counts, duplicate: true}`. 오류 `400 recon_bad_file`, `recon_missing_columns`, `recon_period_mismatch`, `413 recon_too_large` |
 | `GET /admin/iap/recon/reports?[kind=&period=]` | (Go판만) `{items[{id, kind, period, fileName, sha256, sizeBytes, rawBytes, rawNote, timezone, lines, skipped, rangeStart, rangeEnd, supersededBy, uploadedBy, uploadedAt, counts}], next}` |
 | `GET /admin/iap/recon/reports/{id}?[status=]` | (Go판만) 보고서와 그 (종류, 달)의 대사 결과. `status`는 다섯 상태 가운데 하나 또는 `open`(처리하지 않은 것). 응답 `{report, counts{matched, mismatch, only_store, only_ledger, pending, unresolved}, items[{id, key, status, reasons, reportId, productId, country, currency, storeQuantity, storeAmountMilli, storeRefunded, storeFeeMilli, storeNetMilli, storeNetCurrency, ledgerQuantity, ledgerAmountMilli, ledgerRefunded, purchaseId, checkedAt, resolvedAt, resolvedBy, resolution}], next}` |
 | `GET /admin/iap/recon/reports/{id}/raw` | (Go판만) 보관한 원문(gzip). 구글은 구매자 위치·기기 칸을 지운 CSV |
@@ -510,7 +510,7 @@
 |---|---|
 | `route`, `notification_id` | **유일**. 같은 알림이 다시 와도 한 번만 |
 | `kind` | 스토어가 준 종류 값 그대로(구글 환불·취소는 `voided/…`로 시작) |
-| `payload` | 원문 |
+| `payload` | 원문. 스토어 밖 결제 공급자는 원문 대신 `{kind, providerKey, orderId, subscriptionId}`만 적는다(16.14) |
 | `target_kind`, `target_id`, `original_id`, `order_id` | 다시 물어볼 대상. 받을 때 적어 둔다. 상태는 여기에 없다 |
 | `result` | `received`, `processed`, `ignored`, `failed`. 기본 `received` |
 | `error`, `attempts`, `received_at`, `processed_at` | |
@@ -1391,6 +1391,9 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
   4. 처리: 주문 번호로 결제를 찾고, 사용자 잠금 → 공급자 조회 → 16.4 전이 → 같은 트랜잭션에서 원장·이벤트
 - 모르는 이벤트 종류와 칸은 무시한다(공급자가 알리지 않고 더한다)
 - 가상 계좌 입금 알림(토스 `DEPOSIT_CALLBACK`)은 결제 객체가 아니다. 받을 때 주문 번호로 결제 키를 찾아 공급자에 조회하고, 본문의 `secret`을 조회한 결제의 `secret`과 시간이 같은 비교로 맞춘 뒤에 넣는다(틀리면 401). `secret`은 저장하지 않는다(`raw`에서도 지운다)
+- 웹훅 원문은 저장하지 않는다. 입금 `secret`, 가상 계좌 번호, 구매자 연락처가 들어 있을 수 있다. 어느 결제인지만 적고 상태는 조회로 정한다
+- 조회한 결제의 환경(시험·실연동)이 주문과 다르면 주지 않고 `conflicted`로 둔다. PortOne은 API Secret 하나로 두 채널을 모두 조회하므로 `channel.type`을 본다
+- 앱이 보낸 결제 키가 공급자에 없거나 다른 주문의 것이면 그 주문의 `provider_key`를 비운다. 남겨 두면 그 키의 진짜 주문을 확인할 수 없다
 - 서명 키를 주지 않으면(토스 `IAP_TOSS_WEBHOOK_KEYS`) 서명을 보지 않는다. 본문을 믿지 않고 조회로 정하므로 위조 본문으로는 지급되지 않는다. 서명이 틀리면 401(공급자가 다시 보낸다), 풀 수 없는 본문은 200으로 받고 버린다
 
 ### 16.15 결제 증적

@@ -229,7 +229,10 @@ type portOnePayment struct {
 	Currency string `json:"currency"`
 	Country  string `json:"country"`
 	PaidAt   string `json:"paidAt"`
-	Amount   struct {
+	Channel  *struct {
+		Type string `json:"type"` // LIVE, TEST
+	} `json:"channel"`
+	Amount struct {
 		Total     json.Number `json:"total"`
 		Cancelled json.Number `json:"cancelled"`
 	} `json:"amount"`
@@ -263,6 +266,21 @@ func portOneDecode(raw []byte) (Payment, error) {
 	}
 	out := Payment{Route: RoutePortOne, ProviderKey: p.ID, OrderID: p.ID, State: st, ProviderState: p.Status,
 		Currency: strings.ToUpper(p.Currency), Country: strings.ToUpper(p.Country), Raw: scrubJSON(raw, portOneSecretKeys)}
+	// 결제창은 앱에서 열려서 채널 키를 테스트 채널로 바꿔 부를 수 있다. API Secret은 두 채널을 모두 조회한다
+	if p.Channel != nil {
+		switch p.Channel.Type {
+		case "LIVE":
+			out.Env = EnvProduction
+		case "TEST":
+			out.Env = EnvSandbox
+		default:
+			return Payment{}, fmt.Errorf("iap: portone unknown channel type %q", p.Channel.Type)
+		}
+	}
+	// 결제가 끝났는데 채널을 모르면 시험 결제인지 알 수 없다(명세에서 channel은 필수 칸이다)
+	if out.Env == "" && (st == PayPaid || st == PayWaitingDeposit) {
+		return Payment{}, errors.New("iap: portone payment without channel type")
+	}
 	var err error
 	if out.Amount, err = p.Amount.Total.Int64(); err != nil {
 		return Payment{}, fmt.Errorf("iap: portone amount: %w", err)
