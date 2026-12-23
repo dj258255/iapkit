@@ -167,6 +167,10 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `IAP_NICEPAY_CLIENT_KEY`, `IAP_NICEPAY_SECRET_KEY` | 나이스페이먼츠 Start API 키. 경로 `nicepay`. 원화만 |
 | `IAP_NICEPAY_SANDBOX` | `true`면 샌드박스(`sandbox-api.nicepay.co.kr`, 키가 운영과 다르다) |
 | `IAP_NICEPAY_RETURN_URL` | 결제창 인증 결과가 POST될 주소. 그 페이지가 `tid`를 `providerKey`로, `authToken`·`signature`·`authResultCode`를 `params`로 confirm에 넘긴다 |
+| `IAP_INICIS_MID`, `IAP_INICIS_SIGN_KEY` | KG이니시스 표준결제(INIStdPay) 상점 아이디와 웹결제 Sign Key(상점관리자 > 계약정보 > KEY 정보). 경로 `inicis`. 원화만 |
+| `IAP_INICIS_API_KEY`, `IAP_INICIS_CLIENT_IP` | INIAPI 키와 이 서버의 IP(이니시스에 등록한 값). 있어야 취소와 조회(대조)가 된다 |
+| `IAP_INICIS_SANDBOX` | `true`면 스테이징 결제 센터(`stgstdpay.inicis.com`)만 받는다. 아니면 운영 센터(`fcstdpay`, `ksstdpay`)만 받는다 |
+| `IAP_INICIS_RETURN_URL`, `IAP_INICIS_CLOSE_URL` | 결제창 인증 결과(`resultCode`, `authToken`, `authUrl`, `netCancelUrl`, `idc_name`)가 POST될 주소와 닫기 주소(선택). 그 페이지가 `providerKey`는 비우고 이 값들을 `params`로 confirm에 넘긴다. 가상 계좌 입금 통보 주소는 이니시스 상점관리자에 등록하고, 보낸 IP(`203.238.37.15`, `183.109.71.153`)만 앞단에서 받는다 |
 | `IAP_KCP_SITE_CODE` | NHN KCP 사이트 코드(테스트 `T0000`). 경로 `kcp`. 원화만. 이 값이 있으면 켠다 |
 | `IAP_KCP_CERT`, `IAP_KCP_PRIVATE_KEY`, `IAP_KCP_PRIVATE_KEY_PASSWORD` | 파트너관리자 인증센터가 준 서비스 인증서(`…_CERT.pem`)와 개인키(`…_PRIKEY.pem`) 본문. 줄바꿈은 글자 그대로의 `\n`으로 적어도 된다. 개인키는 PKCS#8(암호화 포함)·PKCS#1을 읽고, 잠겨 있으면 비밀번호를 준다. 틀리면 KCP만 켜지지 않고 `iap alert:` 로그가 남는다 |
 | `IAP_KCP_SANDBOX` | `true`면 테스트 서버(`stg-spl.kcp.co.kr`, 거래등록 `testsmpay.kcp.co.kr`). 인증서·키도 테스트용을 쓴다 |

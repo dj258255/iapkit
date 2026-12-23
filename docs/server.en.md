@@ -166,6 +166,10 @@ INSERT INTO iap_plans (route, product_id, plan_id, period) VALUES ('google', 'pr
 | `IAP_NICEPAY_CLIENT_KEY`, `IAP_NICEPAY_SECRET_KEY` | NICE Payments Start API keys. Route `nicepay`. KRW only |
 | `IAP_NICEPAY_SANDBOX` | When `true`, sandbox (`sandbox-api.nicepay.co.kr`, the keys differ from production) |
 | `IAP_NICEPAY_RETURN_URL` | The URL the checkout authentication result is POSTed to. That page passes `tid` as `providerKey` and `authToken`, `signature`, `authResultCode` as `params` to confirm |
+| `IAP_INICIS_MID`, `IAP_INICIS_SIGN_KEY` | KG INICIS standard payment (INIStdPay) merchant ID and web payment Sign Key (merchant admin > contract info > KEY info). Route `inicis`. KRW only |
+| `IAP_INICIS_API_KEY`, `IAP_INICIS_CLIENT_IP` | INIAPI key and this server's IP (as registered with INICIS). Cancel and lookup (reconciliation) need them |
+| `IAP_INICIS_SANDBOX` | When `true`, only the staging payment center (`stgstdpay.inicis.com`) is accepted. Otherwise only the production centers (`fcstdpay`, `ksstdpay`) |
+| `IAP_INICIS_RETURN_URL`, `IAP_INICIS_CLOSE_URL` | The URL the checkout authentication result (`resultCode`, `authToken`, `authUrl`, `netCancelUrl`, `idc_name`) is POSTed to, and the close URL (optional). That page leaves `providerKey` empty and passes these values as `params` to confirm. Register the virtual account deposit notice URL in the INICIS merchant admin and accept only the sender IPs (`203.238.37.15`, `183.109.71.153`) at the edge |
 | `IAP_KCP_SITE_CODE` | NHN KCP site code (`T0000` for tests). Route `kcp`. KRW only. The provider is on when this is set |
 | `IAP_KCP_CERT`, `IAP_KCP_PRIVATE_KEY`, `IAP_KCP_PRIVATE_KEY_PASSWORD` | The service certificate (`..._CERT.pem`) and private key (`..._PRIKEY.pem`) text from the partner admin certificate center. Line breaks may be written as a literal `\n`. The key may be PKCS#8 (encrypted or not) or PKCS#1; give the password if it is locked. If wrong, only KCP stays off and an `iap alert:` log line is written |
 | `IAP_KCP_SANDBOX` | When `true`, the test servers (`stg-spl.kcp.co.kr`, trade registration `testsmpay.kcp.co.kr`). Use the test certificate and key too |
