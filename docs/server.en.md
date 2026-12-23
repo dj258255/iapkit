@@ -82,6 +82,8 @@ kit.Routes(mux)                         // if payments are off, nothing is attac
 kit.StartWorker(ctx)                    // starts a goroutine itself and reconciles every minute (do not prefix it with go, call it only once). Returns immediately if payments are off
 ```
 
+Operator requests that change something (everything except `GET` and `HEAD`) are refused without asking `Kit.Admin` when they carry `Sec-Fetch-Site: cross-site`. If `Kit.Admin` checks a cookie, also set `SameSite` on it or check a CSRF token (older browsers do not send this header).
+
 The actual wiring in 책장한켠: `server/internal/server/iap.go` (rules and auth wiring), `server/internal/server/migrate.go` (calls `iapkit.Migrate`, then `seedIAPCatalog`. The product seed is in `iap.go`)
 
 A new app also has to insert the seed into `iap_products` and `iap_plans` itself. `Migrate` only creates the tables and does not insert the products you sell.
@@ -467,7 +469,7 @@ If you turn on or change the fee settings later: fee journal entries already rec
 
 If the configuration is wrong (unknown time zone, etc.), the ledger is not recorded and it is left in `configProblems` and the alerts. Even if you deploy without configuration, the ledger is recorded in UTC (without VAT or fees).
 
-If `Kit.AdminName` gives a name, only a person other than the one who closed can review. If there is no name, it is empty, or it is the reserved `admin`, everything is recorded as `admin` and it cannot be known whether it is the same person, and `separationChecked` in the review response is false.
+If `Kit.AdminName` gives a name, only a person other than the one who closed can review. If there is no name, it is empty, or it is the reserved `admin`, everything is recorded as `admin` and it cannot be known whether it is the same person. If either the close or the review has no name, `separationChecked` in the review response is false.
 
 ### Month-end close procedure
 

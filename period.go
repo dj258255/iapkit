@@ -292,40 +292,42 @@ func (s *Kit) iapReopenPeriod(ctx context.Context, p time.Time, actor, reason st
 }
 
 // iapReviewPeriod는 닫힌 달을 검토했다고 남긴다. named면 마감한 사람과 같은 이름을 거절한다.
-func (s *Kit) iapReviewPeriod(ctx context.Context, p time.Time, actor string, named bool, note string) error {
+func (s *Kit) iapReviewPeriod(ctx context.Context, p time.Time, actor string, named bool, note string) (separated bool, err error) {
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback(ctx)
 	if err = iapPeriodLock(ctx, tx); err != nil {
-		return err
+		return false, err
 	}
 	var state string
 	var closedBy *string
 	var reviewed *time.Time
 	err = tx.QueryRow(ctx, `SELECT state, closed_by, reviewed_at FROM iap_periods WHERE period = $1`, p).Scan(&state, &closedBy, &reviewed)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
+		return false, err
 	}
 	if state != "closed" {
-		return errLedgerNotClosed
+		return false, errLedgerNotClosed
 	}
 	if reviewed != nil {
-		return errLedgerReviewed
+		return false, errLedgerReviewed
 	}
 	// 이름이 있으면(named) 마감한 사람과 같은 이름을 거절한다. 예약된 이름("admin")과 빈 이름은 adminName이 named=false로 돌려주므로
 	// 여기서 예외를 두지 않는다(앞에는 actor가 "admin"이면 건너뛰어, 앱이 실제 이름으로 "admin"을 주면 같은 사람이 마감하고 검토할 수 있었다)
 	if named && closedBy != nil && *closedBy == actor {
-		return errLedgerSameReviewer
+		return false, errLedgerSameReviewer
 	}
 	if _, err = tx.Exec(ctx, `UPDATE iap_periods SET reviewed_at = now(), reviewed_by = $2 WHERE period = $1`, p, actor); err != nil {
-		return err
+		return false, err
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO iap_period_log (period, action, actor, reason) VALUES ($1, 'review', $2, nullif($3, ''))`, p, actor, note); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit(ctx)
+	// 이름 없이 마감한 달은 closed_by가 예약된 이름이라, 검토한 사람의 이름이 있어도 다른 사람인지 알 수 없다
+	separated = named && closedBy != nil && *closedBy != iapAdminDefaultName
+	return separated, tx.Commit(ctx)
 }
 
 // iapAdminDefaultName은 운영자 이름을 모를 때 적는 이름이다.
@@ -427,11 +429,12 @@ func (s *Kit) iapAdminPeriodAction(action string) handler {
 			}
 			writeJSON(w, 200, map[string]any{"reopened": reopened})
 		case "review":
-			if err := s.iapReviewPeriod(ctx, p, actor, named, reason); err != nil {
+			separated, err := s.iapReviewPeriod(ctx, p, actor, named, reason)
+			if err != nil {
 				return err
 			}
-			// separationChecked: "마감한 사람과 다른 사람" 조건을 봤는지. 운영자 이름이 없으면(Kit.AdminName이 없거나 빈 값, "admin") false다
-			writeJSON(w, 200, map[string]any{"period": p.Format("2006-01"), "reviewedBy": actor, "separationChecked": named})
+			// separationChecked: "마감한 사람과 다른 사람" 조건을 봤는지. 마감이나 검토 가운데 한쪽이라도 운영자 이름이 없으면(Kit.AdminName이 없거나 빈 값, "admin") false다
+			writeJSON(w, 200, map[string]any{"period": p.Format("2006-01"), "reviewedBy": actor, "separationChecked": separated})
 		default:
 			return notFound
 		}
