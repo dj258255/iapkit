@@ -87,6 +87,10 @@ public class IapProperties {
         private java.util.List<String> rootCerts = new java.util.ArrayList<>();
         /** 인증서 해지 여부를 온라인으로 확인한다 */
         private boolean onlineChecks = true;
+        /** 외부 구매 보고(16.20): on 또는 off. 비면 환경 변수 IAP_APPLE_EXTERNAL_REPORTS. 켜면 key-p8 · key-id · issuer-id · bundle-id가 모두 있어야 한다 */
+        private String externalReports;
+        public String getExternalReports() { return externalReports; }
+        public void setExternalReports(String v) { externalReports = v; }
         public String getKeyP8() { return keyP8; }
         public void setKeyP8(String v) { keyP8 = v; }
         public String getKeyId() { return keyId; }
@@ -112,6 +116,10 @@ public class IapProperties {
         /** Pub/Sub 푸시 OIDC 토큰의 audience와 서비스 계정 이메일. 둘 다 있어야 구글 알림 경로가 열린다 */
         private String pushAudience;
         private String pushEmail;
+        /** 외부 거래 보고(16.21): on 또는 off. 비면 환경 변수 IAP_GOOGLE_EXTERNAL_REPORTS. 켜면 key-json · package-name이 있어야 한다 */
+        private String externalReports;
+        public String getExternalReports() { return externalReports; }
+        public void setExternalReports(String v) { externalReports = v; }
         public String getKeyJson() { return keyJson; }
         public void setKeyJson(String v) { keyJson = v; }
         public String getPackageName() { return packageName; }

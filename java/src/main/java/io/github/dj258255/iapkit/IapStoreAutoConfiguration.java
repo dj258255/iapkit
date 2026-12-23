@@ -12,7 +12,9 @@ import com.google.api.services.androidpublisher.AndroidPublisherScopes;
 import com.google.auth.http.HttpCredentialsAdapter;
 import com.google.auth.oauth2.GoogleCredentials;
 import io.github.dj258255.iapkit.pay.TossPaymentProvider;
+import io.github.dj258255.iapkit.store.AppleExternal;
 import io.github.dj258255.iapkit.store.AppleIapStore;
+import io.github.dj258255.iapkit.store.GoogleExternal;
 import io.github.dj258255.iapkit.store.GoogleIapStore;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -68,6 +70,73 @@ public class IapStoreAutoConfiguration {
         return new AppleIapStore(a.getBundleId(), prod, sandbox);
     }
 
+    /**
+     * 애플 외부 구매 보고(16.20). iapkit.apple.external-reports=on이나 환경 변수 IAP_APPLE_EXTERNAL_REPORTS=on이면 만든다.
+     * 키는 애플 스토어 키(iapkit.apple.*, 없으면 Go판과 같은 이름의 IAP_APPLE_*)를 그대로 쓴다. 켰는데 키가 모자라면 시작하지 않는다
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @Conditional(AppleExternalOn.class)
+    AppleExternal appleExternal(IapProperties props, org.springframework.core.env.Environment env) {
+        IapProperties.Apple a = props.getApple();
+        String key = or(env, a.getKeyP8(), "IAP_APPLE_KEY_P8"), keyId = or(env, a.getKeyId(), "IAP_APPLE_KEY_ID"),
+                issuer = or(env, a.getIssuerId(), "IAP_APPLE_ISSUER_ID"), bundle = or(env, a.getBundleId(), "IAP_APPLE_BUNDLE_ID");
+        if (key.isEmpty() || keyId.isEmpty() || issuer.isEmpty() || bundle.isEmpty()) {
+            throw new IllegalStateException("IAP_APPLE_EXTERNAL_REPORTS=on인데 애플 키(key-p8, key-id, issuer-id, bundle-id)가 모두 있지 않다");
+        }
+        return new AppleExternal(decode(key, "-----BEGIN"), keyId, issuer, bundle);
+    }
+
+    /** 구글 대체 결제 · 외부 혜택 거래 보고(16.21). 키는 구글 스토어 키(없으면 IAP_GOOGLE_KEY_JSON, IAP_GOOGLE_PACKAGE)를 그대로 쓴다 */
+    @Bean
+    @ConditionalOnMissingBean
+    @Conditional(GoogleExternalOn.class)
+    GoogleExternal googleExternal(IapProperties props, org.springframework.core.env.Environment env) throws Exception {
+        IapProperties.Google g = props.getGoogle();
+        String key = or(env, g.getKeyJson(), "IAP_GOOGLE_KEY_JSON"), pkg = or(env, g.getPackageName(), "IAP_GOOGLE_PACKAGE");
+        if (key.isEmpty() || pkg.isEmpty()) {
+            throw new IllegalStateException("IAP_GOOGLE_EXTERNAL_REPORTS=on인데 구글 키(key-json, package-name)가 모두 있지 않다");
+        }
+        return new GoogleExternal(publisher(decode(key, "{")), pkg);
+    }
+
+    private static String or(org.springframework.core.env.Environment env, String v, String name) {
+        if (v != null && !v.isBlank()) return v;
+        return env.getProperty(name, "");
+    }
+
+    /**
+     * 보고 켜기 값. 설정이 비면 환경 변수를 본다. 환경 변수는 Go판처럼 on · off · 빈 값만 받고,
+     * 설정은 YAML이 on · off를 true · false로 읽어서 그 둘도 받는다. 다른 값은 시작 오류다(보고 의무가 있는 앱이 보고 없이 돌지 않게)
+     */
+    static boolean reportsOn(org.springframework.core.env.Environment env, String property, String variable) {
+        String v = env.getProperty(property, "").trim();
+        String name = property;
+        if (v.equals("true")) v = "on";
+        else if (v.equals("false")) v = "off";
+        if (v.isEmpty()) {
+            v = env.getProperty(variable, "").trim();
+            name = variable;
+        }
+        return switch (v) {
+            case "", "off" -> false;
+            case "on" -> true;
+            default -> throw new IllegalStateException(name + ": on 또는 off");
+        };
+    }
+
+    static class AppleExternalOn implements Condition {
+        @Override public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            return reportsOn(context.getEnvironment(), "iapkit.apple.external-reports", "IAP_APPLE_EXTERNAL_REPORTS");
+        }
+    }
+
+    static class GoogleExternalOn implements Condition {
+        @Override public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            return reportsOn(context.getEnvironment(), "iapkit.google.external-reports", "IAP_GOOGLE_EXTERNAL_REPORTS");
+        }
+    }
+
     private static SignedDataVerifier verifier(IapProperties.Apple a, DefaultResourceLoader loader, Environment env) throws Exception {
         Set<InputStream> roots = new HashSet<>();
         for (String loc : a.getRootCerts()) roots.add(loader.getResource(loc).getInputStream());
@@ -80,17 +149,19 @@ public class IapStoreAutoConfiguration {
     @ConditionalOnProperty(prefix = "iapkit.google", name = {"key-json", "package-name"})
     GoogleIapStore googleIapStore(IapProperties props) throws Exception {
         IapProperties.Google g = props.getGoogle();
-        String keyJson = decode(g.getKeyJson(), "{");
+        return new GoogleIapStore(publisher(decode(g.getKeyJson(), "{")), g.getPackageName());
+    }
+
+    private static AndroidPublisher publisher(String keyJson) throws Exception {
         GoogleCredentials cred = GoogleCredentials.fromStream(new ByteArrayInputStream(keyJson.getBytes(StandardCharsets.UTF_8)))
                 .createScoped(AndroidPublisherScopes.ANDROIDPUBLISHER);
         var adapter = new HttpCredentialsAdapter(cred);
         // 연결·읽기 제한 시간 10초(Go판의 http.Client Timeout 10초와 같게)
-        AndroidPublisher api = new AndroidPublisher.Builder(GoogleNetHttpTransport.newTrustedTransport(), GsonFactory.getDefaultInstance(), request -> {
+        return new AndroidPublisher.Builder(GoogleNetHttpTransport.newTrustedTransport(), GsonFactory.getDefaultInstance(), request -> {
             adapter.initialize(request);
             request.setConnectTimeout(10_000);
             request.setReadTimeout(10_000);
         }).setApplicationName("iapkit").build();
-        return new GoogleIapStore(api, g.getPackageName());
     }
 
     /**

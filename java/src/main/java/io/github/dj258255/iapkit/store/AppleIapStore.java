@@ -471,6 +471,7 @@ public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistor
         String type = payload.getRawNotificationType() == null ? "" : payload.getRawNotificationType();
         if (payload.getRawSubtype() != null && !payload.getRawSubtype().isEmpty()) type += "/" + payload.getRawSubtype();
         boolean test = "TEST".equals(payload.getRawNotificationType());
+        if ("EXTERNAL_PURCHASE_TOKEN".equals(payload.getRawNotificationType())) return externalNotice(payload, type);
         String bundle = payload.getData() == null ? null : payload.getData().getBundleId();
         String envName = payload.getData() == null ? null : payload.getData().getRawEnvironment();
         if (bundle == null || bundle.isEmpty()) { // 묶음 알림(갱신일 일괄 연장 등)은 data 대신 summary에 있다
@@ -498,5 +499,18 @@ public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistor
             }
         }
         return new Notice("apple", payload.getNotificationUUID(), type, env, ms(payload.getSignedDate()), test, target, original, "", false);
+    }
+
+    /** EXTERNAL_PURCHASE_TOKEN 알림은 data가 없고 토큰에 번들 ID가 있다. 환경은 토큰 ID 머리(SANDBOX)로 안다(16.20) */
+    private Notice externalNotice(ResponseBodyV2DecodedPayload payload, String type) {
+        var t = payload.getExternalPurchaseToken();
+        if (t == null) throw new StoreException(StoreException.Type.BAD_NOTICE, "apple notice: external purchase token missing");
+        // 커스텀 링크 토큰의 종류와 만료는 라이브러리(5.2.0) 타입에 없어 모르는 칸에서 읽는다
+        java.util.Map<String, Object> more = t.getUnknownFields() == null ? java.util.Map.of() : t.getUnknownFields();
+        ExternalPurchaseToken token = ExternalPurchaseToken.of(t.getExternalPurchaseId(), t.getAppAppleId() == null ? 0 : t.getAppAppleId(), t.getBundleId(),
+                more.get("tokenType") instanceof String s ? s : "", t.getTokenCreationDate() == null ? 0 : t.getTokenCreationDate(),
+                more.get("tokenExpirationDate") instanceof Number n ? n.longValue() : 0);
+        if (!bundleId.equals(token.bundleId())) throw new StoreException(StoreException.Type.WRONG_APP, "apple notice: other app");
+        return new Notice("apple", payload.getNotificationUUID(), type, token.env(), ms(payload.getSignedDate()), false, null, "", "", false, token);
     }
 }

@@ -5,6 +5,8 @@ import io.github.dj258255.iapkit.pay.PaymentNotFoundException;
 import io.github.dj258255.iapkit.pay.PaymentProvider;
 import io.github.dj258255.iapkit.pay.PaymentUnknownException;
 import io.github.dj258255.iapkit.pay.UnsupportedMethodException;
+import io.github.dj258255.iapkit.store.AppleExternal;
+import io.github.dj258255.iapkit.store.GoogleExternal;
 import io.github.dj258255.iapkit.store.StoreException;
 import java.sql.SQLException;
 import java.util.Collections;
@@ -19,6 +21,7 @@ import org.springframework.dao.DataAccessException;
  * 공급자 호출은 트랜잭션 밖에서 {@link IapStoreCalls#detached}로 한다(부른 쪽이 끊겨도 끝까지 하고 결과를 적는다).
  */
 class IapWeb {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(IapWeb.class);
     final IapService svc;
     /** 경로 → 공급자. 비어 있으면 스토어 밖 결제 경로가 없는 것과 같다 */
     final Map<String, PaymentProvider> providers;
@@ -30,10 +33,35 @@ class IapWeb {
     /** 정기 결제(빌링키 · 공급자 갱신). 자동 설정이 채운다 */
     IapWebBilling billing;
 
-    /** 정기 처리의 스토어 밖 결제 단계(16.9, 16.6): 대조, 회차 결제, 공급자 구독. 다룬 수를 준다 */
+    /** 애플 외부 구매 보고(16.20)와 구글 외부 거래 보고(16.21)의 클라이언트. 켜지 않았으면 null. 자동 설정이 채운다 */
+    AppleExternal appleExternal;
+    GoogleExternal googleExternal;
+    /** 보고할 거래의 세금(앱의 빈). 없으면 거래 줄을 만들지 않는다 */
+    IapExternalTax externalTax;
+    final IapAppleReports apple = new IapAppleReports(this);
+    final IapGoogleReports google = new IapGoogleReports(this);
+
+    /** 정기 처리의 스토어 밖 결제 단계(16.9, 16.6, 16.20, 16.21): 대조, 회차 결제, 공급자 구독, 외부 구매 보고. 다룬 수를 준다 */
     int sweep(java.util.function.BooleanSupplier over) {
-        int n = pay.reconcile(over);
-        if (active()) n += billing.sweep(over) + billing.provider.sweep(over);
+        int n = 0;
+        try {
+            n += pay.reconcile(over);
+            if (active()) n += billing.sweep(over) + billing.provider.sweep(over);
+        } finally {
+            // 외부 구매 보고는 앞 단계가 실패해도 돈다(구글은 구매 뒤 24시간 기한). 공급자가 없어도 거래 없음 · 모르는 토큰 보고는 있다
+            if ((appleExternal != null || googleExternal != null) && moduleOn()) {
+                try {
+                    n += apple.sweep(over);
+                } catch (RuntimeException e) {
+                    log.warn("iap sweep apple external report failed: {}", brief(e));
+                }
+                try {
+                    n += google.sweep(over);
+                } catch (RuntimeException e) {
+                    log.warn("iap sweep google external report failed: {}", brief(e));
+                }
+            }
+        }
         return n;
     }
 

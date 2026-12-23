@@ -148,8 +148,6 @@ class IapWebPay {
         }
         Preparer prep = prov instanceof Preparer p ? p : null;
         if (!method.isEmpty() && prep == null) throw svc.bad(); // 수단을 바로 열 수 없는 공급자
-        // 애플 외부 구매 · 구글 대체 결제 보고(16.20, 16.21)는 Java판에 없다. 토큰을 버리고 받으면 보고가 빠지므로 거절한다
-        if (!external.isEmpty() || !google.isEmpty()) throw IapService.api(404, "iap_external_off", "외부 구매 보고를 쓰지 않아요");
         if (svc.props.isSalesPaused()) throw svc.keyed(409, "iap_sales_paused", "iap_sales_paused");
         if (!svc.allow(user)) throw svc.tooMany();
         String route = prov.route();
@@ -177,7 +175,7 @@ class IapWebPay {
         }
         if (Currencies.exp(q.currency()) == null) throw new IllegalStateException("iap web: unsupported currency " + q.currency() + " for " + route + "/" + productId);
         String orderId = "o_" + UUID.randomUUID().toString().replace("-", "");
-        Instant expires = svc.inTx(() -> open(user, prov, productId, product, q, orderId));
+        Instant expires = svc.inTx(() -> open(user, prov, productId, product, q, orderId, external, google));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("orderId", orderId);
         out.put("amount", q.amount());
@@ -192,8 +190,12 @@ class IapWebPay {
     }
 
     /** 유저 줄을 잠그고 결제 줄을 연다. 열린 줄의 기한(DB 시각)을 준다 */
-    private Instant open(Object user, PaymentProvider prov, String productId, IapLedger.ProductRow product, Quote q, String orderId) {
+    private Instant open(Object user, PaymentProvider prov, String productId, IapLedger.ProductRow product, Quote q, String orderId,
+                         String external, String google) {
         ledger().lockUser(user);
+        // 외부 구매 토큰(16.20, 16.21). 보고를 켜지 않았으면 받지 않는다(토큰을 버리고 받으면 보고가 빠진다)
+        if (!external.isEmpty()) web.apple.check(user, external, prov.env());
+        if (!google.isEmpty() && web.googleExternal == null) throw IapAppleReports.off();
         if (!q.period().isEmpty()) {
             subs.guard(user, new IapWebSubs.Plan(productId, "", product.entitlement(), "", 0, "")); // 잠근 뒤 한 번 더
         } else if (svc.rules.cap() > 0) {
@@ -214,11 +216,12 @@ class IapWebPay {
                     open.get(0)[0]);
         }
         return ledger().jdbc.queryForObject("""
-                INSERT INTO iap_payments(route, order_id, user_id, product_id, target, units, env, amount, currency, state, check_after, expires_at)
-                VALUES(?,?,?,?,nullif(?,''),?,?,?,?,'pending', now() + make_interval(mins => ?), now() + make_interval(mins => ?))
+                INSERT INTO iap_payments(route, order_id, user_id, product_id, target, units, env, amount, currency, state, check_after, expires_at,
+                external_purchase_id, google_external_token)
+                VALUES(?,?,?,?,nullif(?,''),?,?,?,?,'pending', now() + make_interval(mins => ?), now() + make_interval(mins => ?), nullif(?,''), nullif(?,''))
                 RETURNING expires_at""", (rs, i) -> IapLedger.instant(rs, "expires_at"),
                 prov.route(), orderId, user, productId, q.target(), q.units(), prov.env().value(), q.amount(), q.currency(),
-                CHECKOUT_MINUTES, CHECKOUT_MINUTES);
+                CHECKOUT_MINUTES, CHECKOUT_MINUTES, external, google);
     }
 
     /** 공급자에 결제창을 준비시킨다. 실패하면 방금 넣은 줄을 닫는다(결제 키가 없으니 돈이 나갈 길이 없다) */

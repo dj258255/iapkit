@@ -2,6 +2,8 @@ package io.github.dj258255.iapkit;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.dj258255.iapkit.pay.PaymentProvider;
+import io.github.dj258255.iapkit.store.AppleExternal;
+import io.github.dj258255.iapkit.store.GoogleExternal;
 import io.github.dj258255.iapkit.store.IapStore;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -103,7 +105,8 @@ public class IapAutoConfiguration {
     /** 스토어 밖 결제(16장). 앱이 PaymentProvider 빈을 주면 그 경로가 켜진다 */
     @Bean
     IapWeb iapWeb(IapService svc, IapNotifications notifications, ObjectProvider<PaymentProvider> providers,
-                  org.springframework.context.ApplicationEventPublisher events, IapProperties props) {
+                  org.springframework.context.ApplicationEventPublisher events, IapProperties props,
+                  ObjectProvider<AppleExternal> appleExternal, ObjectProvider<GoogleExternal> googleExternal, ObjectProvider<IapExternalTax> externalTax) {
         Map<String, PaymentProvider> byRoute = new LinkedHashMap<>();
         providers.orderedStream().forEach(p -> byRoute.put(p.route(), p));
         for (String route : byRoute.keySet()) {
@@ -115,6 +118,9 @@ public class IapAutoConfiguration {
         }
         IapWeb web = new IapWeb(svc, byRoute);
         web.alerts = events::publishEvent;
+        web.appleExternal = appleExternal.getIfAvailable();
+        web.googleExternal = googleExternal.getIfAvailable();
+        web.externalTax = externalTax.getIfAvailable();
         web.pay = new IapWebPay(web, notifications);
         // 빌링키를 잠그는 키. 설정이 없으면 환경 변수 IAP_BILLING_KEYS(Go판과 같은 이름). 형식이 틀리면 시작하지 않는다
         String keys = props.getBillingKeys();
