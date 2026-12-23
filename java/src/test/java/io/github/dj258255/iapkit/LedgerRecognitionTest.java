@@ -225,4 +225,54 @@ class LedgerRecognitionTest extends LedgerTestBase {
             assertEquals("plan " + want.getValue(), sp.source() + " " + sp.end().atZone(java.time.ZoneId.of("Asia/Seoul")).toLocalDate(), want.getKey());
         }
     }
+
+    /** 애플 부분 환불: Go판 TestLedgerPartialRefund와 같은 거래, 같은 분개 */
+    @Test
+    void partialRefund() {
+        plan("ledger.monthly", "month");
+        books.config = IapLedgerConfig.of(seoul().feeRate(in -> 3000).build());
+        at("2031-02-20 10:00");
+        buy("s", "2031-01-10 10:00").save();
+        sub("s", "ledger.monthly", "2031-02-10 10:00", null, "s");
+        buy("p", "2031-01-10 10:00").product().save();
+        fill();
+        java.time.Instant when = kst("2031-02-05 09:00");
+        for (String t : java.util.List.of("s", "p")) service.sync.applyPurchaseState("apple", t, io.github.dj258255.iapkit.store.State.REVOKED, when, 40_000);
+        fill();
+        Journal first = get("refund:apple:s:1");
+        assertEquals(Map.of("refunds", 2_838_000L, "deferred_revenue", 2_904_000L, "revenue", -1_742_000L, "vat_payable", 400_000L, "store_fee", -1_320_000L,
+                "store_receivable", -3_080_000L), first.lines());
+        assertEquals(Map.of("refunds", 4_000_000L, "vat_payable", 400_000L, "store_fee", -1_320_000L, "store_receivable", -3_080_000L), get("refund:apple:p:1").lines());
+        at("2031-03-05 10:00");
+        fill();
+        assertEquals(4, count("SELECT count(*)::int FROM iap_journal WHERE transaction_id='s'"), "다시 돌려도, 2월이 끝나도 그대로");
+        // 나머지도 환불되면 앞 환불을 되돌리고 같은 바퀴에 전액으로 다시 적는다
+        service.sync.applyPurchaseState("apple", "s", io.github.dj258255.iapkit.store.State.REVOKED, kst("2031-03-02 09:00"), 0);
+        fill();
+        first.lines().forEach((a, v) -> assertEquals(-v, get("reversal:" + first.id()).lines().get(a), a));
+        assertNotNull(get("refund:apple:s:2"));
+        assertEquals(0, count("SELECT coalesce(sum(l.debit_milli - l.credit_milli), 0)::int FROM iap_journal j JOIN iap_journal_lines l ON l.journal_id=j.id"
+                + " WHERE j.transaction_id='s' AND l.account IN ('store_receivable', 'deferred_revenue', 'vat_payable', 'store_fee')"));
+    }
+
+    /** 나눈 몫은 최소 단위의 배수이고, 가격 상한에서도 넘치지 않고, 줄의 합은 0이다 */
+    @Test
+    void partialRefundLinesBalance() {
+        java.util.Random rng = new java.util.Random(171);
+        for (int i = 0; i < 20_000; i++) {
+            String cur = java.util.List.of("KRW", "USD", "BHD").get(rng.nextInt(3));
+            long unit = IapLedgerConfig.currencyUnit(cur), price = (1 + (long) (rng.nextDouble() * 1e15 / unit)) * unit, vat = price / 11 / unit * unit;
+            long revenue = (long) (rng.nextDouble() * (price - vat) / unit) * unit;
+            Map<String, Long> bal = Map.of("store_receivable", price, "vat_payable", -vat, "revenue", -revenue, "deferred_revenue", -(price - vat - revenue));
+            boolean closing = rng.nextBoolean();
+            long sum = 0, deferred = bal.get("deferred_revenue");
+            for (IapJournal.Line l : IapJournal.partialRefundLines(bal, 1 + rng.nextInt(99_999), cur, closing)) {
+                assertTrue(l.debit() >= 0 && l.credit() >= 0 && (l.debit() + l.credit()) % unit == 0, l.toString());
+                sum += l.debit() - l.credit();
+                if (l.account().equals("deferred_revenue")) deferred += l.debit() - l.credit();
+            }
+            assertEquals(0, sum);
+            if (closing) assertEquals(0, deferred);
+        }
+    }
 }

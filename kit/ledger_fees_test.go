@@ -513,7 +513,7 @@ func TestLedgerPurgeHold(t *testing.T) {
 		t.Fatalf("보류를 푼 뒤 남은 달: %s", got)
 	}
 	// 지난 날짜까지의 보류는 지우기를 막지 않는다(그 날까지만)
-	if _, err := e.db.Exec(e.ctx, `UPDATE iap_periods SET purge_hold_until = current_date - 1 WHERE period = '1983-03-01'`); err != nil {
+	if _, err := e.db.Exec(e.ctx, `UPDATE iap_periods SET purge_hold_until = (now() AT TIME ZONE 'UTC')::date - 1 WHERE period = '1983-03-01'`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.db.Exec(e.ctx, `SELECT iap_ledger_purge('1984-01-01', 1000)`); err != nil {
@@ -661,6 +661,10 @@ func TestMigration011OnLedgerDB(t *testing.T) {
 		}
 	}
 	// v0.8.0 상태: 분개(구매, 옛 수수료 설정의 수수료, 환불), 닫힌 달과 마감 스냅샷
+	// 채우기는 지금 코드로 하므로 그 코드가 읽는 칸(023)을 잠깐 더했다가 뺀다. 칸은 아래 Migrate가 023에서 다시 더한다
+	if _, err = db.Exec(ctx, "ALTER TABLE iap_purchases ADD COLUMN refund_milli_percent INT; ALTER TABLE iap_withdrawn_purchases ADD COLUMN refund_milli_percent INT"); err != nil {
+		t.Fatal(err)
+	}
 	k := iapTestKit(db, WithAccounting(Accounting{Timezone: "Asia/Seoul", VATRates: map[string]int{"KR": 1000}, FeeRate: func(FeeInput) int { return 3000 }, FeeOnNet: true}))
 	k.ledgerClock = func() time.Time { return kst("2031-06-15 12:00") }
 	user := iapTestUser(t, ctx, db)
@@ -676,6 +680,9 @@ func TestMigration011OnLedgerDB(t *testing.T) {
 	var sum int64
 	if err = db.QueryRow(ctx, `SELECT count(*), coalesce(sum(debit_milli - credit_milli), 0)::bigint FROM iap_journal_lines`).Scan(&before, &sum); err != nil || before == 0 || sum != 0 {
 		t.Fatalf("v0.8.0 상태: %d줄 합 %d %v", before, sum, err)
+	}
+	if _, err = db.Exec(ctx, "ALTER TABLE iap_purchases DROP COLUMN refund_milli_percent; ALTER TABLE iap_withdrawn_purchases DROP COLUMN refund_milli_percent"); err != nil {
+		t.Fatal(err)
 	}
 	// 011 적용(Migrate는 적용한 것은 건너뛴다)
 	if err = Migrate(ctx, db, WithModules(AllModules...)); err != nil {

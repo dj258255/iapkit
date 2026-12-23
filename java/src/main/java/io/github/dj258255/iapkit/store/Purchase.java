@@ -25,6 +25,8 @@ public class Purchase {
     public Instant purchasedAt;
     public Instant expiresAt;
     public Instant revokedAt;
+    /** 일부만 환불됐을 때 돌려준 비율. 1000분의 1퍼센트 단위(40% = 40000), 1~99999. 0이면 환불이 아니거나 전액 환불이다. 애플만 준다 */
+    public int refundMilliPercent;
     /** 결제 실패 유예가 끝나는 시각. 유예 중이 아니면 null */
     public Instant graceUntil;
     public boolean autoRenew;
@@ -69,7 +71,7 @@ public class Purchase {
         p.route = route; p.transactionId = transactionId; p.originalTransactionId = originalTransactionId;
         p.bundleId = bundleId; p.productId = productId; p.planId = planId; p.state = state;
         p.accountToken = accountToken; p.quantity = quantity; p.env = env; p.purchasedAt = purchasedAt;
-        p.expiresAt = expiresAt; p.revokedAt = revokedAt; p.graceUntil = graceUntil; p.autoRenew = autoRenew;
+        p.expiresAt = expiresAt; p.revokedAt = revokedAt; p.refundMilliPercent = refundMilliPercent; p.graceUntil = graceUntil; p.autoRenew = autoRenew;
         p.acknowledged = acknowledged; p.consumed = consumed; p.linkedId = linkedId; p.currency = currency;
         p.priceMilli = priceMilli; p.country = country;
         p.billingRetry = billingRetry; p.offerKind = offerKind; p.priceChange = priceChange; p.priceChangeDeadline = priceChangeDeadline;

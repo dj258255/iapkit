@@ -48,7 +48,7 @@ func TestLedgerUnitsFollowGrantAndRefund(t *testing.T) {
 	if err != nil || other != 0 {
 		t.Fatalf("다른 대상 수량 %d err=%v", other, err)
 	}
-	if _, _, err = e.srv.iapApplyPurchaseState(e.ctx, iap.RouteGoogle, iapTransactionKey(iap.KindProduct, p), iap.StateRevoked, time.Now().UTC()); err != nil {
+	if _, _, err = e.srv.iapApplyPurchaseState(e.ctx, iap.RouteGoogle, iapTransactionKey(iap.KindProduct, p), iap.StateRevoked, time.Now().UTC(), 0); err != nil {
 		t.Fatal(err)
 	}
 	if n := units(); n != 0 {
@@ -79,7 +79,7 @@ func TestLedgerLockHoldsBackRefund(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := e.srv.iapApplyPurchaseState(e.ctx, iap.RouteGoogle, iapTransactionKey(iap.KindProduct, p), iap.StateRevoked, time.Now().UTC())
+		_, _, err := e.srv.iapApplyPurchaseState(e.ctx, iap.RouteGoogle, iapTransactionKey(iap.KindProduct, p), iap.StateRevoked, time.Now().UTC(), 0)
 		done <- err
 	}()
 	select {

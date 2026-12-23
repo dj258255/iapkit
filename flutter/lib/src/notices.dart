@@ -90,7 +90,7 @@ IapNotice? iapNoticeToShow(List<IapNotice> list, {bool Function(IapNotice n)? kn
 
 /// 구매 내역 한 줄(서버 원장). 날짜는 스토어가 준 시각 그대로. 금액은 서버가 가진 줄에만 있다(구글은 구매 조회에 금액을 주지 않는다)
 class IapHistoryItem {
-  const IapHistoryItem({required this.route, required this.productId, required this.kind, required this.state, required this.purchasedAt, this.revokedAt, this.units = 0, this.target = '', this.currency, this.priceMilli});
+  const IapHistoryItem({required this.route, required this.productId, required this.kind, required this.state, required this.purchasedAt, this.revokedAt, this.refundMilliPercent, this.units = 0, this.unitsKept, this.target = '', this.currency, this.priceMilli});
 
   /// apple, google
   final String route, productId;
@@ -102,7 +102,13 @@ class IapHistoryItem {
   final String state;
   final DateTime purchasedAt;
   final DateTime? revokedAt;
+
+  /// 일부만 환불됐을 때 돌려준 비율(1000분의 1퍼센트, 40% = 40000). 없으면 전액 환불이거나 환불이 아니다
+  final int? refundMilliPercent;
   final int units;
+
+  /// 일부만 환불된 한 번 사는 상품에 남은 수량
+  final int? unitsKept;
   final String target;
   final String? currency;
 
@@ -120,7 +126,9 @@ class IapHistoryItem {
       state: '${j['state'] ?? ''}',
       purchasedAt: at,
       revokedAt: DateTime.tryParse('${j['revokedAt']}'),
+      refundMilliPercent: (j['refundMilliPercent'] as num?)?.toInt(),
       units: (j['units'] as num?)?.toInt() ?? 0,
+      unitsKept: (j['unitsKept'] as num?)?.toInt(),
       target: '${j['target'] ?? ''}',
       currency: j['currency'] as String?,
       priceMilli: (j['priceMilli'] as num?)?.toInt(),
@@ -128,6 +136,8 @@ class IapHistoryItem {
   }
 
   bool get refunded => state == 'revoked';
+
+  bool get partiallyRefunded => refunded && refundMilliPercent != null;
 
   /// 금액: 서버가 가진 값을 통화 코드와 함께 그대로(환율·세금 계산을 하지 않는다). 없으면 null
   String? get price {

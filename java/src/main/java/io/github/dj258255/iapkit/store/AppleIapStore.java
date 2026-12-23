@@ -182,6 +182,10 @@ public class AppleIapStore implements IapStore, IapNoticeParser, IapNoticeHistor
         // 그 밖의 상품(구독 등)은 본인이 산 것이 아니면 지급하지 않는다. 원문 문자열로 본다(라이브러리가 모르는 새 값도 막히게)
         if (!"Consumable".equals(t.getRawType()) && !owned(t.getRawInAppOwnershipType())) p.state = State.INACTIVE;
         if (t.getRevocationDate() != null && t.getRevocationDate() != 0) p.state = State.REVOKED;
+        // 부분 환불의 비율. 범위를 벗어난 값이나 비율 없는 부분 환불은 전액 환불로 둔다(Go판과 같다)
+        Integer percent = t.getRevocationPercentage();
+        if (p.state == State.REVOKED && "REFUND_PRORATED".equals(t.getRawRevocationType()) && percent != null && percent > 0 && percent < 100_000)
+            p.refundMilliPercent = percent;
         p.acknowledged = true;
         p.transactionId = nz(t.getTransactionId());
         p.originalTransactionId = nz(t.getOriginalTransactionId());

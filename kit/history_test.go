@@ -82,7 +82,7 @@ func TestIAPPurchaseHistory(t *testing.T) {
 		t.Fatalf("다른 계정에 내역이 보임: %v", got)
 	}
 	// 환불된 줄은 지워지지 않고 환불됨으로 보인다
-	if _, err := iapRevokePurchase(e.ctx, e.db, iap.RouteGoogle, oneTimeID, time.Now().UTC()); err != nil {
+	if _, err := iapRevokePurchase(e.ctx, e.db, iap.RouteGoogle, oneTimeID, time.Now().UTC(), 0); err != nil {
 		t.Fatal(err)
 	}
 	got = e.purchases(token)

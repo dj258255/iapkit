@@ -52,6 +52,22 @@ class AppleOwnershipTest {
         assertEquals(State.REVOKED, AppleIapStore.fromApple(t).state);
     }
 
+    /** 부분 환불의 비율. 전액, 가족 공유 해제, 범위 밖 값, 환불이 아닌 거래는 0이다(Go판 TestAppleProratedRefund) */
+    @Test
+    void proratedRefundPercentage() {
+        Object[][] cases = {{"REFUND_PRORATED", 40_000, true, 40_000}, {"REFUND_PRORATED", 100_000, true, 0}, {"REFUND_PRORATED", 0, true, 0}, {"REFUND_PRORATED", -1, true, 0},
+                {"REFUND_PRORATED", null, true, 0}, {"REFUND_FULL", 50_000, true, 0}, {"FAMILY_REVOKE", 50_000, true, 0}, {null, null, true, 0}, {"REFUND_PRORATED", 40_000, false, 0}};
+        for (Object[] c : cases) {
+            JWSTransactionDecodedPayload t = txn("Consumable", "PURCHASED");
+            if ((boolean) c[2]) t.setRevocationDate(1_700_000_000_000L);
+            t.setRawRevocationType((String) c[0]);
+            t.setRevocationPercentage((Integer) c[1]);
+            Purchase p = AppleIapStore.fromApple(t);
+            assertEquals(c[3], p.refundMilliPercent, java.util.Arrays.toString(c));
+            assertEquals(c[3], p.copy().refundMilliPercent);
+        }
+    }
+
     @Test
     void subscriptionStatusDoesNotOverrideOwnership() {
         // 구독 상태 조회(Status)가 활성이어도 가족 공유로 받은 구독은 권한이 없다

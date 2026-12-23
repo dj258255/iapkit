@@ -941,7 +941,7 @@ func TestIAPOverCapRefund(t *testing.T) {
 		t.Fatalf("다시 제출: %d %v %v", code, body, e.google.Refunded)
 	}
 	// 앞선 거래가 환불돼도 넘은 거래에 칸을 주지 않는다(이미 환불을 요청했다)
-	if _, err := iapRevokePurchase(e.ctx, e.db, iap.RouteGoogle, first, time.Now()); err != nil {
+	if _, err := iapRevokePurchase(e.ctx, e.db, iap.RouteGoogle, first, time.Now(), 0); err != nil {
 		t.Fatal(err)
 	}
 	if code, body = e.submit(token, "google", e.oneTime, second, false); unitsIn(body, 2026) != 0 || body["overCap"] != true {

@@ -531,8 +531,8 @@ func (s *Kit) iapLedgerTx(ctx context.Context, route, txn string, fn func(tx pgx
 
 // iapLedgerSource는 장부가 읽는 거래다: 원장과 탈퇴 보관 테이블. 보관 테이블로 옮기는 일은 한 문장이라 한 스냅샷에서 두 번 보이지 않는다.
 // id는 같은 시퀀스에서 나와 두 테이블을 합쳐도 겹치지 않는다(옮길 때 id를 그대로 가져간다).
-const iapLedgerSource = `(SELECT id, route, transaction_id, product_id, kind, env, state, country, currency, price_milli, purchased_at, revoked_at, created_at, updated_at FROM iap_purchases
-	UNION ALL SELECT id, route, transaction_id, product_id, kind, env, state, country, currency, price_milli, purchased_at, revoked_at, created_at, updated_at FROM iap_withdrawn_purchases)`
+const iapLedgerSource = `(SELECT id, route, transaction_id, product_id, kind, env, state, country, currency, price_milli, purchased_at, revoked_at, refund_milli_percent, created_at, updated_at FROM iap_purchases
+	UNION ALL SELECT id, route, transaction_id, product_id, kind, env, state, country, currency, price_milli, purchased_at, revoked_at, refund_milli_percent, created_at, updated_at FROM iap_withdrawn_purchases)`
 
 // 장부에 적을 수 있는 거래: 운영 거래, 가격이 양수, 통화를 앎
 const iapLedgerPostable = `src.env = 'production' AND src.price_milli > 0 AND src.currency IS NOT NULL`
@@ -545,6 +545,7 @@ type iapLedgerRow struct {
 	Price                                int64
 	PurchasedAt                          time.Time
 	RevokedAt                            *time.Time
+	Partial                              int // 일부만 환불된 비율(1000분의 1퍼센트). 0이면 전액 환불이거나 환불이 아니다
 }
 
 func iapScanLedgerRows(rows pgx.Rows) ([]iapLedgerRow, error) {
@@ -553,7 +554,7 @@ func iapScanLedgerRows(rows pgx.Rows) ([]iapLedgerRow, error) {
 	for rows.Next() {
 		var r iapLedgerRow
 		var country *string
-		if err := rows.Scan(&r.ID, &r.Route, &r.TxnID, &r.ProductID, &r.Kind, &r.State, &country, &r.Currency, &r.Price, &r.PurchasedAt, &r.RevokedAt); err != nil {
+		if err := rows.Scan(&r.ID, &r.Route, &r.TxnID, &r.ProductID, &r.Kind, &r.State, &country, &r.Currency, &r.Price, &r.PurchasedAt, &r.RevokedAt, &r.Partial); err != nil {
 			return nil, err
 		}
 		if country != nil {
@@ -564,7 +565,7 @@ func iapScanLedgerRows(rows pgx.Rows) ([]iapLedgerRow, error) {
 	return out, rows.Err()
 }
 
-const iapLedgerRowCols = `src.id, src.route, src.transaction_id, src.product_id, src.kind, src.state, src.country, src.currency, src.price_milli, src.purchased_at, src.revoked_at`
+const iapLedgerRowCols = `src.id, src.route, src.transaction_id, src.product_id, src.kind, src.state, src.country, src.currency, src.price_milli, src.purchased_at, src.revoked_at, coalesce(src.refund_milli_percent, 0)`
 
 // iapLedgerReread는 잠근 뒤 거래를 다시 읽는다(고른 뒤 환불되거나 되돌려졌을 수 있다).
 func iapLedgerReread(ctx context.Context, q dbtx, route, txn string) (iapLedgerRow, bool, error) {
@@ -700,6 +701,53 @@ func refundLines(bal map[string]int64) []iapJournalLine {
 	return lines
 }
 
+// iapPartialMemo는 부분 환불 분개의 메모다. 비율이 달라졌는지도 이 글자로 본다(iapStaleRefund). 전액이면 빈 값이다
+func iapPartialMemo(milliPercent int) string {
+	if milliPercent <= 0 {
+		return ""
+	}
+	return fmt.Sprintf("partial refund %d/100000", milliPercent)
+}
+
+// iapStaleRefund는 되돌려야 할 환불 분개가 있는 거래의 조건이다: 거래가 다시 paid이거나, 애플의 환불 비율이 분개에 적은 것과 다르다
+const iapStaleRefund = `((src.state = 'paid' OR (src.state = 'revoked' AND src.route = 'apple')) AND EXISTS (SELECT 1 FROM iap_journal r
+	WHERE r.route = src.route AND r.transaction_id = src.transaction_id AND r.kind = 'refund'
+		AND NOT EXISTS (SELECT 1 FROM iap_journal v WHERE v.reverses_id = r.id)
+		AND (src.state = 'paid' OR coalesce(r.memo, '') <> coalesce('partial refund ' || src.refund_milli_percent || '/100000', ''))))`
+
+// iapRefundPart는 금액 가운데 환불된 비율의 몫이다. 통화의 최소 단위로 반올림한다. 가격 상한(1e15)에 비율을 곱하면 int64를 넘어 나눠 곱한다
+func iapRefundPart(amount int64, milliPercent int, currency string) int64 {
+	unit := iapCurrencyUnit(currency)
+	units, p := amount/unit, int64(milliPercent)
+	return min((units/100000*p+(units%100000*p+50000)/100000)*unit, amount)
+}
+
+// partialRefundLines는 일부만 환불된 거래의 환불 줄이다. 계정마다 잔액의 그 비율만 되돌린다(Stripe의 부분 환불과 같다:
+// 이미 인식한 매출과 남은 선수수익을 같은 비율로 줄인다). 반올림에서 남는 끝수는 store_receivable이 받아 합이 0이다.
+// closing(구독)이면 환불과 함께 서비스가 끝난 것이므로, 돌려주지 않은 선수수익을 같은 분개에서 매출로 옮긴다. 환불이 되돌려지면 함께 되돌아간다.
+// 스토어는 비율만 주고 금액을 주지 않는다. 그래서 추정값이고 정산 보고서가 기준이다
+func partialRefundLines(bal map[string]int64, milliPercent int, currency string, closing bool) []iapJournalLine {
+	part := map[string]int64{"store_receivable": 0}
+	var sum int64
+	for a, b := range bal {
+		if a == "store_receivable" {
+			continue
+		}
+		v := iapRefundPart(max(b, -b), milliPercent, currency)
+		if b < 0 {
+			v = -v
+		}
+		part[a] = v
+		sum += v
+	}
+	part["store_receivable"] = -sum
+	lines := refundLines(part)
+	if rest := part["deferred_revenue"] - bal["deferred_revenue"]; closing && rest > 0 {
+		lines = append(lines, iapJournalLine{Account: "deferred_revenue", Debit: rest}, iapJournalLine{Account: "revenue", Credit: rest})
+	}
+	return lines
+}
+
 // iapLedgerFillResult는 채우기 한 번의 결과다.
 type iapLedgerFillResult struct {
 	Purchases, Fees, Refunds, Reversals int
@@ -712,7 +760,7 @@ func (r iapLedgerFillResult) posted() int {
 }
 
 // iapLedgerFill은 원장에 있는데 장부에 없는 분개를 채운다. 다시 돌려도 안전하다(이미 적힌 사건은 건너뛴다).
-// 순서: 구매 → 수수료 → 환불 → 환불 되돌림(앞 분개가 있어야 뒤 분개의 잔액을 안다). 끝난 달의 수익 인식은 iapLedgerRecognize가 따로 하고,
+// 순서: 구매 → 수수료 → 환불 되돌림 → 환불(앞 분개가 있어야 뒤 분개의 잔액을 안다. 환불 비율이 바뀐 거래는 되돌린 뒤 같은 바퀴에 다시 적는다). 끝난 달의 수익 인식은 iapLedgerRecognize가 따로 하고,
 // 환불 단계는 환불 분개 직전에 그 거래의 인식(환불 시각 전에 끝난 달까지)을 같은 트랜잭션에서 먼저 적는다. 한 쪽은 iapLedgerBatch줄이고
 // ctx가 끝날 때까지 다음 쪽으로 넘어간다(번호 순 keyset이라 실패하는 줄이 앞을 막지 않는다). 남은 것은 다음 바퀴에 한다.
 // 줄 하나의 실패는 세고 넘어간다. 돌려주는 오류는 첫 실패다. 수수료 단계도 처음부터 끝까지 본다(마감 전 따라잡기와 시험이 쓴다).
@@ -806,6 +854,35 @@ func (s *Kit) iapLedgerFillFrom(ctx context.Context, feeFrom int64, feeMax int) 
 			off:  len(cfg.fees) == 0,
 			from: feeFrom, max: feeMax, next: &feeNext, done: &feeDone,
 		},
+		{ // 환불이 되돌려진 거래(애플): 되돌려지지 않은 환불 분개가 있는데 거래는 paid. 환불 비율이 달라진 거래도 되돌린다(바로 아래 환불 단계가 새 비율로 다시 적는다)
+			where: iapStaleRefund,
+			post: func(r iapLedgerRow) (bool, error) {
+				return s.iapLedgerTx(ctx, r.Route, r.TxnID, func(tx pgx.Tx) (bool, error) {
+					cur, ok, err := iapLedgerReread(ctx, tx, r.Route, r.TxnID)
+					if err != nil || !ok {
+						return false, err
+					}
+					_, open, err := iapTxnRefunds(ctx, tx, r.Route, r.TxnID)
+					if err != nil || open == 0 {
+						return false, err
+					}
+					memo := "refund reversed at store"
+					if cur.State != "paid" {
+						var was string
+						if err = tx.QueryRow(ctx, "SELECT coalesce(memo, '') FROM iap_journal WHERE id=$1", open).Scan(&was); err != nil {
+							return false, err
+						}
+						if cur.Route != "apple" || cur.State != "revoked" || was == iapPartialMemo(cur.Partial) {
+							return false, nil
+						}
+						memo = "refund percentage changed at store"
+					}
+					_, posted, err := s.iapReverseJournal(ctx, tx, open, now, memo, "")
+					return posted, err
+				})
+			},
+			n: &res.Reversals,
+		},
 		{ // 환불됐는데 되돌려지지 않은 환불 분개가 없는 거래
 			where: `src.state = 'revoked'
 				AND EXISTS (SELECT 1 FROM iap_journal j WHERE j.event_key = 'purchase:' || src.route || ':' || src.transaction_id)
@@ -835,13 +912,17 @@ func (s *Kit) iapLedgerFillFrom(ctx context.Context, feeFrom int64, feeMax int) 
 						at = *cur.RevokedAt
 					}
 					lines := refundLines(bal)
+					memo := ""
+					if cur.Partial > 0 {
+						lines, memo = partialRefundLines(bal, cur.Partial, cur.Currency, cur.Kind == "subscription"), iapPartialMemo(cur.Partial)
+					}
 					if len(lines) == 0 {
 						return false, nil
 					}
 					_, posted, err := s.iapInsertJournal(ctx, tx, iapJournalEntry{
 						Key: fmt.Sprintf("refund:%s:%s:%d", r.Route, r.TxnID, count+1), Kind: "refund",
 						Route: r.Route, TransactionID: r.TxnID, ProductID: cur.ProductID, PurchaseKind: cur.Kind,
-						Country: cur.Country, Currency: cur.Currency, OccurredAt: at, Lines: lines,
+						Country: cur.Country, Currency: cur.Currency, OccurredAt: at, Memo: memo, Lines: lines,
 					})
 					if posted && err == nil {
 						res.Recognitions += recognized // 커밋이 실패하면 함께 되돌려지지만 수는 세어진다(로그용 수라 괜찮다)
@@ -850,26 +931,6 @@ func (s *Kit) iapLedgerFillFrom(ctx context.Context, feeFrom int64, feeMax int) 
 				})
 			},
 			n: &res.Refunds,
-		},
-		{ // 환불이 되돌려진 거래(애플): 되돌려지지 않은 환불 분개가 있는데 거래는 paid
-			where: `src.state = 'paid'
-				AND EXISTS (SELECT 1 FROM iap_journal r WHERE r.route = src.route AND r.transaction_id = src.transaction_id AND r.kind = 'refund'
-					AND NOT EXISTS (SELECT 1 FROM iap_journal v WHERE v.reverses_id = r.id))`,
-			post: func(r iapLedgerRow) (bool, error) {
-				return s.iapLedgerTx(ctx, r.Route, r.TxnID, func(tx pgx.Tx) (bool, error) {
-					cur, ok, err := iapLedgerReread(ctx, tx, r.Route, r.TxnID)
-					if err != nil || !ok || cur.State != "paid" {
-						return false, err
-					}
-					_, open, err := iapTxnRefunds(ctx, tx, r.Route, r.TxnID)
-					if err != nil || open == 0 {
-						return false, err
-					}
-					_, posted, err := s.iapReverseJournal(ctx, tx, open, now, "refund reversed at store", "")
-					return posted, err
-				})
-			},
-			n: &res.Reversals,
 		},
 	}
 	for _, st := range steps {
@@ -1056,7 +1117,7 @@ func (s *Kit) iapLedgerCheck(ctx context.Context) (iapLedgerHealth, error) {
 			count(*) FILTER (WHERE `+iapLedgerPostable+` AND NOT `+hasPurchase+` AND src.created_at < $1)::int,
 			count(*) FILTER (WHERE `+iapLedgerPostable+` AND src.state = 'revoked' AND `+hasPurchase+` AND NOT `+openRefund+`)::int,
 			count(*) FILTER (WHERE `+iapLedgerPostable+` AND src.state = 'revoked' AND `+hasPurchase+` AND NOT `+openRefund+` AND src.updated_at < $1)::int,
-			count(*) FILTER (WHERE `+iapLedgerPostable+` AND src.state = 'paid' AND `+openRefund+`)::int,
+			count(*) FILTER (WHERE `+iapLedgerPostable+` AND `+iapStaleRefund+`)::int,
 			count(*) FILTER (WHERE src.env = 'production' AND src.price_milli = 0)::int,
 			count(*) FILTER (WHERE src.env = 'production' AND (src.price_milli IS NULL OR (src.price_milli > 0 AND src.currency IS NULL)))::int,
 			(SELECT count(*) FROM (SELECT l.journal_id FROM iap_journal_lines l GROUP BY l.journal_id HAVING sum(l.debit_milli) <> sum(l.credit_milli)) u)::int,

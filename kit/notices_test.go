@@ -336,7 +336,7 @@ func TestIAPNoticeKeptOnDeleteAndOwnerless(t *testing.T) {
 	if err := e.db.QueryRow(e.ctx, "SELECT count(*) FROM iap_notices").Scan(&before); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := iapRevokePurchase(e.ctx, e.db, iap.RouteGoogle, tok, time.Now().UTC()); err != nil || !changed {
+	if changed, err := iapRevokePurchase(e.ctx, e.db, iap.RouteGoogle, tok, time.Now().UTC(), 0); err != nil || !changed {
 		t.Fatalf("주인 없는 거래 환불: %v %v", changed, err)
 	}
 	var withKey int

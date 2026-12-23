@@ -96,6 +96,32 @@ func TestAppleRevoked(t *testing.T) {
 	}
 }
 
+// 부분 환불: 비율을 읽는다. 전액·가족 공유 해제·범위 밖 값은 0(전액)이다. 환불이 아니면 읽지 않는다
+func TestAppleProratedRefund(t *testing.T) {
+	for _, c := range []struct {
+		kind    api.RevocationType
+		percent int32
+		date    int64
+		want    int
+	}{
+		{api.REFUND_PRORATED, 40_000, 1_800_000_000_000, 40_000},
+		{api.REFUND_PRORATED, 15, 1_800_000_000_000, 15},
+		{api.REFUND_PRORATED, 100_000, 1_800_000_000_000, 0},
+		{api.REFUND_PRORATED, 0, 1_800_000_000_000, 0},
+		{api.REFUND_PRORATED, -1, 1_800_000_000_000, 0},
+		{api.REFUND_FULL, 100_000, 1_800_000_000_000, 0},
+		{api.FAMILY_REVOKE, 50_000, 1_800_000_000_000, 0},
+		{"", 0, 1_800_000_000_000, 0},
+		{api.REFUND_PRORATED, 40_000, 0, 0},
+	} {
+		a := &Apple{api: fakeAppleAPI{tx: &api.JWSTransaction{TransactionID: "1", RevocationDate: c.date, RevocationType: c.kind, RevocationPercentage: c.percent}}}
+		p, err := a.Lookup(context.Background(), Ref{ID: "1"})
+		if err != nil || p.RefundMilliPercent != c.want || (p.State == StateRevoked) != (c.date != 0) {
+			t.Errorf("%+v: %d %s %v", c, p.RefundMilliPercent, p.State, err)
+		}
+	}
+}
+
 // 본인이 사지 않은 거래(가족 공유, 모르는 소유 유형)는 유효해 보여도 권한이 없는 상태로 돌려준다(이슈 #36, #42)
 func TestAppleOwnershipType(t *testing.T) {
 	ctx := context.Background()

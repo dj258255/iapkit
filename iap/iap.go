@@ -70,6 +70,8 @@ type Purchase struct {
 	ServicePeriodStart time.Time
 	ServicePeriodEnd   time.Time
 	RevokedAt          time.Time // 환불·취소된 시각. 애플만 준다
+	// 일부만 환불됐을 때 돌려준 비율. 1000분의 1퍼센트 단위(40% = 40000), 1~99999. 0이면 환불이 아니거나 전액 환불이다. 애플만 준다
+	RefundMilliPercent int
 	GraceUntil         time.Time // 결제 실패 유예가 끝나는 시각. 유예 중이 아니면 zero. Subscription으로 물었을 때만 채워진다
 	AutoRenew          bool      // 자동 갱신이 켜져 있는가. false면 해지 예약. Subscription으로 물었을 때만 믿는다
 	Acknowledged       bool      // 스토어에 확인(acknowledge)이 이미 된 거래인가. 애플은 확인이 없어 항상 true

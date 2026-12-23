@@ -717,6 +717,32 @@ func (s *Kit) reconApple(ctx context.Context, q dbtx, act reconActive, lines []i
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
+	// 위에서는 환불을 모두 전액으로 뺐다. 일부만 환불된 거래는 돌려주지 않은 금액을 다시 더한다(건수는 보고서처럼 환불 1건이다)
+	partial, err := q.Query(ctx, `SELECT product_id, coalesce(country, ''), currency, price_milli, refund_milli_percent
+		FROM (SELECT route, env, product_id, country, currency, price_milli, state, revoked_at, refund_milli_percent FROM iap_purchases
+			UNION ALL SELECT route, env, product_id, country, currency, price_milli, state, revoked_at, refund_milli_percent FROM iap_withdrawn_purchases) src
+		WHERE route = 'apple' AND env = 'production' AND price_milli > 0 AND currency IS NOT NULL
+			AND state = 'revoked' AND revoked_at >= $1 AND revoked_at < $2 AND refund_milli_percent IS NOT NULL`, act.start, act.end)
+	if err != nil {
+		return nil, err
+	}
+	for partial.Next() {
+		var prod, country, cur string
+		var price int64
+		var percent int
+		if err = partial.Scan(&prod, &country, &cur, &price, &percent); err != nil {
+			partial.Close()
+			return nil, err
+		}
+		k := prod + "|" + country + "|" + cur
+		v := ledger[k]
+		v.amount += price - iapRefundPart(price, percent, cur)
+		ledger[k] = v
+	}
+	partial.Close()
+	if err = partial.Err(); err != nil {
+		return nil, err
+	}
 	now := s.ledgerNow()
 	var items []iapReconItem
 	for _, k := range keys {

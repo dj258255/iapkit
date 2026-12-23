@@ -405,6 +405,16 @@ class IapRecon {
                 + " GROUP BY 1, 2, 3 ORDER BY 1, 2, 3",
                 rs -> { ledger.put(rs.getString(1) + "|" + rs.getString(2) + "|" + rs.getString(3), new long[] {rs.getLong(4), rs.getLong(5)}); },
                 s, e, s, e, s, e, s, e, s, e, s, e);
+        // 위에서는 환불을 모두 전액으로 뺐다. 일부만 환불된 거래는 돌려주지 않은 금액을 다시 더한다(건수는 보고서처럼 환불 1건이다)
+        books.sql.each("SELECT product_id, coalesce(country, ''), currency, price_milli, refund_milli_percent"
+                + " FROM (SELECT route, env, product_id, country, currency, price_milli, state, revoked_at, refund_milli_percent FROM iap_purchases"
+                + " UNION ALL SELECT route, env, product_id, country, currency, price_milli, state, revoked_at, refund_milli_percent FROM iap_withdrawn_purchases) src"
+                + " WHERE route = 'apple' AND env = 'production' AND price_milli > 0 AND currency IS NOT NULL"
+                + " AND state = 'revoked' AND revoked_at >= ? AND revoked_at < ? AND refund_milli_percent IS NOT NULL", rs -> {
+            long[] l = ledger.get(rs.getString(1) + "|" + rs.getString(2) + "|" + rs.getString(3));
+            long price = rs.getLong(4);
+            if (l != null) l[1] = Math.addExact(l[1], price - IapJournal.refundPart(price, rs.getInt(5), rs.getString(3)));
+        }, s, e);
         Instant now = books.now();
         List<Item> items = new ArrayList<>();
         groups.forEach((k, g) -> {
