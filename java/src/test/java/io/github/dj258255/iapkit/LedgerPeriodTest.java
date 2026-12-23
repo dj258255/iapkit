@@ -282,4 +282,23 @@ class LedgerPeriodTest extends LedgerTestBase {
         jdbc.queryForObject(purge, Long.class);
         assertEquals("", jdbc.queryForObject(left, String.class));
     }
+
+    /** 다음에 닫을 달과 그 달까지 빠진 분개 수(Go판 TestLedgerPeriodsCloseCheck) */
+    @Test
+    void periodsCloseCheck() throws Exception {
+        at("2031-06-15 12:00");
+        buy("cc-1", "2031-03-10 10:00").product().productId("ledger.item").save();
+        fill();
+        buy("cc-2", "2031-03-20 10:00").product().productId("ledger.item").save(); // 아직 안 적힘
+        buy("cc-3", "2031-05-20 10:00").product().productId("ledger.item").save(); // 닫을 달(3월) 뒤라 세지 않는다
+        var cc = (Map<String, Object>) admin("GET", "/admin/iap/ledger/periods", "", null).body().get("closeCheck");
+        assertEquals("2031-03 true", cc.get("period") + " " + cc.get("ended"));
+        var missing = (Map<String, Object>) cc.get("missing");
+        assertEquals("1 0", missing.get("purchases") + " " + missing.get("refunds"));
+        fill();
+        Resp r = post("/admin/iap/ledger/periods/2031-03/close", "ops-a", null);
+        assertEquals(200, r.status(), String.valueOf(r.body()));
+        cc = (Map<String, Object>) admin("GET", "/admin/iap/ledger/periods", "", null).body().get("closeCheck");
+        assertTrue(List.of("2031-04", "2031-05").contains(cc.get("period")), cc.toString());
+    }
 }

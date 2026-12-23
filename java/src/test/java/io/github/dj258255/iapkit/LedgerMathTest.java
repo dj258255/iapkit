@@ -242,4 +242,27 @@ class LedgerMathTest {
             }
         }
     }
+
+    private static java.time.ZonedDateTime tenOclock(String date) {
+        return date == null ? null : java.time.LocalDate.parse(date).atTime(10, 0).atZone(java.time.ZoneOffset.UTC);
+    }
+
+    private static void assertEnd(String route, String start, String first, int months, String want) {
+        assertEquals(tenOclock(want), IapLedgerConfig.calendarEnd(route, tenOclock(start), tenOclock(first), months), route + " " + start + " " + first);
+    }
+
+    /** 달력 계산: 애플은 첫 거래의 날로 돌아가고, 구글은 줄어든 날에 머문다(Go판 TestLedgerCalendarEndByStore) */
+    @Test
+    void calendarEndByStore() {
+        assertEnd("apple", "2031-02-28", "2031-01-31", 1, "2031-03-31");
+        assertEnd("google", "2031-02-28", "2031-01-31", 1, "2031-03-28");
+        assertEnd("apple", "2031-02-28", null, 1, "2031-03-28");
+        assertEnd("apple", "2031-04-30", "2031-01-31", 1, "2031-05-31");
+        assertEnd("apple", "2031-03-31", "2031-01-31", 1, "2031-04-30");
+        assertEnd("apple", "2031-02-28", "2031-01-30", 1, "2031-03-30");
+        assertEnd("apple", "2032-02-29", "2032-01-31", 1, "2032-03-31");
+        assertEnd("apple", "2031-02-15", "2031-01-31", 1, "2031-03-15");
+        assertEnd("apple", "2031-06-30", "2031-01-15", 1, "2031-07-30");
+        assertEnd("apple", "2032-02-29", "2031-01-31", 12, "2033-02-28");
+    }
 }

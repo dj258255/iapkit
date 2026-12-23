@@ -208,4 +208,21 @@ class LedgerRecognitionTest extends LedgerTestBase {
         var y = recognition.plan(books.config, "apple", "y-1", null).entries;
         assertEquals(LocalDate.parse("2032-02-01"), y.get(y.size() - 1).month());
     }
+
+    /** 다음 거래도 스토어 만료도 없는 갱신 거래의 끝(Go판 TestLedgerCalendarEndByStore의 원장 부분) */
+    @Test
+    void renewalEndByStoreFromLedger() throws Exception {
+        at("2031-06-15 12:00");
+        plan("ledger.monthly", "month");
+        jdbc.update("INSERT INTO iap_products(route, product_id, kind, entitlement, units) VALUES('google', 'ledger.monthly', 'subscription', 'plus', NULL) ON CONFLICT DO NOTHING");
+        jdbc.update("INSERT INTO iap_plans(route, product_id, plan_id, period) VALUES('google', 'ledger.monthly', '', 'month') ON CONFLICT DO NOTHING");
+        for (String route : java.util.List.of("apple", "google")) {
+            buy(route + "-c1", "2031-01-31 10:00").route(route).original(route + "-c").save();
+            buy(route + "-c2", "2031-02-28 10:00").route(route).original(route + "-c").save();
+        }
+        for (var want : java.util.Map.of("apple", "2031-03-31", "google", "2031-03-28").entrySet()) {
+            IapRecognition.Span sp = recognition.servicePeriod(want.getKey(), want.getKey() + "-c2");
+            assertEquals("plan " + want.getValue(), sp.source() + " " + sp.end().atZone(java.time.ZoneId.of("Asia/Seoul")).toLocalDate(), want.getKey());
+        }
+    }
 }
