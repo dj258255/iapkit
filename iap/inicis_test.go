@@ -198,6 +198,10 @@ func TestInicisConfirmDomainAllowList(t *testing.T) {
 		"idc mismatch": func(m map[string]string) { m["idc_name"] = "ks" },
 		"port":         func(m map[string]string) { m["authUrl"] = "https://stgstdpay.inicis.com:8443/api/payAuth" },
 		"empty":        func(m map[string]string) { delete(m, "authUrl") },
+		"other path":   func(m map[string]string) { m["authUrl"] = "https://stgstdpay.inicis.com/stdjs/INIStdPay.js" },
+		"dot path":     func(m map[string]string) { m["authUrl"] = "https://stgstdpay.inicis.com/api/x/../payAuth" },
+		"query":        func(m map[string]string) { m["authUrl"] = "https://stgstdpay.inicis.com/api/payAuth?price=1" },
+		"fragment":     func(m map[string]string) { m["authUrl"] = "https://stgstdpay.inicis.com/api/payAuth#x" },
 	} {
 		p := map[string]string{}
 		for k, v := range base {
@@ -213,7 +217,7 @@ func TestInicisConfirmDomainAllowList(t *testing.T) {
 	// 운영 설정은 운영 센터만, 스테이징은 받지 않는다
 	prod := NewInicis(InicisConfig{MID: "m", SignKey: "k"})
 	for host, want := range map[string]bool{"fcstdpay.inicis.com": true, "ksstdpay.inicis.com": true, "stgstdpay.inicis.com": false} {
-		_, ok := prod.checkURL("https://"+host+"/api/payAuth", "")
+		_, ok := prod.checkURL("https://"+host+"/api/payAuth", "", inicisApprovePath)
 		if ok != want {
 			t.Fatalf("prod %s = %v", host, ok)
 		}
@@ -253,6 +257,63 @@ func TestInicisUnknownApprovalNetCancels(t *testing.T) {
 				t.Fatalf("망취소 서명 %v", nc)
 			}
 		})
+	}
+}
+
+// 이미 지급한 다른 주문의 authToken을 다시 보내도 그 결제를 망취소하지 않는다
+func TestInicisOtherOrderApprovalIsNotCanceled(t *testing.T) {
+	n, f, srv := newFakeInicis(t)
+	f.approve = func(w http.ResponseWriter, _ url.Values) {
+		io.WriteString(w, approvalJSON("o_paid_before", 4900, "Card"))
+	}
+	f.netCan = func(w http.ResponseWriter, _ url.Values) { t.Error("망취소를 불렀다") }
+	_, err := n.Confirm(context.Background(), ConfirmRequest{OrderID: "o_abc", Amount: 4900, Currency: "KRW", Params: authParams(srv)})
+	var pe *PaymentError
+	if !errors.As(err, &pe) || pe.Code != "BAD_ORDER" || len(f.forms) != 1 {
+		t.Fatalf("%v %v", err, f.paths)
+	}
+}
+
+// 답을 놓친 부분 취소를 다시 눌러도 같은 금액이 두 번 나가지 않는다. 사유의 <, >, &도 해시한 그대로 보낸다
+func TestInicisPartialCancelRetry(t *testing.T) {
+	n, f, _ := newFakeInicis(t)
+	balance, lost, cancels, sent := 4900, true, 0, ""
+	f.api = func(w http.ResponseWriter, path string, _ map[string]any, data string) {
+		switch {
+		case path == "/v2/pg/partialRefund":
+			balance -= 1000
+			cancels++
+			sent = data
+			w.WriteHeader(500)
+		case lost && cancels == 1:
+			w.WriteHeader(500)
+		default:
+			st := "APPROVAL"
+			if balance < 4900 {
+				st = "PART_CANCEL"
+			}
+			io.WriteString(w, inquiryJSON(st, 4900, balance))
+		}
+	}
+	req := CancelRequest{ProviderKey: "TID1", Amount: 1000, Reason: "A&B <환불>", Payment: Payment{Amount: 4900}}
+	if _, err := n.Cancel(context.Background(), req); !errors.Is(err, ErrPaymentUnknown) {
+		t.Fatalf("답을 놓친 취소 %v", err)
+	}
+	if !strings.Contains(sent, "A&B <환불>") {
+		t.Fatalf("보낸 data %s", sent)
+	}
+	lost = false
+	if got, err := n.Cancel(context.Background(), req); err != nil || got.Balance != 3900 || cancels != 1 {
+		t.Fatalf("다시 누름 %+v %v 취소 %d번", got, err, cancels)
+	}
+	// 키트가 그 취소를 반영한 뒤의 새 부분 취소는 나간다
+	req.Payment.Cancels = []PayCancel{{Amount: 1000}}
+	_, _ = n.Cancel(context.Background(), req)
+	if cancels != 2 {
+		t.Fatalf("새 부분 취소 %d", cancels)
+	}
+	if _, err := n.Cancel(context.Background(), CancelRequest{ProviderKey: "TID1", Amount: 5000}); !IsPaymentFinal(err) || cancels != 2 {
+		t.Fatalf("남은 것보다 많은 취소 %v", err)
 	}
 }
 

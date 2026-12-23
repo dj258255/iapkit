@@ -163,7 +163,49 @@ func (s *Stripe) Get(ctx context.Context, key string) (Payment, error) {
 	if err != nil {
 		return Payment{}, err
 	}
-	return stripeDecode(data)
+	out, err := stripeDecode(data)
+	if err != nil {
+		return Payment{}, err
+	}
+	// 펼친 환불 목록은 최근 10건뿐이다. 더 있으면 전부 읽어 다시 센다
+	var ss stripeSession
+	if err = json.Unmarshal(data, &ss); err != nil {
+		return Payment{}, fmt.Errorf("iap: stripe session: %w", err)
+	}
+	if ss.PaymentIntent != nil && ss.PaymentIntent.LatestCharge != nil {
+		if ch := ss.PaymentIntent.LatestCharge; ch.Refunds != nil && ch.Refunds.HasMore && len(out.Cancels) > 0 {
+			all, err := s.refundsOf(ctx, ch.ID)
+			if err != nil {
+				return Payment{}, err
+			}
+			out.Cancels, out.Balance, out.State = nil, out.Amount, PayPaid
+			stripeApplyRefunds(&out, all)
+		}
+	}
+	return out, nil
+}
+
+// refundsOf는 charge의 환불 전부다
+func (s *Stripe) refundsOf(ctx context.Context, charge string) ([]stripeRefund, error) {
+	var all []stripeRefund
+	for {
+		q := url.Values{"charge": {charge}, "limit": {"100"}}
+		if len(all) > 0 {
+			q.Set("starting_after", all[len(all)-1].ID)
+		}
+		data, err := s.call(ctx, http.MethodGet, "/v1/refunds?"+q.Encode(), nil, "")
+		if err != nil {
+			return nil, err
+		}
+		var page stripeRefunds
+		if err = json.Unmarshal(data, &page); err != nil {
+			return nil, fmt.Errorf("iap: stripe refunds: %w", err)
+		}
+		all = append(all, page.Data...)
+		if !page.HasMore || len(page.Data) == 0 {
+			return all, nil
+		}
+	}
 }
 
 // Cancel은 PaymentIntent를 환불한다(금액 0이면 남은 전액). 사유는 metadata에 둔다(Stripe reason은 정해진 세 값뿐이다)
@@ -263,6 +305,19 @@ func (s *Stripe) call(ctx context.Context, method, path string, form url.Values,
 	return nil, &PaymentError{Status: res.StatusCode, Code: code, Message: e.Error.Message, Final: true}
 }
 
+type stripeRefund struct {
+	ID       string            `json:"id"`
+	Amount   int64             `json:"amount"`
+	Status   string            `json:"status"`
+	Created  int64             `json:"created"`
+	Metadata map[string]string `json:"metadata"`
+}
+
+type stripeRefunds struct {
+	Data    []stripeRefund `json:"data"`
+	HasMore bool           `json:"has_more"`
+}
+
 type stripeSession struct {
 	ID                string            `json:"id"`
 	Mode              string            `json:"mode"`
@@ -284,17 +339,10 @@ type stripeSession struct {
 		Status             string   `json:"status"`
 		PaymentMethodTypes []string `json:"payment_method_types"`
 		LatestCharge       *struct {
-			Created  int64 `json:"created"`
-			Disputed bool  `json:"disputed"`
-			Refunds  *struct {
-				Data []struct {
-					ID       string            `json:"id"`
-					Amount   int64             `json:"amount"`
-					Status   string            `json:"status"`
-					Created  int64             `json:"created"`
-					Metadata map[string]string `json:"metadata"`
-				} `json:"data"`
-			} `json:"refunds"`
+			ID       string         `json:"id"`
+			Created  int64          `json:"created"`
+			Disputed bool           `json:"disputed"`
+			Refunds  *stripeRefunds `json:"refunds"`
 		} `json:"latest_charge"`
 		LastPaymentError *struct {
 			Code        string `json:"code"`
@@ -337,22 +385,27 @@ func stripeDecode(raw []byte) (Payment, error) {
 		if ch := pi.LatestCharge; ch != nil && out.State == PayPaid {
 			out.ApprovedAt = time.Unix(ch.Created, 0)
 			if ch.Refunds != nil {
-				for _, r := range ch.Refunds.Data {
-					if r.Status != "succeeded" {
-						continue // 처리 중·실패한 환불은 세지 않는다
-					}
-					out.Cancels = append(out.Cancels, PayCancel{Key: r.ID, Amount: r.Amount, Reason: r.Metadata["reason"], At: time.Unix(r.Created, 0)})
-					out.Balance -= r.Amount
-				}
-			}
-			if out.Balance <= 0 {
-				out.Balance, out.State = 0, PayCanceled
-			} else if out.Balance < out.Amount {
-				out.State = PayPartialCanceled
+				stripeApplyRefunds(&out, ch.Refunds.Data)
 			}
 		}
 	}
 	return out, nil
+}
+
+// stripeApplyRefunds는 끝난 환불을 취소 기록으로 얹고 남은 금액과 상태를 정한다
+func stripeApplyRefunds(out *Payment, refunds []stripeRefund) {
+	for _, r := range refunds {
+		if r.Status != "succeeded" {
+			continue // 처리 중·실패한 환불은 세지 않는다
+		}
+		out.Cancels = append(out.Cancels, PayCancel{Key: r.ID, Amount: r.Amount, Reason: r.Metadata["reason"], At: time.Unix(r.Created, 0)})
+		out.Balance -= r.Amount
+	}
+	if out.Balance <= 0 {
+		out.Balance, out.State = 0, PayCanceled
+	} else if out.Balance < out.Amount {
+		out.State = PayPartialCanceled
+	}
 }
 
 // stripeRefID는 ID 글자이거나 펼친 객체({"id": …})인 칸에서 ID를 꺼낸다

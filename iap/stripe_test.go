@@ -206,6 +206,25 @@ func TestStripeCancelAndPaymentIntentLookup(t *testing.T) {
 	}
 }
 
+// 펼친 환불은 최근 10건뿐이다. 더 있으면 전부 읽는다
+func TestStripeManyRefunds(t *testing.T) {
+	s, _ := newFakeStripe(t, time.Now(), func(r *http.Request, _ url.Values) (int, string) {
+		if r.URL.Path == "/v1/refunds" {
+			if r.URL.Query().Get("charge") != "ch_1" {
+				t.Errorf("환불 목록 %s", r.URL.RawQuery)
+			}
+			if r.URL.Query().Get("starting_after") == "" {
+				return 200, `{"has_more":true,"data":[{"id":"re_2","amount":100,"status":"succeeded","created":2}]}`
+			}
+			return 200, `{"has_more":false,"data":[{"id":"re_1","amount":950,"status":"succeeded","created":1}]}`
+		}
+		return 200, strings.Replace(stripePaid, `"refunds":{"data":[]}`, `"refunds":{"has_more":true,"data":[{"id":"re_2","amount":100,"status":"succeeded","created":2}]}`, 1)
+	})
+	if p, err := s.Get(context.Background(), "cs_test_1"); err != nil || p.State != PayCanceled || p.Balance != 0 || len(p.Cancels) != 2 {
+		t.Fatalf("%+v %v", p, err)
+	}
+}
+
 func stripeSign(secret string, ts int64, body []byte) string {
 	m := hmac.New(sha256.New, []byte(secret))
 	m.Write([]byte(strconv.FormatInt(ts, 10) + "."))

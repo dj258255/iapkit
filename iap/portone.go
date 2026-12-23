@@ -40,8 +40,9 @@ type PortOneConfig struct {
 }
 
 type PortOne struct {
-	c    PortOneConfig
-	keys [][]byte
+	c         PortOneConfig
+	keys      [][]byte
+	badSecret bool // 풀지 못한 웹훅 시크릿이 있다
 }
 
 func NewPortOne(c PortOneConfig) *PortOne {
@@ -64,6 +65,8 @@ func NewPortOne(c PortOneConfig) *PortOne {
 		}
 		if k, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(s, "whsec_")); err == nil {
 			p.keys = append(p.keys, k)
+		} else {
+			p.badSecret = true
 		}
 	}
 	return p
@@ -139,7 +142,8 @@ func (p *PortOne) GetByOrder(ctx context.Context, orderID string) (Payment, erro
 	return p.Get(ctx, orderID)
 }
 
-// Cancel은 지금 남은 금액을 currentCancellableAmount로 함께 보낸다. 같은 취소를 다시 보내도 잔액이 달라져 있어 두 번 나가지 않는다
+// Cancel은 지금 남은 금액을 currentCancellableAmount로 함께 보낸다(그사이 바뀌었으면 PortOne이 거절한다).
+// 멱등 키가 없어서, 키트가 모르는 취소가 이미 있으면 부분 취소를 보내지 않고 지금 상태를 준다
 func (p *PortOne) Cancel(ctx context.Context, r CancelRequest) (Payment, error) {
 	if r.Amount < 0 {
 		return Payment{}, &PaymentError{Status: 400, Code: "INVALID_REQUEST", Message: "음수 취소 금액", Final: true}
@@ -150,6 +154,9 @@ func (p *PortOne) Cancel(ctx context.Context, r CancelRequest) (Payment, error) 
 	}
 	if cur.Balance == 0 || cur.State == PayCanceled {
 		return cur, nil // 이미 다 취소됐다(다시 부른 취소)
+	}
+	if r.alreadyApplied(cur) {
+		return cur, nil
 	}
 	reason := r.Reason
 	if reason == "" {
@@ -278,7 +285,7 @@ func portOneDecode(raw []byte) (Payment, error) {
 		}
 	}
 	// 결제가 끝났는데 채널을 모르면 시험 결제인지 알 수 없다(명세에서 channel은 필수 칸이다)
-	if out.Env == "" && (st == PayPaid || st == PayWaitingDeposit) {
+	if out.Env == "" && (st == PayPaid || st == PayPartialCanceled || st == PayWaitingDeposit) {
 		return Payment{}, errors.New("iap: portone payment without channel type")
 	}
 	var err error
@@ -359,6 +366,9 @@ func scrubJSON(raw []byte, keys map[string]bool) []byte {
 // 구버전(2024-01-01) 본문 {payment_id, status}도 받는다
 func (p *PortOne) ParseWebhook(h http.Header, body []byte) (PaymentHint, error) {
 	id := h.Get("webhook-id")
+	if p.badSecret && len(p.keys) == 0 {
+		return PaymentHint{}, fmt.Errorf("%w: portone webhook secret is not base64", ErrBadSignature) // 설정이 틀렸다고 검증을 끄지 않는다
+	}
 	if len(p.keys) > 0 {
 		if err := p.checkSignature(id, h.Get("webhook-timestamp"), h.Get("webhook-signature"), body); err != nil {
 			return PaymentHint{}, err

@@ -217,7 +217,11 @@ func (t *Toss) call(ctx context.Context, method, path string, body any, idem str
 		return nil, fmt.Errorf("%w: toss %s %s: %v", ErrPaymentUnknown, method, tossLogPath(path), err)
 	}
 	defer res.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	limit := int64(1 << 20)
+	if strings.HasPrefix(path, "/v1/settlements?") {
+		limit = 32 << 20 // 한 쪽에 5000건까지 온다
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, limit))
 	if err != nil {
 		return nil, fmt.Errorf("%w: toss read: %v", ErrPaymentUnknown, err)
 	}

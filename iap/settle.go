@@ -51,7 +51,6 @@ type Settler interface {
 	Settlements(ctx context.Context, from, to time.Time) ([]SettlementLine, error)
 }
 
-
 // Settlements는 토스 정산 내역이다. 날짜는 한국 시간의 정산 매출일(soldDate)이다: [from, to)를 날짜로 바꿔 끝 날짜까지 받는다.
 // 응답에 최대 60초가 걸릴 수 있다고 문서가 말한다(Client 시간 제한을 그보다 길게)
 func (t *Toss) Settlements(ctx context.Context, from, to time.Time) ([]SettlementLine, error) {
@@ -64,17 +63,17 @@ func (t *Toss) Settlements(ctx context.Context, from, to time.Time) ([]Settlemen
 			return nil, err
 		}
 		var rows []struct {
-			PaymentKey   string  `json:"paymentKey"`
-			OrderID      string  `json:"orderId"`
-			TxKey        string  `json:"transactionKey"`
-			Currency     string  `json:"currency"`
-			Amount       float64 `json:"amount"`
-			PayOutAmount float64 `json:"payOutAmount"`
-			SupplyAmount float64 `json:"supplyAmount"`
-			VAT          float64 `json:"vat"`
-			InterestFee  float64 `json:"interestFee"`
-			ApprovedAt   string  `json:"approvedAt"`
-			PaidOutDate  string  `json:"paidOutDate"`
+			PaymentKey   string      `json:"paymentKey"`
+			OrderID      string      `json:"orderId"`
+			TxKey        string      `json:"transactionKey"`
+			Currency     string      `json:"currency"`
+			Amount       json.Number `json:"amount"`
+			PayOutAmount json.Number `json:"payOutAmount"`
+			SupplyAmount json.Number `json:"supplyAmount"`
+			VAT          json.Number `json:"vat"`
+			InterestFee  json.Number `json:"interestFee"`
+			ApprovedAt   string      `json:"approvedAt"`
+			PaidOutDate  string      `json:"paidOutDate"`
 			Cancel       *struct {
 				CanceledAt string `json:"canceledAt"`
 			} `json:"cancel"`
@@ -83,14 +82,26 @@ func (t *Toss) Settlements(ctx context.Context, from, to time.Time) ([]Settlemen
 			return nil, fmt.Errorf("iap: toss settlements: %w", err)
 		}
 		for _, r := range rows {
+			cur := upperOr(r.Currency, "KRW")
+			var v [5]int64 // 거래 금액, 정산액, 공급가액, 부가세, 무이자 수수료
+			for i, n := range []json.Number{r.Amount, r.PayOutAmount, r.SupplyAmount, r.VAT, r.InterestFee} {
+				m, neg, err := money{Currency: cur, Value: n.String()}.minor()
+				if err != nil {
+					return nil, fmt.Errorf("iap: toss settlements: %w", err)
+				}
+				if neg {
+					m = -m
+				}
+				v[i] = m
+			}
 			l := SettlementLine{Kind: SettlePayment, OrderID: r.OrderID, ProviderKey: r.PaymentKey, Ref: r.TxKey,
-				Amount: abs64(int64(r.Amount)), Fee: int64(r.SupplyAmount + r.VAT + r.InterestFee), Currency: upperOr(r.Currency, "KRW")}
+				Amount: abs64(v[0]), Fee: v[2] + v[3] + v[4], Currency: cur}
 			at := r.ApprovedAt
 			if r.Cancel != nil {
 				l.Kind, at = SettleCancel, r.Cancel.CanceledAt
-				l.Net = -abs64(int64(r.PayOutAmount))
+				l.Net = -abs64(v[1])
 			} else {
-				l.Net = abs64(int64(r.PayOutAmount))
+				l.Net = abs64(v[1])
 			}
 			l.At, _ = time.Parse(time.RFC3339, at)
 			l.PayoutOn, _ = time.ParseInLocation("2006-01-02", r.PaidOutDate, kst)
@@ -135,6 +146,8 @@ func (s *Stripe) Settlements(ctx context.Context, from, to time.Time) ([]Settlem
 				Source      struct {
 					ID            string            `json:"id"`
 					Object        string            `json:"object"`
+					Amount        int64             `json:"amount"`
+					Currency      string            `json:"currency"`
 					PaymentIntent json.RawMessage   `json:"payment_intent"`
 					Metadata      map[string]string `json:"metadata"`
 					Charge        json.RawMessage   `json:"charge"`
@@ -165,9 +178,14 @@ func (s *Stripe) Settlements(ctx context.Context, from, to time.Time) ([]Settlem
 					return nil, err
 				}
 			}
-			cur := strings.ToUpper(b.Currency)
+			// 잔액 거래의 금액은 정산 통화다. 다른 통화로 받은 결제는 원 객체의 금액과 통화가 우리 주문의 것이다
+			netCur := strings.ToUpper(b.Currency)
+			amount, cur := abs64(b.Amount), netCur
+			if b.Source.Currency != "" && b.Source.Amount != 0 {
+				amount, cur = abs64(b.Source.Amount), strings.ToUpper(b.Source.Currency)
+			}
 			out = append(out, SettlementLine{Kind: kind, OrderID: order, Ref: firstNonEmpty(pi, b.Source.ID, b.ID),
-				Amount: abs64(b.Amount), Fee: b.Fee, Net: b.Net, Currency: cur,
+				Amount: amount, Fee: b.Fee, Net: b.Net, Currency: cur, NetCurrency: netCur,
 				At: time.Unix(b.Created, 0).UTC(), PayoutOn: time.Unix(b.AvailableOn, 0).UTC()})
 		}
 		if len(out) > SettleMaxLines {
@@ -207,8 +225,7 @@ func (s *Stripe) orderOfIntent(ctx context.Context, pi string, cache map[string]
 }
 
 // Settlements는 PayPal 거래 검색이다. 한 번에 31일까지라 나눠 부른다. 주문 번호는 custom_field(우리가 custom_id로 넣었다)에서 읽고,
-// 없으면(환불 줄) 같은 응답의 원 거래(paypal_reference_id)에서 이어받는다. 금액 부호로 결제(+)와 환불(−)을 나누고,
-// 이벤트 코드 T12…(분쟁 · 차지백)는 분쟁으로 본다
+// 없으면(환불 줄) 같은 응답의 원 거래(paypal_reference_id)에서 이어받는다. 이벤트 코드로 결제 · 환불 · 분쟁만 고른다(paypalSettleKind)
 func (p *PayPal) Settlements(ctx context.Context, from, to time.Time) ([]SettlementLine, error) {
 	var out []SettlementLine
 	orderOf := map[string]string{} // capture(거래) 번호 → 주문 번호
@@ -255,15 +272,8 @@ func (p *PayPal) Settlements(ctx context.Context, from, to time.Time) ([]Settlem
 				if !feeNeg { // PayPal은 뗀 수수료를 음수로 적는다(우리는 +). 양수면 돌려받은 수수료다(우리는 −)
 					fee = -fee
 				}
-				var kind string
-				switch {
-				case strings.HasPrefix(i.Code, "T12") || strings.HasPrefix(i.Code, "T15"):
-					kind = SettleDispute
-				case neg:
-					kind = SettleCancel
-				case amt > 0:
-					kind = SettlePayment
-				default:
+				kind := paypalSettleKind(i.Code, amt, neg)
+				if kind == "" {
 					continue
 				}
 				order := firstNonEmpty(i.Custom, i.Invoice)
@@ -294,7 +304,25 @@ func (p *PayPal) Settlements(ctx context.Context, from, to time.Time) ([]Settlem
 	return out, nil
 }
 
-// money는 PayPal 금액 {currency_code, value}다. value는 부호가 붙을 수 있는 10진 글자다
+// paypalSettleKind는 거래 이벤트 코드의 종류다. 출금(T04) · 환전(T02) · 계정 보류(T15) · 조정처럼 주문과 상관없는 줄은 ""다.
+// 코드표(2026-12-23 확인): developer.paypal.com/docs/transaction-search/transaction-event-codes
+func paypalSettleKind(code string, amt int64, neg bool) string {
+	switch code {
+	case "T1106", "T1107", "T1120": // 결제 되돌림, 환불, 승인 거래의 환불
+		if neg {
+			return SettleCancel
+		}
+	case "T1201", "T1202", "T1205": // 차지백, 차지백 되돌림, 차지백 보전
+		return SettleDispute
+	default:
+		if strings.HasPrefix(code, "T00") && !neg && amt > 0 { // 받은 결제. 음수는 우리가 보낸 결제다
+			return SettlePayment
+		}
+	}
+	return ""
+}
+
+// money는 {currency_code, value}다. value는 부호가 붙을 수 있는 10진 글자다
 type money struct {
 	Currency string `json:"currency_code"`
 	Value    string `json:"value"`

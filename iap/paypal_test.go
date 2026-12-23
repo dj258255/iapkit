@@ -210,12 +210,16 @@ func TestPayPalRefundAndDecode(t *testing.T) {
 		paypalOrderJSON("VOIDED", "", ""):            PayExpired,
 		paypalOrderJSON("COMPLETED", "PENDING", ""):  PayPending,
 		paypalOrderJSON("COMPLETED", "DECLINED", ""): PayFailed,
+		paypalOrderJSON("COMPLETED", "REFUNDED", ""): PayCanceled, // 환불 목록이 비어도 지급하지 않는다
 		paypalOrderJSON("COMPLETED", "REFUNDED", `{"id":"RF","status":"COMPLETED","amount":{"currency_code":"USD","value":"10.50"}}`): PayCanceled,
 	}
 	for body, want := range cases {
 		if g, err := paypalDecode([]byte(body)); err != nil || g.State != want || g.NeedsConfirm {
 			t.Fatalf("%s → %+v %v", want, g, err)
 		}
+	}
+	if _, err := paypalDecode([]byte(paypalOrderJSON("COMPLETED", "PARTIALLY_REFUNDED", ""))); err == nil {
+		t.Fatal("환불 기록 없는 부분 환불")
 	}
 	if _, err := paypalDecode([]byte(paypalOrderJSON("WEIRD", "", ""))); err == nil {
 		t.Fatal("모르는 상태")
@@ -236,7 +240,7 @@ func TestPayPalWebhook(t *testing.T) {
 		"PAYPAL-TRANSMISSION-SIG": "sig", "PAYPAL-TRANSMISSION-TIME": "2026-12-19T00:00:00Z"} {
 		h.Set(k, v)
 	}
-	body := []byte(`{"id":"WH-1","event_type":"CHECKOUT.ORDER.APPROVED","resource_type":"checkout-order","resource":{"id":"PP1"}}`)
+	body := []byte(`{"id":"WH-1","event_type":"CHECKOUT.ORDER.APPROVED","resource_type":"checkout-order", "summary":"A&B <c>","resource":{"id":"PP1"}}`)
 	hint, err := p.ParseWebhook(h, body)
 	if err != nil || hint.ProviderKey != "PP1" || hint.DedupID != "WH-1" || hint.Kind != "CHECKOUT.ORDER.APPROVED" {
 		t.Fatalf("주문 이벤트 %+v %v", hint, err)
@@ -246,6 +250,9 @@ func TestPayPalWebhook(t *testing.T) {
 	if f.reqs[0].URL.Path != "/v1/notifications/verify-webhook-signature" || sent["webhook_id"] != "WH-ID" || sent["transmission_sig"] != "sig" ||
 		sent["webhook_event"].(map[string]any)["id"] != "WH-1" {
 		t.Fatalf("검증 요청 %s", f.bodies[0])
+	}
+	if !strings.Contains(f.bodies[0], string(body)) {
+		t.Fatalf("이벤트를 받은 그대로 보내지 않았다 %s", f.bodies[0])
 	}
 	verified = "FAILURE"
 	if _, err := p.ParseWebhook(h, body); !errors.Is(err, ErrBadSignature) {

@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -143,7 +144,7 @@ func (n *NicePay) GetByOrder(ctx context.Context, orderID string) (Payment, erro
 			return niceDecode(data)
 		}
 		last = err
-		if !IsPaymentFinal(err) {
+		if !IsPaymentFinal(err) && !errors.Is(err, ErrNotFound) {
 			return Payment{}, err
 		}
 	}
@@ -159,8 +160,9 @@ func (n *NicePay) Cancel(ctx context.Context, r CancelRequest) (Payment, error) 
 	if reason == "" {
 		reason = "취소"
 	}
-	if len(reason) > 100 {
-		reason = reason[:100]
+	for len(reason) > 100 { // 100바이트 한도. 글자 중간을 자르지 않는다
+		_, size := lastRune(reason)
+		reason = reason[:len(reason)-size]
 	}
 	cancelID := "c" + niceHash(r.IdempotencyKey)[:40]
 	edi := n.ediDate()
@@ -171,8 +173,9 @@ func (n *NicePay) Cancel(ctx context.Context, r CancelRequest) (Payment, error) 
 	data, err := n.call(ctx, http.MethodPost, "/v1/payments/"+url.PathEscape(r.ProviderKey)+"/cancel", body)
 	if err != nil {
 		if IsPaymentFinal(err) {
-			// 이미 처리한 취소(같은 orderId)일 수 있다: 지금 상태를 보고 취소가 반영됐으면 그대로 준다
-			if cur, gerr := n.Get(ctx, r.ProviderKey); gerr == nil && (cur.State == PayCanceled || cur.State == PayPartialCanceled) {
+			// 이미 처리한 취소(같은 orderId)일 수 있다: 다 취소됐거나 키트가 모르는 취소가 있으면 지금 상태를 준다.
+			// 전에 반영한 부분 취소만 있으면 이번 취소는 거절된 것이다
+			if cur, gerr := n.Get(ctx, r.ProviderKey); gerr == nil && (cur.State == PayCanceled || r.alreadyApplied(cur)) {
 				return cur, nil
 			}
 		}
@@ -307,7 +310,7 @@ var niceSecretKeys = map[string]bool{"buyerName": true, "buyerTel": true, "buyer
 func (n *NicePay) ParseWebhook(_ http.Header, body []byte) (PaymentHint, error) {
 	var p nicePayment
 	if err := json.Unmarshal(body, &p); err != nil || p.TID == "" {
-		return PaymentHint{}, fmt.Errorf("iap: nicepay webhook: %v", err)
+		return PaymentHint{}, fmt.Errorf("%w: nicepay webhook: %v", ErrBadNotice, err)
 	}
 	want := niceHash(p.TID, strconv.FormatInt(p.Amount, 10), p.EdiDate, n.c.SecretKey)
 	if subtle.ConstantTimeCompare([]byte(want), []byte(strings.ToLower(p.Signature))) != 1 {
