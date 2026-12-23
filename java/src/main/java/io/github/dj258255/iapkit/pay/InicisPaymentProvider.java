@@ -432,7 +432,7 @@ public class InicisPaymentProvider implements PaymentProvider, Preparer, OrderLo
             long canceled = p.amount - p.balance;
             if (canceled > 0 && (state == PayState.CANCELED || state == PayState.PARTIAL_CANCELED)) {
                 p.cancels.add(new PayCancel(p.providerKey + ":cancels", canceled, "",
-                        time(PgSupport.str(n, "cancelDate"), PgSupport.str(n, "cancelTime"))));
+                        time(PgSupport.str(n, "cancelDate"), PgSupport.str(n, "cancelTime")), true));
             }
             p.raw = PgSupport.scrub(h.raw(), SECRET_KEYS);
             return p;

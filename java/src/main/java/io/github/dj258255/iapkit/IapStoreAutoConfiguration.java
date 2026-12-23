@@ -171,17 +171,11 @@ public class IapStoreAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean(name = "tossPaymentProvider")
     @Conditional(TossConfigured.class)
-    TossPaymentProvider tossPaymentProvider(IapProperties props) {
+    TossPaymentProvider tossPaymentProvider(IapProperties props, org.springframework.core.env.Environment env) {
         IapProperties.Toss t = props.getToss();
-        String key = or(t.getSecretKey(), "IAP_TOSS_SECRET_KEY");
-        List<String> hooks = java.util.Arrays.asList(or(t.getWebhookKeys(), "IAP_TOSS_WEBHOOK_KEYS").split(","));
+        String key = or(env, t.getSecretKey(), "IAP_TOSS_SECRET_KEY");
+        List<String> hooks = java.util.Arrays.asList(or(env, t.getWebhookKeys(), "IAP_TOSS_WEBHOOK_KEYS").split(","));
         return new TossPaymentProvider(key, hooks, t.getBaseUrl(), java.time.Clock.systemUTC());
-    }
-
-    private static String or(String v, String env) {
-        if (v != null && !v.isBlank()) return v;
-        String e = System.getenv(env);
-        return e == null ? "" : e;
     }
 
     static class TossConfigured implements Condition {

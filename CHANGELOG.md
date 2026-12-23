@@ -22,11 +22,13 @@
 - 고침: 웹훅·출구의 다음 시도 시각을 서버 시계로 비교해, DB와 시계가 어긋나면 늦게 보냈다. DB 시계로 비교한다(#154)
 - Java판에 더한 것(#157): 새 모듈 `iapkit-kafka`(`IapKafkaPublisher`), 새 알림이 오면 바로 처리, 스토어 호출 15초 제한, 애플 테스트 알림으로 연결 시험
 - Java판 회계 장부와 정산 대사: 분개, 수익 인식, 월 마감·검토, 조회·CSV, 조정 분개, 구글·애플 정산 보고서 대사. `iapkit.modules=ledger`, 빈 `IapAccounting`·`IapAdminName`
-  - 같은 거래 600건으로 Go판과 분개 줄이 모두 같음을 확인했다. PG 정산 대사는 앱이 `IapSettler` 빈을 줄 때만 된다
+  - 같은 거래 600건으로 Go판과 분개 줄이 모두 같음을 확인했다. PG 정산 대사는 `IapSettler` 빈으로 한다
   - Java 운영자 경로도 다른 사이트에서 온 바꾸는 요청을 거절한다
 - Java판 스토어 밖 결제: 일반 결제, 빌링키 정기 결제, 공급자가 갱신하는 구독, 운영자 조회·취소. `iapkit.modules=web`과 `PaymentProvider` 빈
   - 상태, 멱등 키, 잠금 이름, 빌링키 암호문 형식이 Go판과 같다. 실제 토스로는 확인하지 않았다
-  - 어댑터는 토스만 있다
+  - 어댑터 일곱: 토스, PortOne, Stripe, PayPal, 나이스페이, 이니시스, KCP. 환경 변수는 Go판과 같고 `iapkit.{공급자}.*`로도 준다. 가짜 서버 시험만 했다
+  - PG 정산 대사: 토스, Stripe, PayPal은 공급자를 켜면 된다
+  - `IAP_TOSS_SECRET_KEY`를 OS 환경 변수가 아닌 Spring 설정으로 주면 키가 빈 채 켜지던 것을 고쳤다
   - 외부 구매 보고(16.20, 16.21): Go판과 같은 테이블·경로·환경 변수(`IAP_APPLE_EXTERNAL_REPORTS`, `IAP_GOOGLE_EXTERNAL_REPORTS`). 세금은 `IapExternalTax` 빈. 가짜 서버 시험만 했다
   - 취소를 합계로만 주는 공급자(이니시스)의 거듭한 부분 취소를 건별로 적는다. `PayCancel`에 `cumulative` 칸
 - Java판 운영자 조회 넷: `GET /admin/iap/purchases`, `daily`, `subscriptions`, `notifications`

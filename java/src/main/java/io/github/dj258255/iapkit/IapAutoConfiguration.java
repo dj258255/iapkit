@@ -108,7 +108,8 @@ public class IapAutoConfiguration {
                   org.springframework.context.ApplicationEventPublisher events, IapProperties props,
                   ObjectProvider<AppleExternal> appleExternal, ObjectProvider<GoogleExternal> googleExternal, ObjectProvider<IapExternalTax> externalTax) {
         Map<String, PaymentProvider> byRoute = new LinkedHashMap<>();
-        providers.orderedStream().forEach(p -> byRoute.put(p.route(), p));
+        // 앱의 빈이 자동 설정의 빈보다 먼저 온다. 같은 경로면 앱의 것을 쓴다
+        providers.orderedStream().forEach(p -> byRoute.putIfAbsent(p.route(), p));
         for (String route : byRoute.keySet()) {
             if (svc.stores.containsKey(route)) {
                 String problem = "payment provider route " + route + " is also a store route: its notifications route is off";
