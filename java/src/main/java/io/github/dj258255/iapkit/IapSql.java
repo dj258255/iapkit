@@ -49,6 +49,22 @@ final class IapSql {
 
     int update(String sql, Object... args) { return jdbc.update(stmt(sql, args)); }
 
+    /** 같은 문장을 줄마다 묶어 보낸다(1000줄씩) */
+    void batch(String sql, List<Object[]> rows) {
+        jdbc.execute((org.springframework.jdbc.core.ConnectionCallback<Void>) con -> {
+            try (PreparedStatement ps = con.prepareStatement(sql)) {
+                int n = 0;
+                for (Object[] args : rows) {
+                    for (int i = 0; i < args.length; i++) set(con, ps, i + 1, args[i]);
+                    ps.addBatch();
+                    if (++n % 1000 == 0) ps.executeBatch();
+                }
+                if (n % 1000 != 0) ps.executeBatch();
+            }
+            return null;
+        });
+    }
+
     long count(String sql, Object... args) {
         Long n = first(sql, (rs, i) -> rs.getLong(1), args);
         return n == null ? 0 : n;
@@ -63,6 +79,7 @@ final class IapSql {
                 Object v = rs.getObject(c);
                 if (v instanceof java.sql.Timestamp t) v = IapLedger.stamp(t.toInstant());
                 else if (v instanceof OffsetDateTime t) v = IapLedger.stamp(t.toInstant());
+                else if (v instanceof java.sql.Array a) v = java.util.Arrays.asList((Object[]) a.getArray());
                 m.put(md.getColumnLabel(c), v);
             }
             return m;

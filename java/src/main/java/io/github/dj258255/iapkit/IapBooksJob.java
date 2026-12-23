@@ -129,6 +129,7 @@ public class IapBooksJob {
             purgedAt = now;
             try {
                 purge(now);
+                IapRecon.purge(books, now);
             } catch (RuntimeException e) {
                 log.warn("iap ledger purge failed: {}", IapJournal.safeMessage(e));
             }

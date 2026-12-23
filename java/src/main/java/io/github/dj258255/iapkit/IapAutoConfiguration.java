@@ -193,6 +193,13 @@ public class IapAutoConfiguration {
 
     @Bean
     @ConditionalOnWebApplication
+    IapReconAdminController iapReconAdminController(IapBooks books, IapBooksJob job, ObjectProvider<IapAdminCheck> admin,
+                                                    ObjectProvider<IapAdminName> names, ObjectProvider<IapSettler> settlers, ObjectMapper json) {
+        return new IapReconAdminController(books, job, admin.getIfAvailable(), names.getIfAvailable(), settlers.orderedStream().toList(), json);
+    }
+
+    @Bean
+    @ConditionalOnWebApplication
     IapController.Errors iapErrors(IapRules rules) { return new IapController.Errors(rules); }
 
     /** 모든 빈이 만들어진 뒤(앱의 마이그레이션이 끝난 뒤) 키트 마이그레이션과 상품 등록을 한다 */
