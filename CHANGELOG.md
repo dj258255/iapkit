@@ -11,7 +11,16 @@
 
 ## 다음 판(태그 전)
 
-(아직 없음)
+- PG 어댑터 둘: NHN KCP(#153, `IAP_KCP_*`), KG이니시스(#155, `IAP_INICIS_*`). 표준결제 승인과 취소. 가짜 서버 시험만 했다
+  - KCP는 결제 조회 API가 없다. 취소의 남은 금액은 키트가 새 칸 `CancelRequest.Payment`로 넘긴다
+  - 이니시스의 서명 문자열과 INIAPI v2 직렬화는 문서로 추정했다. 시험 MID로 확인한 뒤 쓴다. 모바일 결제와 가상계좌 환불은 없다
+  - 새 선택 인터페이스 `iap.ApprovalKeyed`: 결제 키가 승인 응답에만 있는 공급자면 앱이 보낸 `providerKey`를 저장하기 전에 `400`으로 거절한다
+- Java판이 Go판을 따라간 것
+  - 운영자 지급 경로 셋과 `/iap/me`의 `grants`(#151)
+  - 구독 기간 연장 `POST /admin/iap/extend`(#152)
+  - 권한 변경 이벤트 꺼내 가기, 웹훅, `IapEventPublisher` 출구, 요청 ID(#154). 설정 `iapkit.events.keep`, `iapkit.webhooks[]`
+- 고침: 웹훅·출구의 다음 시도 시각을 서버 시계로 비교해, DB와 시계가 어긋나면 늦게 보냈다. DB 시계로 비교한다(#154)
+- DB: 없음. 깨지는 변경: 없음
 
 ## v0.13.0 (2026-12-19)
 
