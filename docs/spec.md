@@ -291,7 +291,7 @@
 
 ### 3.8 운영자 경로(선택)
 
-`Kit.Admin`이 참일 때만 열린다. 읽기 위주이고 손으로 권한을 주거나 뺏는 길은 없다. `(Go판만)` 표시가 있는 경로는 Java판에 없다.
+`Kit.Admin`이 참일 때만 열린다. 읽기 위주이고 손으로 권한을 주거나 뺏는 길은 없다. 모든 경로가 Java판에도 있다.
 
 | 경로 | 하는 일 |
 |---|---|
@@ -299,12 +299,12 @@
 | `GET /admin/iap/users/{id}` | 한 유저의 거래, 구독, 받은 알림(최근 50건), 보낸 고지(최근 100건). 구매 토큰과 거래 ID는 내보내지 않고 줄 번호(`id`)로 가리킨다 |
 | `GET /admin/iap/lookup?order=` | 스토어 주문 번호와 정확히 일치하는 거래(거래 ID, 애플 원 거래 ID, `order_id`)의 줄 번호·유저 번호. 최근 20건. 없으면 `404`. 입력은 256자 이하의 보이는 ASCII만 |
 | `GET /admin/iap/monthly?month=2027-01[&env=sandbox]` | 그 달(UTC)에 산 거래와 환불된 거래를 상품·통화별로 센다. 보관 테이블의 거래도 더한다 |
-| `GET /admin/iap/purchases` | (Go판만) 전체 거래 장부. 조건(`env`, `route`, `state`, `kind`, `product`, `from`·`to`, `issue`, `archived=1`)으로 거르고 `next`를 `beforeAt`·`beforeId`로 주어 다음 쪽을 본다. 조건 전체의 건수(`total`)와 통화별 합계(`sums`)가 같이 온다 |
-| `GET /admin/iap/daily` | (Go판만) 날짜별 구매·환불 수와 소비자가 합계. `from`·`to`가 없으면 전체 기간, `tz`(예: `Asia/Seoul`)로 날짜를 끊는다 |
-| `GET /admin/iap/subscriptions` | (Go판만) 구독 현황(`summary`, `byProduct`, `monthly`)과 구독 목록(`show=active\|cancelling\|grace\|retry\|ended\|revoked`, `before`로 다음 쪽) |
-| `GET /admin/iap/notifications` | (Go판만) 받은 스토어 알림 목록(`result`, `route`, `from`·`to`, `before`)과 결과별 건수. 원문과 오류 문구는 없다 |
+| `GET /admin/iap/purchases` | 전체 거래 장부. 조건(`env`, `route`, `state`, `kind`, `product`, `from`·`to`, `issue`, `archived=1`)으로 거르고 `next`를 `beforeAt`·`beforeId`로 주어 다음 쪽을 본다. 조건 전체의 건수(`total`)와 통화별 합계(`sums`)가 같이 온다 |
+| `GET /admin/iap/daily` | 날짜별 구매·환불 수와 소비자가 합계. `from`·`to`가 없으면 전체 기간, `tz`(예: `Asia/Seoul`)로 날짜를 끊는다 |
+| `GET /admin/iap/subscriptions` | 구독 현황(`summary`, `byProduct`, `monthly`)과 구독 목록(`show=active\|cancelling\|grace\|retry\|ended\|revoked`, `before`로 다음 쪽) |
+| `GET /admin/iap/notifications` | 받은 스토어 알림 목록(`result`, `route`, `from`·`to`, `before`)과 결과별 건수. 원문과 오류 문구는 없다 |
 | `POST /admin/iap/extend?request=&days=[&user=][&dry=1]` | 지금 유효한 구독(`state='paid'`, 만료 전, 주인 있음)의 기간을 스토어에서 `days`일(1~90) 늘린다. 구독마다 `iap_extensions`에 `(request_id, route, original_id)` 한 줄을 먼저 쓰고 스토어를 부른다. 끝난 줄은 건너뛰고, 전에 시도한 줄은 만료일을 다시 물어 `expires_before + days`에 닿았으면 부르지 않고 끝낸다. 5번 실패하면 더 시도하지 않는다. 응답 `{"request","days","targets","extended","already","failed","remaining"}` |
-| `POST /admin/iap/users/{id}/grants` | (Java판도 같다) 운영자 지급. 본문 `{"entitlement","expiresAt"(RFC 3339, 없거나 `null`이면 기한 없음),"reason"(1~200자)}`. `entitlement`는 `iap_products`에 있는 이름만(아니면 `422 iap_grant_unknown`). 기한은 지금보다 뒤이고 10년 안(아니면 `400`). 트랜잭션에서 유저 줄을 잠그고(없으면 `404`), 같은 사람·같은 권한의 유효한 지급을 닫은 뒤(`revoked_at`, `revoked_by`) 새 줄을 넣는다. `granted_by`는 `Kit.AdminName`(없으면 `admin`. Java판은 운영자 이름을 받는 길이 아직 없어 늘 `admin`). 응답 `201 {"grant": {…, "active"}, "replaced": [닫은 번호]}` |
+| `POST /admin/iap/users/{id}/grants` | (Java판도 같다) 운영자 지급. 본문 `{"entitlement","expiresAt"(RFC 3339, 없거나 `null`이면 기한 없음),"reason"(1~200자)}`. `entitlement`는 `iap_products`에 있는 이름만(아니면 `422 iap_grant_unknown`). 기한은 지금보다 뒤이고 10년 안(아니면 `400`). 트랜잭션에서 유저 줄을 잠그고(없으면 `404`), 같은 사람·같은 권한의 유효한 지급을 닫은 뒤(`revoked_at`, `revoked_by`) 새 줄을 넣는다. `granted_by`는 `Kit.AdminName`(없으면 `admin`. Java판은 `IapAdminName` 빈). 응답 `201 {"grant": {…, "active"}, "replaced": [닫은 번호]}` |
 | `POST /admin/iap/grants/{id}/revoke` | (Java판도 같다) 지급 회수. `revoked_at IS NULL`인 줄만 닫는다. 응답 `200 {"grant": {…}}`, 이미 닫혔으면 `"already": true`. 없는 번호는 `404` |
 | `GET /admin/iap/grants` | (Java판도 같다) 지금 유효한 지급 목록(최근 것부터 500건). 칸: `id`, `user_id`, `entitlement`, `expires_at`, `reason`, `granted_by`, `created_at`, `revoked_at`, `revoked_by`. `GET /admin/iap/users/{id}`의 `grants`에는 그 사람의 지급이 닫힌 것까지(최근 100건, `active` 칸 포함) |
 | `POST /admin/iap/purchases/{id}/resync` | 원장의 거래 한 줄을 스토어에 다시 묻고 알림 처리와 같은 함수로 맞춘다. 응답 `{"result": 메모, "purchase": {…}}`. 스토어 조회 실패는 `502 iap_store_unavailable`, 그 route가 꺼져 있으면 `409 iap_store_off`, 줄이 없으면 `404` |
@@ -891,7 +891,7 @@ Go판과 Java판(`java/`)을 코드로 견줬다. 실행해서 확인한 것이 
 | # | 차이 | Go | Java | 영향 |
 |---|---|---|---|---|
 | 1 | 애플 구독의 가족 공유 재확인 | `Subscription`에서 상태를 `paid`로 만든 뒤 소유 유형을 한 번 더 보고 `inactive`로 낮춘다(`iap/apple.go`) | `fromApple`에서만 소유 유형을 본다. `subscription()`이 `appleStatus`로 상태를 다시 정하면서 `Active`이면 `PAID`로 덮어쓴다. 소유 유형 재확인이 없다(`AppleIapStore.java`) | 읽어서 본 것: 가족 공유로 받은 구독이 상태 `Active`이면 Java판은 지급할 수 있다. 시험은 `fromApple`만 본다(`AppleOwnershipTest`). 실행해 확인하지 못했다 |
-| 2 | 구매 내역, 사업자 정보, 운영자 경로 | 있음(`GET /iap/purchases`, `seller`, `/admin/iap/*`) | 구매 내역, `seller`, 운영자 경로가 있다. 없는 운영자 조회는 넷이다: `GET /admin/iap/purchases`, `daily`, `subscriptions`, `notifications` | 운영자 화면에서 거래 장부·날짜별 집계·구독 현황·알림 목록을 보려면 Go판을 쓴다 |
+| 2 | 구매 내역, 사업자 정보, 운영자 경로 | 있음(`GET /iap/purchases`, `seller`, `/admin/iap/*`) | 같다 | 줄의 시각은 초 단위 UTC다(Go판은 마이크로초와 DB 연결의 시간대). `purchases`의 `next.at`은 마이크로초까지 준다 |
 | 3 | 새 알림이 오면 정기 처리를 깨움 | 깨운다 | 같다. 새 알림(연결 확인용 제외)이 저장되면 그 서버의 정기 처리를 바로 돌린다. 첫 실행도 켜자마자다 | 없음 |
 | 4 | 정기 대조의 범위 | 단계별 마감, 스토어 한도(429) 쉬기, 스토어 목록으로 빠진 알림·환불 메우기, 갱신 예정 고지, 보관 기간 지난 기록 삭제, 경보, 알림 연결 시험, 알림 침묵 감지 | 같은 항목이 모두 있다. 남은 차이: 단계 마감은 항목 사이에서만 확인하고 진행 중인 스토어 호출은 끊지 않는다(호출마다 6번의 15초 제한은 있다). 거절한 알림 요청의 로그를 1분에 몇 줄로 줄이는 제한이 없다. 장부 단계(16번)는 없다. 스토어 밖 결제 단계는 있다(19번, PG 정산 대사는 제외) | 한 바퀴가 마감보다 최대 호출 한 번만큼 길어질 수 있다. 서명이 틀린 알림이 몰리면 로그가 요청마다 한 줄씩 쌓인다 |
 | 5 | 환불 재요청의 주문 ID | 대조 때 구매 토큰으로 스토어에 다시 물어 주문 ID를 받는다 | 원장의 `coalesce(order_id, transaction_id)`를 쓴다. `order_id`가 비어 있으면(주문 번호를 못 받은 줄, 005 이전 줄) 구매 토큰을 주문 ID로 쓴다 | 읽어서 본 것: 그런 줄의 환불 요청이 실패를 되풀이할 수 있다(20번에서 그만둠). 실행 안 해 봄 |

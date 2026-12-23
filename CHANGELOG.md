@@ -27,6 +27,7 @@
 - Java판 스토어 밖 결제: 일반 결제, 빌링키 정기 결제, 공급자가 갱신하는 구독, 운영자 조회·취소. `iapkit.modules=web`과 `PaymentProvider` 빈
   - 상태, 멱등 키, 잠금 이름, 빌링키 암호문 형식이 Go판과 같다. 실제 토스로는 확인하지 않았다
   - 어댑터는 토스만 있다. 외부 구매 보고(16.20, 16.21)는 없다
+- Java판 운영자 조회 넷: `GET /admin/iap/purchases`, `daily`, `subscriptions`, `notifications`
 - 보안: 스토어 밖 결제(Go판)
   - PortOne: 테스트 채널로 한 결제를 실연동 주문의 결제로 받을 수 있었다. 조회 응답의 `channel.type`을 보고 주문의 환경과 다르면 지급하지 않는다. 새 칸 `iap.Payment.Env`. PortOne을 쓰면 올린다
   - 웹훅 원문을 `iap_notifications.payload`에 적지 않는다. 입금 `secret`과 구매자 연락처가 남을 수 있었다

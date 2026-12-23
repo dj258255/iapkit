@@ -1,6 +1,6 @@
 // iapkit-kafka-relay는 결제 DB의 권한 변경 이벤트(iap_events)를 Kafka로 옮기는 중계기다.
 //
-// 단독 서버(구성 C)나 Java판처럼 앱 안에서 Kafka 출구를 켤 수 없는 곳 옆에 띄운다. 결제 DB에만 붙고 HTTP를 열지 않는다.
+// 단독 서버(구성 C)처럼 앱 안에서 Kafka 출구를 켤 수 없는 곳 옆에 띄운다. 결제 DB에만 붙고 HTTP를 열지 않는다.
 // 여러 대 띄워도 이름(IAPKIT_KAFKA_NAME)마다 한 대만 낸다.
 //
 // 환경 변수
