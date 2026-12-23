@@ -31,9 +31,12 @@ public class IapProperties {
     private final Messages messages = new Messages();
     private final Users users = new Users();
     private final Apple apple = new Apple();
+    private final Toss toss = new Toss();
     private final Google google = new Google();
 
     public Messages getMessages() { return messages; }
+
+    public Toss getToss() { return toss; }
 
     public java.util.List<IapWebhook> getWebhooks() { return webhooks; }
     public void setWebhooks(java.util.List<IapWebhook> v) { webhooks = v == null ? new java.util.ArrayList<>() : v; }
@@ -53,6 +56,22 @@ public class IapProperties {
         private String locale = "ko";
         public String getLocale() { return locale; }
         public void setLocale(String v) { locale = v; }
+    }
+
+    /** 토스페이먼츠(스토어 밖 결제). 시크릿 키가 있어야 toss 경로가 생긴다. 저장소에 적지 않는다 */
+    public static class Toss {
+        /** 시크릿 키(test_sk…면 샌드박스). 없으면 환경 변수 IAP_TOSS_SECRET_KEY */
+        private String secretKey;
+        /** 웹훅 서명 키(쉼표로 둘까지). 비면 서명을 보지 않고 조회로만 확인한다. 없으면 환경 변수 IAP_TOSS_WEBHOOK_KEYS */
+        private String webhookKeys;
+        /** 비면 https://api.tosspayments.com. 시험용 */
+        private String baseUrl;
+        public String getSecretKey() { return secretKey; }
+        public void setSecretKey(String v) { secretKey = v; }
+        public String getWebhookKeys() { return webhookKeys; }
+        public void setWebhookKeys(String v) { webhookKeys = v; }
+        public String getBaseUrl() { return baseUrl; }
+        public void setBaseUrl(String v) { baseUrl = v; }
     }
 
     /** 애플 App Store Server API. 키·번들 ID가 모두 있어야 애플 경로가 생긴다 */

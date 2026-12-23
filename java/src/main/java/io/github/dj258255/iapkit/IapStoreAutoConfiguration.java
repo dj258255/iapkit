@@ -11,6 +11,7 @@ import com.google.api.services.androidpublisher.AndroidPublisher;
 import com.google.api.services.androidpublisher.AndroidPublisherScopes;
 import com.google.auth.http.HttpCredentialsAdapter;
 import com.google.auth.oauth2.GoogleCredentials;
+import io.github.dj258255.iapkit.pay.TossPaymentProvider;
 import io.github.dj258255.iapkit.store.AppleIapStore;
 import io.github.dj258255.iapkit.store.GoogleIapStore;
 import java.io.ByteArrayInputStream;
@@ -18,13 +19,18 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Condition;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.core.io.DefaultResourceLoader;
+import org.springframework.core.type.AnnotatedTypeMetadata;
 
 /**
  * 스토어 설정(iapkit.apple.*, iapkit.google.*)이 있으면 실제 스토어 어댑터 빈을 만든다.
@@ -85,6 +91,33 @@ public class IapStoreAutoConfiguration {
             request.setReadTimeout(10_000);
         }).setApplicationName("iapkit").build();
         return new GoogleIapStore(api, g.getPackageName());
+    }
+
+    /**
+     * 토스페이먼츠(스토어 밖 결제, spec.md 16장). 시크릿 키가 iapkit.toss.secret-key나 환경 변수 IAP_TOSS_SECRET_KEY(Go판과 같은 이름)에 있으면 만든다.
+     * 웹 모듈(iapkit.modules=web)과 웹 가격(iap_web_prices)이 있어야 결제할 수 있다
+     */
+    @Bean
+    @ConditionalOnMissingBean(name = "tossPaymentProvider")
+    @Conditional(TossConfigured.class)
+    TossPaymentProvider tossPaymentProvider(IapProperties props) {
+        IapProperties.Toss t = props.getToss();
+        String key = or(t.getSecretKey(), "IAP_TOSS_SECRET_KEY");
+        List<String> hooks = java.util.Arrays.asList(or(t.getWebhookKeys(), "IAP_TOSS_WEBHOOK_KEYS").split(","));
+        return new TossPaymentProvider(key, hooks, t.getBaseUrl(), java.time.Clock.systemUTC());
+    }
+
+    private static String or(String v, String env) {
+        if (v != null && !v.isBlank()) return v;
+        String e = System.getenv(env);
+        return e == null ? "" : e;
+    }
+
+    static class TossConfigured implements Condition {
+        @Override public boolean matches(ConditionContext context, AnnotatedTypeMetadata metadata) {
+            var env = context.getEnvironment();
+            return !env.getProperty("iapkit.toss.secret-key", "").isBlank() || !env.getProperty("IAP_TOSS_SECRET_KEY", "").isBlank();
+        }
     }
 
     /**
