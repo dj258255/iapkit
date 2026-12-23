@@ -62,7 +62,7 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 
 `GET /iap/me`, `GET /iap/purchases`, `POST /iap/intent`, `POST /iap/intent/release`, `POST /iap/purchases`, `GET /iap/notices`, `POST /iap/notices/read`, `POST /iap/notifications/apple`, `POST /iap/notifications/google`
 
-운영자 경로(`IapAdminCheck`가 true일 때만, 아니면 404): `GET /admin/iap/stats`, `GET /admin/iap/users/{id}`, `GET /admin/iap/lookup?order=`, `GET /admin/iap/monthly?month=YYYY-MM[&env=sandbox]`, `POST /admin/iap/purchases/{id}/resync`, `POST /admin/iap/extend?request=&days=[&user=][&dry=1]`(장애 보상으로 구독 기간 늘리기, `IapExtender`를 구현한 스토어만. 애플·구글 어댑터는 구현했지만 실제 호출은 시험하지 못했다). 거래 ID·구매 토큰은 응답에 내지 않는다.
+운영자 경로(`IapAdminCheck`가 true일 때만, 아니면 404): `GET /admin/iap/stats`, `GET /admin/iap/users/{id}`, `GET /admin/iap/lookup?order=`, `GET /admin/iap/monthly?month=YYYY-MM[&env=sandbox]`, `POST /admin/iap/purchases/{id}/resync`, `POST /admin/iap/extend?request=&days=[&user=][&dry=1]`(장애 보상으로 구독 기간 늘리기, `IapExtender`를 구현한 스토어만. 애플·구글 어댑터는 구현했지만 실제 호출은 시험하지 못했다), 운영자 지급 `POST /admin/iap/users/{id}/grants`, `POST /admin/iap/grants/{id}/revoke`, `GET /admin/iap/grants`(응답은 Go판과 같고 `GET /iap/me`에 `grants`가 실린다. `granted_by`는 늘 `admin`이다. 운영자 이름을 받는 길은 아직 없다). 거래 ID·구매 토큰은 응답에 내지 않는다.
 
 - 오류는 `{"error":{"code","message"}}`. 코드와 상태는 `docs/server.md`와 같다
 - 요청 본문은 1MiB까지. 넘으면 400(Go판의 `MaxBytesReader`와 같다). 구글 알림은 본문을 읽기 전에 인증부터 한다
@@ -131,7 +131,7 @@ tx.execute(st -> {
 - 보관 기간 지난 기록 삭제(탈퇴한 사람의 5년 지난 기록, 하루에 한 번, 1000줄씩)
 - 경보(`IapAlertEvent`, 종류마다 한 시간에 한 번)와 설정 문제 경보(구글 알림 인증 없음, 스토어 설정 일부만 있음)
 - 스토어 한도(429) 쉬기(`StoreException.Type.RATE_LIMITED`. 쉬는 동안 부르지 않고 시도 횟수도 쓰지 않는다), 단계 마감
-- 운영자 경로 5개
+- 운영자 경로 5개, 운영자 지급 경로 3개와 `/iap/me`의 `grants`(UUID 사용자 포함)
 
 ## 옮기지 않은 것
 
@@ -176,6 +176,7 @@ TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/db?sslmode=disable' ./gradlew 
 - `example/`의 `ExampleAppTest`: 예제 서버의 전체 흐름(`./gradlew test`가 함께 돈다)
 - `SubscriptionFlowTest`: 구독 갱신·유예·해지 예약·만료·환불·복원, 알림이 먼저 오는 경우, 알림 재시도, 대조의 확인 표시
 - `FeaturesTest`: 구매 내역·사업자 정보, 갱신 예정 고지, 보관 기간 삭제, 한도 쉬기, 빠진 알림·환불 메우기, 경보, 단계 마감, 운영자 경로
+- `GrantsTest`, `UuidIdTest`: 운영자 지급(검증, 422·404, 다시 주기, 회수, 구독과 겹침, 이벤트 트리거, UUID 사용자). Go `grants_test.go`의 사례
 - `AppleOwnershipTest`: 가족 공유 등 본인 것이 아닌 거래는 지급하지 않는다(거래 조회와 구독 상태 조회 모두)
 - `EdgeCasesTest`, `EdgeAdaptersTest`: 구독 예외 상황(결제 재시도, 무료 체험·할인, 가격 인상 동의)과 통계 두 값. Go `edge_test.go`의 사례
 - `ExtendTest`: 구독 기간 연장(한 번만 늘리기, 응답 유실 뒤 재실행, 날수 불일치, 5번 실패 후 중단, 날수 검사). 가짜 스토어 기준이다

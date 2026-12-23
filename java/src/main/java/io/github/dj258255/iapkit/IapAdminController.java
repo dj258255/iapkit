@@ -1,9 +1,11 @@
 package io.github.dj258255.iapkit;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import io.github.dj258255.iapkit.store.IapStore;
 import io.github.dj258255.iapkit.store.Kind;
 import io.github.dj258255.iapkit.store.Ref;
 import jakarta.servlet.http.HttpServletRequest;
+import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -14,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -112,6 +115,8 @@ public class IapAdminController {
                    OR (n.route, n.target_id) IN (SELECT route, transaction_id FROM iap_purchases WHERE user_id=?)
                 ORDER BY n.received_at DESC LIMIT 50""", user, user));
         out.put("notices", rows("SELECT kind, template, env, created_at, read_at FROM iap_notices WHERE user_id=? ORDER BY created_at DESC LIMIT 100", user));
+        // 그 사람의 운영자 지급 전부(닫힌 것 포함, 최근 100건)
+        out.put("grants", rows("SELECT " + GRANT_COLS + ", (" + GRANT_ACTIVE + ") AS active FROM iap_grants g WHERE g.user_id=? ORDER BY g.created_at DESC, g.id DESC LIMIT 100", user));
         return ok(out);
     }
 
@@ -242,5 +247,117 @@ public class IapAdminController {
                                   @RequestParam(name = "dry", required = false) String dry) {
         require(req);
         return ok(new IapExtend(svc).run(request, days, user, "1".equals(dry)));
+    }
+
+    // ---- 운영자 지급(Go판 grants.go, 014_grants) ----
+
+    /** 지금 유효한 지급의 조건(별칭 g) */
+    static final String GRANT_ACTIVE = "g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at > now())";
+    static final String GRANT_COLS = "g.id, g.user_id, g.entitlement, g.expires_at, g.reason, g.granted_by, g.created_at, g.revoked_at, g.revoked_by";
+    static final int GRANT_REASON_MAX = 200;
+    /** 기한은 10년 안. 더 길게 주려면 기한 없음(null)으로 준다 */
+    static final int GRANT_MAX_YEARS = 10;
+    static final int GRANT_LIST_MAX = 500;
+    /** 운영자 이름을 받는 길은 Java판에 아직 없다(Go판 Kit.AdminName). 늘 이 이름으로 적는다 */
+    static final String GRANT_ADMIN_NAME = "admin";
+    // Go의 time.RFC3339 모양만 받는다(자바 파서는 초를 빼도 받아서 먼저 모양을 본다)
+    private static final Pattern RFC3339 = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})$");
+
+    /** 문자 칸이거나 null이어야 한다(Go의 string, *string 디코딩과 같다. 숫자·객체는 400). 칸이 없거나 null이면 null */
+    private String textField(JsonNode body, String name) {
+        JsonNode v = body.get(name);
+        if (v == null || v.isNull()) return null;
+        if (!v.isTextual()) throw svc.bad();
+        return v.asText();
+    }
+
+    /** 요청 본문(1 MiB까지)을 JSON 객체로 읽는다. 비었거나 객체가 아니면 400 */
+    private JsonNode grantBody(HttpServletRequest req) {
+        try {
+            if (req.getContentLengthLong() > IapController.MAX_BODY) throw svc.bad();
+            byte[] data = req.getInputStream().readNBytes(IapController.MAX_BODY + 1);
+            if (data.length > IapController.MAX_BODY) throw svc.bad();
+            JsonNode n = svc.json().readTree(data);
+            if (n == null || n.isMissingNode() || !n.isObject()) throw svc.bad();
+            return n;
+        } catch (java.io.IOException e) {
+            throw svc.bad();
+        }
+    }
+
+    /**
+     * 운영자 지급: 스토어 결제 없이 권한을 준다. POST /admin/iap/users/{id}/grants
+     * 본문 {"entitlement", "expiresAt"(RFC 3339, 없거나 null이면 기한 없음), "reason"(1~200자)}. 응답 201 {"grant": {...}, "replaced": [닫은 지급 번호]}.
+     * 상품 목록에 있는 권한만 받는다(422 iap_grant_unknown). 유저 줄을 잠그고(없으면 404) 같은 권한의 유효한 지급을 닫은 뒤 새 줄을 넣는다.
+     */
+    @PostMapping("/admin/iap/users/{id}/grants")
+    ResponseEntity<Object> grant(HttpServletRequest req, @PathVariable("id") String id) {
+        require(req);
+        Object user = svc.ledger.usersConfig().parseUser(id);
+        if (user == null) throw svc.bad();
+        JsonNode body = grantBody(req);
+        String entitlement = textField(body, "entitlement"), reason = textField(body, "reason"), expiresText = textField(body, "expiresAt");
+        entitlement = entitlement == null ? "" : entitlement.strip();
+        reason = reason == null ? "" : reason.strip();
+        if (entitlement.isEmpty() || entitlement.getBytes(StandardCharsets.UTF_8).length > 64
+                || reason.isEmpty() || reason.codePointCount(0, reason.length()) > GRANT_REASON_MAX) throw svc.bad();
+        OffsetDateTime expires = null;
+        if (expiresText != null && !expiresText.isEmpty()) {
+            OffsetDateTime now = OffsetDateTime.now();
+            try {
+                if (!RFC3339.matcher(expiresText).matches()) throw svc.bad();
+                expires = OffsetDateTime.parse(expiresText);
+            } catch (DateTimeParseException e) {
+                throw svc.bad();
+            }
+            if (!expires.toInstant().isAfter(now.toInstant()) || expires.toInstant().isAfter(now.plusYears(GRANT_MAX_YEARS).toInstant())) throw svc.bad();
+        }
+        final String ent = entitlement, why = reason;
+        final OffsetDateTime until = expires;
+        long[] ids = new long[1];
+        List<Long> replaced = new java.util.ArrayList<>();
+        svc.inTx(() -> {
+            // 상품 목록에 있는 권한만 준다(오타로 아무 효과 없는 지급이 생기지 않게)
+            Boolean known = svc.ledger.jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM iap_products WHERE entitlement=?)", Boolean.class, ent);
+            if (!Boolean.TRUE.equals(known)) throw IapService.api(422, "iap_grant_unknown", "상품 목록에 없는 권한이에요");
+            // 유저 줄을 잠근다: 같은 사람에게 두 운영자가 동시에 주어도 유효한 지급이 하나만 남는다. 없는 사용자면 404
+            svc.ledger.lockUser(user);
+            replaced.addAll(svc.ledger.jdbc.queryForList("UPDATE iap_grants g SET revoked_at=now(), revoked_by=? WHERE g.user_id=? AND g.entitlement=? AND "
+                    + GRANT_ACTIVE + " RETURNING g.id", Long.class, GRANT_ADMIN_NAME, user, ent));
+            ids[0] = svc.ledger.jdbc.queryForObject("INSERT INTO iap_grants(user_id, entitlement, expires_at, reason, granted_by) VALUES(?,?,?,?,?) RETURNING id",
+                    Long.class, user, ent, until, why, GRANT_ADMIN_NAME);
+            return null;
+        });
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("grant", grantRow(ids[0]));
+        out.put("replaced", replaced);
+        return ResponseEntity.status(201).contentType(MediaType.APPLICATION_JSON).body(out);
+    }
+
+    /** 지급 회수. POST /admin/iap/grants/{id}/revoke. 이미 닫혔으면 "already": true, 없는 번호는 404 */
+    @PostMapping("/admin/iap/grants/{id}/revoke")
+    ResponseEntity<Object> revokeGrant(HttpServletRequest req, @PathVariable("id") String id) {
+        require(req);
+        long gid = parseId(id);
+        Integer n = svc.inTx(() -> svc.ledger.jdbc.update("UPDATE iap_grants SET revoked_at=now(), revoked_by=? WHERE id=? AND revoked_at IS NULL", GRANT_ADMIN_NAME, gid));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("grant", grantRow(gid)); // 없는 번호면 404
+        if (n == 0) out.put("already", true);
+        return ok(out);
+    }
+
+    /** 지금 유효한 지급 목록(최근 것부터 500건). GET /admin/iap/grants */
+    @GetMapping("/admin/iap/grants")
+    ResponseEntity<Object> grants(HttpServletRequest req) {
+        require(req);
+        return ok(Map.of("grants", rows("SELECT " + GRANT_COLS + " FROM iap_grants g WHERE " + GRANT_ACTIVE
+                + " ORDER BY g.created_at DESC, g.id DESC LIMIT " + GRANT_LIST_MAX)));
+    }
+
+    /** 지급 한 줄을 운영자 화면 모양으로 준다. 없으면 404 */
+    private Map<String, Object> grantRow(long id) {
+        List<Map<String, Object>> r = rows("SELECT " + GRANT_COLS + ", (" + GRANT_ACTIVE + ") AS active FROM iap_grants g WHERE g.id=?", id);
+        if (r.isEmpty()) throw svc.keyed(404, "not_found", "not_found");
+        return r.get(0);
     }
 }
