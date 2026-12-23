@@ -87,7 +87,30 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 - 같은 DB에 Go판이 붙어도 되게 행 상태, 멱등 키, 잠금 이름, 빌링키 암호문 형식을 맞췄다
 - 카드 번호와 CVC는 받지 않는다. 결제 키, 빌링키, 공급자 응답 본문은 로그와 오류 문구에 싣지 않는다
 - 공급자: 토스(`TossPaymentProvider`)만 있다. PortOne, Stripe, PayPal, 나이스페이, KG이니시스, NHN KCP는 아직 Java판에 없다. 앱이 `io.github.dj258255.iapkit.pay`의 인터페이스를 구현한 빈을 주면 그 경로가 켜진다. 시험에는 `FakePaymentProvider`, `FakeBiller`, `FakeSubscriptionProvider`를 쓴다
-- PG 정산 대사는 아래 장부 절의 `IapSettler` 빈으로 한다. 외부 구매 보고(16.20, 16.21)는 없다
+- PG 정산 대사는 아래 장부 절의 `IapSettler` 빈으로 한다
+
+### 외부 구매 보고(`spec.md` 16.20, 16.21)
+
+스토어 밖에서 끝난 결제를 애플·구글에 보고한다. 테이블, 본문 형식, 거래·환불 ID, 재시도, 잠금 이름이 Go판과 같아서 같은 DB를 함께 써도 된다. web 모듈이 필요하다.
+
+| 설정 | 뜻 |
+|---|---|
+| `iapkit.apple.external-reports` (없으면 `IAP_APPLE_EXTERNAL_REPORTS`) | `on`이면 애플 보고(16.20). 키는 `iapkit.apple.key-p8`, `key-id`, `issuer-id`, `bundle-id`(없으면 Go판과 같은 `IAP_APPLE_*`) |
+| `iapkit.google.external-reports` (없으면 `IAP_GOOGLE_EXTERNAL_REPORTS`) | `on`이면 구글 보고(16.21). 키는 `iapkit.google.key-json`, `package-name`(없으면 `IAP_GOOGLE_KEY_JSON`, `IAP_GOOGLE_PACKAGE`) |
+
+- `on`, `off`, 빈 값이 아니거나, 켰는데 키가 모자라면 시작하지 않는다(설정 값은 YAML 때문에 `true`, `false`도 받는다)
+- 세금은 앱이 `IapExternalTax` 빈으로 준다. 빈이 없으면 거래 줄을 만들지 않는다(애플의 거래 없음·모르는 토큰 보고만 한다)
+- 경로: `POST /iap/web/apple/tokens`. 운영자: `GET /admin/iap/web/{apple|google}/reports`, `POST /admin/iap/web/{apple|google}/reports/{id}/requeue`. 켜지 않은 쪽은 404. 결제 공급자가 하나도 없으면 다른 web 경로처럼 404
+- 결제: `POST /iap/web/checkout`의 `externalPurchaseId`, `googleExternalToken`. 보고를 켜지 않았으면 `404 iap_external_off`
+- `AppleExternal`, `GoogleExternal` 빈을 앱이 직접 주면 그것을 쓴다
+- Go판과 다른 것: 경보에 외부 구매 토큰 ID와 스토어의 사유 문장을 싣지 않는다(사유는 `last_error`와 운영자 목록에 있다). 운영자 목록의 시각은 다른 Java판 경로처럼 초 단위다
+
+```java
+@Bean IapExternalTax externalTax() {
+    // 세율 값은 예시다. 세무 확인 뒤 정한다. 애플은 세 글자 나라, 구글은 두 글자 나라
+    return in -> new IapExternalTax.Tax(in.store().equals("apple") ? "KOR" : "KR", in.amountMilli() / 11);
+}
+```
 
 ## 회계 장부와 정산 대사
 
@@ -204,7 +227,7 @@ tx.execute(st -> {
 
 ## 옮기지 않은 것
 
-- 스토어 밖 결제의 토스 밖 어댑터(PortOne, Stripe, PayPal, 나이스페이, KG이니시스, NHN KCP), PG 정산 대사, 외부 구매 보고(16.20, 16.21)
+- 스토어 밖 결제의 토스 밖 어댑터(PortOne, Stripe, PayPal, 나이스페이, KG이니시스, NHN KCP), PG 정산 대사
 
 - 거절한 알림 로그 제한(Go판의 `iapRejectLine`)
 - `Rules.Messages` 외 앱별 문구 연결 예시
@@ -226,6 +249,7 @@ tx.execute(st -> {
 ## 확인 안 된 것
 
 - 토스와 실제로 통신한 적이 없다. 어댑터는 로컬 가짜 서버로만 시험했다
+- 외부 구매 보고(16.20, 16.21)는 애플·구글과 실제로 통신한 적이 없다. 로컬 가짜 서버로만 시험했다. 같은 DB를 Go 프로세스와 실제로 섞어 돌려 보지는 않았다
 - 애플·구글과 실제로 통신한 적이 없다. 어댑터는 컴파일과 변환 규칙 단위 시험(`StoreAdaptersTest`)만 했다. 어댑터 안에 `확인 필요:` 주석으로 표시했다
   - 애플: `SignedDataVerifier` 생성자 인자 순서와 환경 처리, 운영 확인기가 샌드박스 JWS를 거부할 때의 오류로 가르는 방법, 운영에 거래가 없을 때 샌드박스로 넘기는 조건(404/`TRANSACTION_ID_NOT_FOUND`), 가격 단위, 알림의 환경 문자열
   - 애플 알림 이력(`getNotificationHistory`의 인자와 쪽 나누기, 운영 401일 때 샌드박스만 쓰는 판정), 429 응답을 `APIException`의 상태 코드로 가르는 것
@@ -254,5 +278,6 @@ TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/db?sslmode=disable' ./gradlew 
 - `EdgeCasesTest`, `EdgeAdaptersTest`: 구독 예외 상황(결제 재시도, 무료 체험·할인, 가격 인상 동의)과 통계 두 값. Go `edge_test.go`의 사례
 - `ExtendTest`: 구독 기간 연장(한 번만 늘리기, 응답 유실 뒤 재실행, 날수 불일치, 5번 실패 후 중단, 날수 검사). 가짜 스토어 기준이다
 - `WebPayTest`, `WebBillingTest`, `WebProviderSubTest`, `WebSchemaTest`, `WebTossFlowTest`, `BillingCipherTest`, `CurrenciesTest`, `TossPaymentProviderTest`: 스토어 밖 결제. 가짜 공급자와 로컬 가짜 서버를 쓴다
+- `ExternalReportTest`, `GoogleExternalReportTest`, `ExternalAdaptersTest`, `ExternalConfigTest`: 외부 구매 보고. Go `external_test.go`·`google_external_test.go`·`iap/*external_test.go`의 사례. 애플·구글은 로컬 가짜 서버
 - `MigrationTest`, `ChecksTest`, `StoreAdaptersTest`, `BodyLimitTest`
 - `EventsTest`, `RequestIdTest`, `WebhookTest`, `PublisherTest`: 권한 변경 이벤트 꺼내 가기·커서·보존·거꾸로 커밋, `userDeleted`, 요청 ID(헤더·이벤트·지급·회수), 웹훅(서명 값, 재시도, 포기·다시 보내기, 한 대만 보내기, 본문이 멈춘 받는 쪽의 마감), 출구(재시도, 커서 적기 전에 죽기, 한 대만 내기). Go `events_test.go`·`requestid_test.go`·`webhook_test.go`·`publish_test.go`의 사례. 받는 쪽은 로컬 HTTP 서버

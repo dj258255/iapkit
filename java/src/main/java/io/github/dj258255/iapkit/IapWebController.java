@@ -129,6 +129,62 @@ public class IapWebController {
         return reply(web.billing.consent(user, base.decode(req, IapWebBilling.ConsentBody.class)));
     }
 
+    // ---- 외부 구매 보고(16.20, 16.21). 켜지 않았으면 없는 경로다 ----
+
+    private void onApple(HttpServletRequest req) {
+        on(req);
+        if (web.appleExternal == null) throw notFound();
+    }
+
+    private void onGoogle(HttpServletRequest req) {
+        on(req);
+        if (web.googleExternal == null) throw notFound();
+    }
+
+    private static String param(HttpServletRequest req, String name) {
+        String v = req.getParameter(name);
+        return v == null ? "" : v;
+    }
+
+    record TokenBody(String token) {}
+
+    @PostMapping("/iap/web/apple/tokens")
+    ResponseEntity<Object> externalToken(HttpServletRequest req) {
+        onApple(req);
+        Object user = base.user(req);
+        return reply(web.apple.token(user, base.decode(req, TokenBody.class).token()));
+    }
+
+    record RequeueBody(Boolean rebuild) {}
+
+    @GetMapping("/admin/iap/web/apple/reports")
+    ResponseEntity<Object> appleReports(HttpServletRequest req) {
+        onApple(req);
+        if (!isAdmin(req)) throw notFound();
+        return reply(web.apple.reports(param(req, "state")));
+    }
+
+    @PostMapping("/admin/iap/web/apple/reports/{id}/requeue")
+    ResponseEntity<Object> appleRequeue(@PathVariable("id") String id, HttpServletRequest req) {
+        onApple(req);
+        if (!isAdmin(req)) throw notFound();
+        return reply(web.apple.requeue(id, Boolean.TRUE.equals(base.decode(req, RequeueBody.class).rebuild())));
+    }
+
+    @GetMapping("/admin/iap/web/google/reports")
+    ResponseEntity<Object> googleReports(HttpServletRequest req) {
+        onGoogle(req);
+        if (!isAdmin(req)) throw notFound();
+        return reply(web.google.reports(param(req, "state")));
+    }
+
+    @PostMapping("/admin/iap/web/google/reports/{id}/requeue")
+    ResponseEntity<Object> googleRequeue(@PathVariable("id") String id, HttpServletRequest req) {
+        onGoogle(req);
+        if (!isAdmin(req)) throw notFound();
+        return reply(web.google.requeue(id, Boolean.TRUE.equals(base.decode(req, RequeueBody.class).rebuild())));
+    }
+
     // ---- 운영자 ----
 
     private void requireAdmin(HttpServletRequest req) {

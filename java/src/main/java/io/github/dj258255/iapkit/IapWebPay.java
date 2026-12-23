@@ -148,8 +148,6 @@ class IapWebPay {
         }
         Preparer prep = prov instanceof Preparer p ? p : null;
         if (!method.isEmpty() && prep == null) throw svc.bad(); // 수단을 바로 열 수 없는 공급자
-        // 애플 외부 구매 · 구글 대체 결제 보고(16.20, 16.21)는 Java판에 없다. 토큰을 버리고 받으면 보고가 빠지므로 거절한다
-        if (!external.isEmpty() || !google.isEmpty()) throw IapService.api(404, "iap_external_off", "외부 구매 보고를 쓰지 않아요");
         if (svc.props.isSalesPaused()) throw svc.keyed(409, "iap_sales_paused", "iap_sales_paused");
         if (!svc.allow(user)) throw svc.tooMany();
         String route = prov.route();
@@ -177,7 +175,7 @@ class IapWebPay {
         }
         if (Currencies.exp(q.currency()) == null) throw new IllegalStateException("iap web: unsupported currency " + q.currency() + " for " + route + "/" + productId);
         String orderId = "o_" + UUID.randomUUID().toString().replace("-", "");
-        Instant expires = svc.inTx(() -> open(user, prov, productId, product, q, orderId));
+        Instant expires = svc.inTx(() -> open(user, prov, productId, product, q, orderId, external, google));
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("orderId", orderId);
         out.put("amount", q.amount());
@@ -192,8 +190,12 @@ class IapWebPay {
     }
 
     /** 유저 줄을 잠그고 결제 줄을 연다. 열린 줄의 기한(DB 시각)을 준다 */
-    private Instant open(Object user, PaymentProvider prov, String productId, IapLedger.ProductRow product, Quote q, String orderId) {
+    private Instant open(Object user, PaymentProvider prov, String productId, IapLedger.ProductRow product, Quote q, String orderId,
+                         String external, String google) {
         ledger().lockUser(user);
+        // 외부 구매 토큰(16.20, 16.21). 보고를 켜지 않았으면 받지 않는다(토큰을 버리고 받으면 보고가 빠진다)
+        if (!external.isEmpty()) web.apple.check(user, external, prov.env());
+        if (!google.isEmpty() && web.googleExternal == null) throw IapAppleReports.off();
         if (!q.period().isEmpty()) {
             subs.guard(user, new IapWebSubs.Plan(productId, "", product.entitlement(), "", 0, "")); // 잠근 뒤 한 번 더
         } else if (svc.rules.cap() > 0) {
@@ -214,11 +216,12 @@ class IapWebPay {
                     open.get(0)[0]);
         }
         return ledger().jdbc.queryForObject("""
-                INSERT INTO iap_payments(route, order_id, user_id, product_id, target, units, env, amount, currency, state, check_after, expires_at)
-                VALUES(?,?,?,?,nullif(?,''),?,?,?,?,'pending', now() + make_interval(mins => ?), now() + make_interval(mins => ?))
+                INSERT INTO iap_payments(route, order_id, user_id, product_id, target, units, env, amount, currency, state, check_after, expires_at,
+                external_purchase_id, google_external_token)
+                VALUES(?,?,?,?,nullif(?,''),?,?,?,?,'pending', now() + make_interval(mins => ?), now() + make_interval(mins => ?), nullif(?,''), nullif(?,''))
                 RETURNING expires_at""", (rs, i) -> IapLedger.instant(rs, "expires_at"),
                 prov.route(), orderId, user, productId, q.target(), q.units(), prov.env().value(), q.amount(), q.currency(),
-                CHECKOUT_MINUTES, CHECKOUT_MINUTES);
+                CHECKOUT_MINUTES, CHECKOUT_MINUTES, external, google);
     }
 
     /** 공급자에 결제창을 준비시킨다. 실패하면 방금 넣은 줄을 닫는다(결제 키가 없으니 돈이 나갈 길이 없다) */
@@ -444,12 +447,21 @@ class IapWebPay {
         // 취소 기록. 공급자 취소 키로 한 번만 넣는다
         for (PayCancel c : p.cancels) {
             if (c.key() == null || c.key().isEmpty() || c.amount() <= 0) continue;
+            String key = c.key();
+            long amount = c.amount();
+            if (c.cumulative()) {
+                // 합계만 주는 공급자: 이미 적은 것을 뺀 만큼이 새 취소다. 키에 합계를 붙여 같은 응답을 다시 받아도 한 번만 넣는다
+                Long known = ledger().jdbc.queryForObject("SELECT coalesce(sum(amount),0)::bigint FROM iap_payment_cancels WHERE payment_id=?", Long.class, row.id());
+                amount -= known == null ? 0 : known;
+                if (amount <= 0) continue;
+                key = c.key() + ":" + c.amount();
+            }
             String reason = c.reason() == null || c.reason().isEmpty() ? "-" : c.reason();
             if (reason.codePointCount(0, reason.length()) > REASON_MAX) reason = reason.substring(0, reason.offsetByCodePoints(0, REASON_MAX));
             ledger().jdbc.update("""
                     INSERT INTO iap_payment_cancels(payment_id, provider_cancel_key, amount, reason, requested_by, canceled_at)
                     VALUES(?,?,?,?,'provider',coalesce(?, now())) ON CONFLICT (payment_id, provider_cancel_key) DO NOTHING""",
-                    row.id(), c.key(), c.amount(), reason, IapLedger.ts(c.at()));
+                    row.id(), key, amount, reason, IapLedger.ts(c.at()));
         }
 
         Long purchaseId = row.purchaseId();
@@ -559,6 +571,10 @@ class IapWebPay {
         p.currency = row.currency();
         p.cancels = new ArrayList<>(ledger().jdbc.query("SELECT provider_cancel_key, amount FROM iap_payment_cancels WHERE payment_id=? ORDER BY canceled_at, id",
                 (rs, i) -> new PayCancel(rs.getString(1), rs.getLong(2), "", null), row.id()));
+        // 취소 합계의 기준은 결제 줄이다. 건별 기록이 모자라면(키 없는 취소) 채워, 이미 반영한 취소를 모르는 취소로 보지 않게 한다
+        Long canceled = ledger().jdbc.queryForObject("SELECT canceled_amount FROM iap_payments WHERE id=?", Long.class, row.id());
+        long left = (canceled == null ? 0 : canceled) - p.canceled();
+        if (left > 0) p.cancels.add(new PayCancel("", left, "", null));
         return p;
     }
 

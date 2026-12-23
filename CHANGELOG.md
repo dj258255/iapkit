@@ -26,7 +26,9 @@
   - Java 운영자 경로도 다른 사이트에서 온 바꾸는 요청을 거절한다
 - Java판 스토어 밖 결제: 일반 결제, 빌링키 정기 결제, 공급자가 갱신하는 구독, 운영자 조회·취소. `iapkit.modules=web`과 `PaymentProvider` 빈
   - 상태, 멱등 키, 잠금 이름, 빌링키 암호문 형식이 Go판과 같다. 실제 토스로는 확인하지 않았다
-  - 어댑터는 토스만 있다. 외부 구매 보고(16.20, 16.21)는 없다
+  - 어댑터는 토스만 있다
+  - 외부 구매 보고(16.20, 16.21): Go판과 같은 테이블·경로·환경 변수(`IAP_APPLE_EXTERNAL_REPORTS`, `IAP_GOOGLE_EXTERNAL_REPORTS`). 세금은 `IapExternalTax` 빈. 가짜 서버 시험만 했다
+  - 취소를 합계로만 주는 공급자(이니시스)의 거듭한 부분 취소를 건별로 적는다. `PayCancel`에 `cumulative` 칸
 - Java판 운영자 조회 넷: `GET /admin/iap/purchases`, `daily`, `subscriptions`, `notifications`
 - 보안: 스토어 밖 결제(Go판)
   - PortOne: 테스트 채널로 한 결제를 실연동 주문의 결제로 받을 수 있었다. 조회 응답의 `channel.type`을 보고 주문의 환경과 다르면 지급하지 않는다. 새 칸 `iap.Payment.Env`. PortOne을 쓰면 올린다
