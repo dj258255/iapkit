@@ -140,7 +140,7 @@ class IapNotices {
         }
     }
 
-    private boolean stillEntitled(Object user, Sub s) {
+    boolean stillEntitled(Object user, Sub s) {
         Boolean b = ledger.jdbc.queryForObject("""
                 SELECT EXISTS(SELECT 1 FROM iap_subscriptions o
                   JOIN iap_products p ON p.route=o.route AND p.product_id=o.product_id

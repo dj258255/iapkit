@@ -21,6 +21,8 @@ public class IapProperties {
     private boolean worker = true;
     /** 앱에 보여 줄 사업자 정보(JSON 객체: name, owner, address, phone, email, bizNo, saleNo, host). 없으면 환경 변수 IAP_SELLER_JSON. 저장소에 적지 않는다 */
     private String sellerJson;
+    /** 정기 결제의 빌링키를 잠그는 키 "키ID:base64(32바이트),…"(앞이 지금 잠그는 키). 없으면 환경 변수 IAP_BILLING_KEYS. 둘 다 없으면 정기 결제가 꺼진다. 저장소에 적지 않는다 */
+    private String billingKeys;
     /** 갱신일 며칠 전부터 연 구독에 갱신 예정 고지(T4)를 쓸지. 2~60, 기본 14(한국). 벗어나면 14 */
     private int renewalNoticeDays = 14;
     /** 이벤트를 밀어 줄 받는 곳(spec.md 14.7). iapkit.webhooks[0].name/url/secrets[0]. 이벤트 모듈(iapkit.modules=events)이 있어야 한다 */
@@ -131,6 +133,8 @@ public class IapProperties {
     public void setRefundDailyCap(int refundDailyCap) { this.refundDailyCap = refundDailyCap; }
     public boolean isWorker() { return worker; }
     public void setWorker(boolean worker) { this.worker = worker; }
+    public String getBillingKeys() { return billingKeys; }
+    public void setBillingKeys(String v) { billingKeys = v; }
     public String getSellerJson() { return sellerJson; }
     public void setSellerJson(String sellerJson) { this.sellerJson = sellerJson; }
     public int getRenewalNoticeDays() { return renewalNoticeDays; }

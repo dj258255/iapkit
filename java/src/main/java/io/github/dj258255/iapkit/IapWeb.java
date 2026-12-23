@@ -27,6 +27,15 @@ class IapWeb {
     java.util.function.Consumer<IapAlertEvent> alerts;
     /** 일반 결제와 운영자 취소. 자동 설정이 채운다 */
     IapWebPay pay;
+    /** 정기 결제(빌링키 · 공급자 갱신). 자동 설정이 채운다 */
+    IapWebBilling billing;
+
+    /** 정기 처리의 스토어 밖 결제 단계(16.9, 16.6): 대조, 회차 결제, 공급자 구독. 다룬 수를 준다 */
+    int sweep(java.util.function.BooleanSupplier over) {
+        int n = pay.reconcile(over);
+        if (active()) n += billing.sweep(over) + billing.provider.sweep(over);
+        return n;
+    }
 
     IapWeb(IapService svc, Map<String, PaymentProvider> providers) {
         this.svc = svc;

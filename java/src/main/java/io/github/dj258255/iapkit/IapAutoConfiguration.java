@@ -103,7 +103,7 @@ public class IapAutoConfiguration {
     /** 스토어 밖 결제(16장). 앱이 PaymentProvider 빈을 주면 그 경로가 켜진다 */
     @Bean
     IapWeb iapWeb(IapService svc, IapNotifications notifications, ObjectProvider<PaymentProvider> providers,
-                  org.springframework.context.ApplicationEventPublisher events) {
+                  org.springframework.context.ApplicationEventPublisher events, IapProperties props) {
         Map<String, PaymentProvider> byRoute = new LinkedHashMap<>();
         providers.orderedStream().forEach(p -> byRoute.put(p.route(), p));
         for (String route : byRoute.keySet()) {
@@ -116,6 +116,10 @@ public class IapAutoConfiguration {
         IapWeb web = new IapWeb(svc, byRoute);
         web.alerts = events::publishEvent;
         web.pay = new IapWebPay(web, notifications);
+        // 빌링키를 잠그는 키. 설정이 없으면 환경 변수 IAP_BILLING_KEYS(Go판과 같은 이름). 형식이 틀리면 시작하지 않는다
+        String keys = props.getBillingKeys();
+        web.billing = new IapWebBilling(web, IapBillingCipher.parse(keys == null || keys.isBlank() ? System.getenv("IAP_BILLING_KEYS") : keys));
+        web.pay.subs = web.billing;
         svc.web = web;
         return web;
     }

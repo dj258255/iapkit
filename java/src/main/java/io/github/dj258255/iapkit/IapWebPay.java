@@ -651,7 +651,7 @@ class IapWebPay {
         return replyOutcome(user, out);
     }
 
-    private IapReply replyOutcome(Object user, Outcome out) {
+    IapReply replyOutcome(Object user, Outcome out) {
         Map<String, Object> body = new LinkedHashMap<>();
         switch (out.state) {
             case PAID, PARTIAL -> {

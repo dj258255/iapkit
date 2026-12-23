@@ -153,7 +153,7 @@ public class IapWorker {
         if (web != null && web.pay != null) {
             try {
                 if (over(start, STAGE_PAYMENTS)) cut++;
-                else payments += web.pay.reconcile(() -> over(start, STAGE_PAYMENTS));
+                else payments += web.sweep(() -> over(start, STAGE_PAYMENTS));
             } catch (RuntimeException e) {
                 log.warn("iap sweep web payment stage failed: {}", IapWeb.brief(e));
             }

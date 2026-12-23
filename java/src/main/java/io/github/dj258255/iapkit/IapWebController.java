@@ -9,6 +9,7 @@ import java.util.Map;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -75,6 +76,55 @@ public class IapWebController {
             for (String v : java.util.Collections.list(req.getHeaders(name))) headers.add(name, v);
         }
         return web.pay.webhook(prov, headers, base.readBody(req));
+    }
+
+    // ---- 정기 결제(16.6) ----
+
+    private Object signedIn(HttpServletRequest req) {
+        on(req);
+        return base.user(req);
+    }
+
+    @PostMapping("/iap/web/billing/start")
+    ResponseEntity<Object> billingStart(HttpServletRequest req) {
+        Object user = signedIn(req);
+        return reply(web.billing.start(user, base.decode(req, IapWebBilling.StartBody.class)));
+    }
+
+    @PostMapping("/iap/web/billing/confirm")
+    ResponseEntity<Object> billingConfirm(HttpServletRequest req) {
+        Object user = signedIn(req);
+        return reply(web.billing.confirm(user, base.decode(req, IapWebBilling.ConfirmBody.class)));
+    }
+
+    @GetMapping("/iap/web/billing")
+    ResponseEntity<Object> billingList(HttpServletRequest req) {
+        return reply(web.billing.list(signedIn(req)));
+    }
+
+    @PostMapping("/iap/web/billing/cancel")
+    ResponseEntity<Object> billingCancel(HttpServletRequest req) {
+        Object user = signedIn(req);
+        return reply(web.billing.autoRenew(user, base.decode(req, IapWebBilling.OriginalBody.class), false));
+    }
+
+    @PostMapping("/iap/web/billing/resume")
+    ResponseEntity<Object> billingResume(HttpServletRequest req) {
+        Object user = signedIn(req);
+        return reply(web.billing.autoRenew(user, base.decode(req, IapWebBilling.OriginalBody.class), true));
+    }
+
+    @DeleteMapping("/iap/web/billing/cards/{id}")
+    ResponseEntity<Object> deleteCard(@PathVariable("id") String raw, HttpServletRequest req) {
+        Object user = signedIn(req);
+        web.billing.deleteCard(user, id(raw));
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/iap/web/consents")
+    ResponseEntity<Object> consent(HttpServletRequest req) {
+        Object user = signedIn(req);
+        return reply(web.billing.consent(user, base.decode(req, IapWebBilling.ConsentBody.class)));
     }
 
     // ---- 운영자 ----
