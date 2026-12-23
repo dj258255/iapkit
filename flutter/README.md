@@ -28,7 +28,7 @@
        git:
          url: https://github.com/dj258255/iapkit.git
          path: flutter
-         ref: v0.15.1
+         ref: v0.16.0
    ```
 
    - `ref`에는 판 태그를 적는다. 안 적으면 받을 때마다 최신 `main`이 온다
@@ -85,6 +85,7 @@ await IapService.instance.buy(product, target: '2026');
 
 - 결과는 `lastResult`와 `lastMessage`로 온다. `buy`는 결제 창을 띄우기까지만 기다린다
 - 한 번 사는 상품은 서버에서 그 대상의 계정 연결 값을 받아 스토어에 넘긴다. 앱이 결제 중 꺼지거나 스토어 알림으로 와도 서버가 대상을 잃지 않는다
+- 구독을 팔기 전에 `storeHasSubscription()`이 참이면 이 스토어 계정의 구독이 다른 앱 계정에 연결돼 있는 것이다. 결제 창 대신 `restorePurchases()`로 옮길지 물어본다. 결제 뒤에 알게 되면 `lastMovable`이 참이다. 옮기면 먼저 쓰던 계정의 권한이 꺼지니 저절로 옮기지 않는다
 - 상한에 닿았거나(`iap_cap_full`) 다른 기기가 결제 중이면(`iap_target_busy`) 결제 창을 띄우지 않는다. 문구는 서버 규칙의 문구를 그대로 보인다
 
 ## 웹 결제(스토어 밖 결제)
