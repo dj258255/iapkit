@@ -105,15 +105,22 @@
     kit.StartWorker(ctx)
     ```
 
-  - 단독 서버(C)와 Java판(Kafka 모듈이 나오기 전): 중계기 `iapkit-kafka-relay`를 옆에 띄운다(`docker build -f kafka/Dockerfile .`). 결제 DB에만 붙고 HTTP를 열지 않는다. 환경 변수 `DATABASE_URL`, `IAPKIT_KAFKA_BROKERS`, `IAPKIT_KAFKA_TOPIC`, `IAPKIT_KAFKA_NAME`(기본 `kafka`)
-  - Java 모듈(`iapkit-kafka`)은 아직 없다. Java판에는 `IapEventPublisher`·`IapPublisher` 빈·`IapPublishers#run`(`Kit.RunPublisher`에 해당)이 있어 나중에 그 모듈이 끼울 자리가 있다. 지금은 Java 앱도 중계기를 쓴다
-- 메시지: 키는 사용자 번호(같은 사용자는 같은 파티션에 차례대로), 값은 14.1의 이벤트 JSON, 헤더 `event-id`, `event-type`. 생산자는 멱등(franz-go 기본), `acks=all`. 토픽은 미리 만든다
+  - Java 앱(A·B): 별도 Gradle 모듈 `java/iapkit-kafka`(좌표 `io.github.dj258255:iapkit-kafka`, 아직 배포 전, `kafka-clients`). 핵심 starter에는 Kafka 의존성이 없다
+
+    ```java
+    @Bean IapKafkaPublisher kafkaOut() { return new IapKafkaPublisher(List.of("kafka:9092"), "iapkit.entitlements"); }
+    @Bean IapPublisher kafka(IapKafkaPublisher out) { return new IapPublisher("kafka", out); }
+    ```
+
+  - 단독 서버(C): 중계기 `iapkit-kafka-relay`를 옆에 띄운다(`docker build -f kafka/Dockerfile .`). 결제 DB에만 붙고 HTTP를 열지 않는다. 환경 변수 `DATABASE_URL`, `IAPKIT_KAFKA_BROKERS`, `IAPKIT_KAFKA_TOPIC`, `IAPKIT_KAFKA_NAME`(기본 `kafka`)
+- 메시지: 키는 사용자 번호(같은 사용자는 같은 파티션에 차례대로), 값은 14.1의 이벤트 JSON, 헤더 `event-id`, `event-type`, 있으면 `request-id`. 생산자는 멱등(Go는 franz-go 기본, Java는 `enable.idempotence=true`), `acks=all`. 토픽은 미리 만든다
 - 보내기 작업은 서버 여러 대 중 이름마다 한 대만 돈다(`pg_try_advisory_lock`). `iap_events`를 커서 순서대로 100건씩 읽어 내고, 모두 받아들여지면 커서를 DB(`iap_webhook_state`, 웹훅과 같은 테이블)에 적는다
   - 커서 이름은 웹훅 이름과 겹치면 안 된다
   - 처음 켠 출구는 그때 보이는 끝에서 시작한다. 소비자는 처음 붙을 때 권한을 한 번 모두 읽는다
 - 낸 뒤 커서를 적기 전에 죽으면 같은 묶음을 다시 낸다. 그래서 최소 한 번이다. 소비자는 `event-id`로 거른다
 - 브로커가 안 되면 포기하지 않고 1초~5분 간격으로 다시 낸다. 8번 연속 실패할 때마다 경보
 - 시험(`kafka/kafka_test.go`, CI `kafka` 작업, 진짜 브로커): 7명에게 300건을 넣는 동안 중계기 둘을 10번 죽였다 살리고, 그중 일부는 낸 직후 커서를 적기 전에 죽였다. 토픽에 300건이 모두 있고(다시 나간 것 포함 410~440건), 같은 사용자 안의 차례가 커서 차례와 같았다
+  - Java판의 같은 사례: `IapKafkaRelayTest`(같은 CI 작업)
 - Debezium 같은 변경 추출 도구를 이미 쓰면 `iap_events`를 바로 읽어도 된다. 이때는 보내기 작업을 끈다
 
 ## 5. 계정 삭제를 결제 쪽에 알리기

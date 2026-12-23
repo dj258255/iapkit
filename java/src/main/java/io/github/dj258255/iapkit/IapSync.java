@@ -60,7 +60,7 @@ class IapSync {
         String route = store.route();
         Purchase cur;
         try {
-            cur = store.subscription(originalId);
+            cur = svc.calls.call("subscription", () -> store.subscription(originalId));
         } catch (StoreException e) {
             if (e.type() == StoreException.Type.NOT_FOUND) {
                 touchSubscription(route, originalId);
@@ -132,7 +132,7 @@ class IapSync {
         if (granted[0] && cur.state == State.PAID && !cur.acknowledged) {
             try {
                 svc.confirm(store, new Ref(Kind.SUBSCRIPTION, sub.originalId), cur.productId, false);
-                ledger().markConfirmed(route, key);
+                IapStoreCalls.uninterrupted(() -> ledger().markConfirmed(route, key));
             } catch (RuntimeException e) {
                 log.warn("iap confirm failed (will retry): route={} err={}", route, e.toString());
             }
@@ -235,7 +235,7 @@ class IapSync {
         String route = store.route();
         Purchase p;
         try {
-            p = store.lookup(ref);
+            p = svc.calls.call("lookup", () -> store.lookup(ref));
         } catch (StoreException e) {
             if (e.type() == StoreException.Type.NOT_FOUND) return "스토어에 없는 거래";
             throw new IllegalStateException("거래 조회: " + e.getMessage(), e);
@@ -283,7 +283,7 @@ class IapSync {
         if (r[0] && r[1] && !p.acknowledged) {
             try {
                 svc.confirm(store, ref, p.productId, product.consume());
-                ledger().markConfirmed(route, key);
+                IapStoreCalls.uninterrupted(() -> ledger().markConfirmed(route, key));
             } catch (RuntimeException e) {
                 log.warn("iap confirm failed (will retry): route={} err={}", route, e.toString());
             }

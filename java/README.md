@@ -43,7 +43,7 @@ Go판 iapkit(저장소 맨 위)을 Java(Spring Boot 3)로 옮긴 것이다. 같�
 |---|---|---|
 | `enabled` | 켠다. 꺼져 있으면 빈도 경로도 없다 | false |
 | `migrate` | 시작할 때 마이그레이션을 돌린다 | true |
-| `worker` | 1분마다 정기 대조를 돌리고, 웹훅·출구 보내기 스레드를 띄운다 | true |
+| `worker` | 켜자마자, 그 뒤 1분마다, 새 알림이 오면 바로 정기 대조를 돌리고, 웹훅·출구 보내기 스레드를 띄운다 | true |
 | `events.keep` | 권한 변경 이벤트 보존 기간(`Duration`, 예 `45d`). 1일보다 짧으면 1일(Go판 `Kit.EventKeep`). 이벤트 모듈이 있어야 쓰인다 | 30일 |
 | `webhooks[].name`, `url`, `secrets[]` | 이벤트를 밀어 줄 받는 곳(Go판 `Kit.Webhooks`). 이름은 소문자·숫자·`-`·`_` 63자까지, 서명 키는 `whsec_<base64>` 24바이트 이상(여럿이면 모두로 서명). 틀린 받는 곳은 경보만 남기고 건너뛴다 | |
 | `sales-paused` | 새 판매만 막는다(`sales: false`, 결제 의도 `409 iap_sales_paused`). 이미 결제한 거래의 제출·알림·대조는 그대로 | false |
@@ -117,11 +117,11 @@ tx.execute(st -> {
 - 설정: 환경 변수(`IAP_*`) 대신 Spring 설정(`iapkit.*`)
 - 사용자 확인: `Kit.Auth` 함수 대신 `IapUserResolver`(번호가 UUID이면 Go의 `Kit.AuthID`처럼 `IapUserIdResolver`)
 - 사용자 줄이 없으면 `lockUser`가 `IapUserNotFoundException`을 던지고 HTTP는 404(Go는 `pgx.ErrNoRows`가 404)
-- 단계 마감은 항목 사이에서만 확인한다. 이미 시작한 스토어 호출은 끊지 못한다(Go판은 `context` 마감으로 끊는다)
-- 한도(429) 쉬기는 경로 하나에 한 값이다. Go판은 목록 조회(이력, 환불 목록)의 한도를 따로 센다. 애플 라이브러리 오류에는 `Retry-After`가 없어 애플은 기본 1분만 쉰다
+- 단계 마감은 항목 사이에서만 확인한다. 이미 시작한 스토어 호출은 단계 마감으로 끊지 않는다(Go판은 `context` 마감으로 끊는다. 호출마다 15초 제한은 있다)
+- 한도(429) 쉬기는 Go판처럼 거래 조회와 목록 조회(이력, 환불 목록)를 따로 센다. 애플 라이브러리 오류에는 `Retry-After`가 없어 애플은 기본 1분만 쉰다
 - 운영 지표는 `Kit.Metrics` 대신 Micrometer로 낸다. 앱에 `MeterRegistry` 빈(예: `spring-boot-starter-actuator`)이 있을 때만 켜지고, 없으면 지표는 없다. Micrometer는 선택 의존성이라 키트가 끌어오지 않는다. 앱이 `IapMetrics` 빈을 직접 주면 그것을 쓴다. 이름은 Go와 같은 뜻의 점 표기(`iapkit.verify.requests` 등)이고, Prometheus로 내보내면 Go와 같은 글자(`iapkit_verify_requests_total`)가 된다(`docs/spec.md` 13장)
 - 경보는 `OnAlert` 함수 대신 Spring 이벤트 `IapAlertEvent`로 발행한다(`@EventListener`로 받는다). 로그에는 "iap alert:"로 남는다
-- 스토어 호출에 15초 제한을 요청 단위로 걸지 않았다(구글 어댑터는 10초 연결·읽기 제한, 애플은 라이브러리 기본)
+- 스토어 호출 제한 시간(15초, 목록 조회 30초)은 호출을 별도 스레드에서 돌려 건다. `IapStore` 구현은 부른 쪽의 `ThreadLocal`(트랜잭션, MDC)에 기대지 않는다. 확인·환불·연장은 인터럽트와 떼어 둔다. 제한을 넘긴 호출은 어댑터의 연결·읽기 제한 시간까지 뒤에서 계속될 수 있다
 - 정기 대조는 세션 advisory lock(`iapkit.sweep`, Go와 같은 이름)을 잡은 한 서버만 돈다. Go 서버와 Java 서버가 섞여 있어도 한쪽만 돈다
 - 요청 JSON을 읽는 규칙은 Jackson이다. 예: `units`에 `1.0`을 주면 Go는 거절하고 Jackson은 받는다(시험하지 않음)
 
@@ -133,19 +133,35 @@ tx.execute(st -> {
 - 보관 기간 지난 기록 삭제(탈퇴한 사람의 5년 지난 기록, 하루에 한 번, 1000줄씩)
 - 경보(`IapAlertEvent`, 종류마다 한 시간에 한 번)와 설정 문제 경보(구글 알림 인증 없음, 스토어 설정 일부만 있음)
 - 스토어 한도(429) 쉬기(`StoreException.Type.RATE_LIMITED`. 쉬는 동안 부르지 않고 시도 횟수도 쓰지 않는다), 단계 마감
+- 새 알림이 오면 정기 처리 깨우기, 스토어 호출 15초 제한, 오류 로그 끝의 `req=<ID>`
+- 알림 연결 시험(애플 테스트 알림, `IapProber`): 켠 지 10분 뒤, 그 뒤 하루마다(실패하면 1시간 뒤). 실패는 경보와 `/admin/iap/stats`의 `notificationProbeProblems`에 나온다
 - 운영자 경로 5개, 운영자 지급 경로 3개와 `/iap/me`의 `grants`(UUID 사용자 포함)
 - 권한 변경 이벤트 출구(`spec.md` 14장, 18행): 꺼내 가기 `IapEvents#events(after, limit)`(`Kit.Events`, 오류는 `BadCursorException`·`ExpiredException`·`ModuleOffException`), `IapEvents#userDeleted(user)`(`Kit.UserDeleted`, 앱의 트랜잭션에 참여), 웹훅(`iapkit.webhooks[]`, Standard Webhooks 서명, 약 27시간 재시도, 포기 기록 `iap_webhook_failed`와 경보, `IapWebhooks#resend(id)`, 운영자 경로 `GET /admin/iap/webhooks`·`POST /admin/iap/webhooks/failed/{id}/resend`), 출구 `IapEventPublisher`(`IapPublisher(name, out)` 빈으로 끼우면 정기 작업이 낸다. 따로 돌리려면 `IapPublishers#run`)
 - 요청 ID(`spec.md` 2.6): `/iap/**`·`/admin/iap/**`에 필터 `IapRequestIdFilter`가 `X-Request-Id`를 받아 응답에 돌려주고, 키트의 트랜잭션이 심어 이벤트의 `requestId`로 간다. 앱의 트랜잭션에서는 `IapRequestId.tag(jdbcTemplate)`
 - 웹훅 보내기는 받는 곳마다 스레드 하나가 1초마다 돈다(1분짜리 정기 대조와 따로). 서버가 여러 대여도 받는 곳 이름마다 한 대만 보낸다(DB 잠금)
 
+## Kafka로 내기: `iapkit-kafka` 모듈
+
+- 별도 Gradle 모듈(`java/iapkit-kafka`, 좌표 `io.github.dj258255:iapkit-kafka`, 아직 배포 전). 핵심 starter는 Kafka에 의존하지 않는다
+- `IapKafkaPublisher`가 `IapEventPublisher`를 `kafka-clients`로 구현한다. spring-kafka는 쓰지 않는다
+
+```java
+@Bean IapKafkaPublisher kafkaOut() { return new IapKafkaPublisher(List.of("kafka:9092"), "iapkit.entitlements"); }
+@Bean IapPublisher kafka(IapKafkaPublisher out) { return new IapPublisher("kafka", out); }
+```
+
+- 메시지(Go판 `kafka/`와 같다): 키는 사용자 번호, 값은 이벤트 JSON, 헤더 `event-id`·`event-type`·`request-id`(있으면)
+- `acks=all`, 멱등 생산자, `linger.ms=0`. TLS·SASL은 셋째 인자(`Map<String, Object>`, `ProducerConfig` 키)로 준다
+- 하나라도 실패하면 예외를 던지고 키트가 같은 묶음을 다시 낸다(최소 한 번). 토픽은 미리 만든다
+- `iapkit.worker=true`와 이벤트 모듈(`iapkit.modules=events`)이 있어야 낸다
+- 시험: `./gradlew :iapkit-kafka:test`. 브로커 시험은 `TEST_KAFKA_BROKERS`와 `TEST_DATABASE_URL`이 둘 다 있을 때만 돈다
+
 ## 옮기지 않은 것
 
-- 알림 연결 시험(Probe: 애플 테스트 알림)과 그 실패 경보(`notificationProbeProblems`)
 - 거절한 알림 로그 제한(Go판의 `iapRejectLine`)
 - `Rules.Messages` 외 앱별 문구 연결 예시
 - 지급 이벤트(`IapGrantedEvent`)는 만들지 않기로 했다(위 `IapLedger`로 대신)
-- 이벤트를 꺼내 가는 HTTP 경로(Go 단독 서버의 `GET /v1/events`): `IapEvents` 빈으로 앱이 만든다. Kafka 모듈(`iapkit-kafka`)은 아직 없다
-- 오류 로그 끝의 `req=<ID>`
+- 이벤트를 꺼내 가는 HTTP 경로(Go 단독 서버의 `GET /v1/events`): `IapEvents` 빈으로 앱이 만든다.
 
 ## 사용자 번호가 UUID인 앱
 
@@ -184,6 +200,7 @@ TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/db?sslmode=disable' ./gradlew 
 - `SubscriptionFlowTest`: 구독 갱신·유예·해지 예약·만료·환불·복원, 알림이 먼저 오는 경우, 알림 재시도, 대조의 확인 표시
 - `FeaturesTest`: 구매 내역·사업자 정보, 갱신 예정 고지, 보관 기간 삭제, 한도 쉬기, 빠진 알림·환불 메우기, 경보, 단계 마감, 운영자 경로
 - `GrantsTest`, `UuidIdTest`: 운영자 지급(검증, 422·404, 다시 주기, 회수, 구독과 겹침, 이벤트 트리거, UUID 사용자). Go `grants_test.go`의 사례
+- `ProbeTest`, `AppleProbeTest`, `StoreCallsTest`, `StoreTimeoutTest`, `WakeTest`: 알림 연결 시험(Go `probe_test.go`, `iap/apple_probe_test.go`의 사례), 스토어 호출 제한 시간, 새 알림에 깨우기
 - `AppleOwnershipTest`: 가족 공유 등 본인 것이 아닌 거래는 지급하지 않는다(거래 조회와 구독 상태 조회 모두)
 - `EdgeCasesTest`, `EdgeAdaptersTest`: 구독 예외 상황(결제 재시도, 무료 체험·할인, 가격 인상 동의)과 통계 두 값. Go `edge_test.go`의 사례
 - `ExtendTest`: 구독 기간 연장(한 번만 늘리기, 응답 유실 뒤 재실행, 날수 불일치, 5번 실패 후 중단, 날수 검사). 가짜 스토어 기준이다

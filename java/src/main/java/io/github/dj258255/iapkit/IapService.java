@@ -55,8 +55,12 @@ public class IapService {
     IapSync sync;
     /** 스토어가 한도(429)를 알려 와 쉬는 경로 */
     final IapRest rest = new IapRest();
+    /** 스토어 호출 제한 시간(15초) */
+    final IapStoreCalls calls = new IapStoreCalls();
     /** 켤 때 찾은 설정 문제. 경보와 운영자 통계에 나온다 */
     volatile List<String> configProblems = List.of();
+    /** 알림 연결 시험이 실패한 경로와 이유({@link IapProbe}). 경보와 운영자 통계에 나온다. 서버 메모리에만 둔다 */
+    final Map<String, String> probeProblems = new java.util.concurrent.ConcurrentHashMap<>();
 
     /** 운영 지표(이슈 #52). 자동 설정이 채운다. 없으면 아무 일도 하지 않는다 */
     volatile IapMetrics metrics = IapMetrics.NOOP;
@@ -301,9 +305,13 @@ public class IapService {
         Purchase submitted;
         Purchase current;
         try {
-            submitted = store.lookup(ref);
-            current = submitted;
-            if (asked.kind() == Kind.SUBSCRIPTION) current = store.subscription(submitted.originalTransactionId);
+            // 조회 둘이 제한 시간 하나를 나눠 쓴다(Go판 storeCtx)
+            Purchase[] found = calls.call("lookup", () -> {
+                Purchase p = store.lookup(ref);
+                return new Purchase[] {p, asked.kind() == Kind.SUBSCRIPTION ? store.subscription(p.originalTransactionId) : p};
+            });
+            submitted = found[0];
+            current = found[1];
         } catch (StoreException e) {
             throw storeError(route, e);
         }
@@ -385,7 +393,7 @@ public class IapService {
             try {
                 confirm(store, ref, submitted.productId, consume);
                 try {
-                    ledger.markConfirmed(route, key);
+                    IapStoreCalls.uninterrupted(() -> ledger.markConfirmed(route, key));
                 } catch (RuntimeException e) {
                     log.warn("iap confirm not recorded: route={} err={}", route, e.toString());
                 }
@@ -567,12 +575,12 @@ public class IapService {
      */
     void confirm(IapStore store, Ref ref, String productId, boolean consume) {
         try {
-            store.confirm(ref, productId, consume);
+            calls.detached("confirm", () -> store.confirm(ref, productId, consume));
         } catch (RuntimeException e) {
             if (IapRest.isRateLimit(e)) throw e;
             boolean done;
             try {
-                Purchase cur = store.lookup(ref);
+                Purchase cur = calls.detached("lookup", () -> store.lookup(ref));
                 done = consume && store.route().equals("google") ? cur.consumed : cur.acknowledged;
             } catch (RuntimeException lookupFailed) {
                 throw e;
@@ -602,17 +610,21 @@ public class IapService {
             if (!refundAllowed()) return false; // 하루 상한에 걸렸거나 세기만 하는 모드. 시도 횟수를 쓰지 않는다
             boolean ok = true;
             try {
-                rf.refund(orderId);
+                calls.detached("refund", () -> rf.refund(orderId));
             } catch (RuntimeException e) {
                 if (rest.note(route, e)) return false; // 스토어 한도는 이 거래의 실패가 아니다. 시도 횟수를 쓰지 않는다
                 ok = false;
                 log.warn("iap refund failed (will retry): route={} err={}", route, e.toString());
             }
-            ledger.noteRefundAttempt(route, key, ok, overCap);
-            if (ok && overCap) {
-                ledger.jdbc.update("UPDATE iap_notices SET params = jsonb_set(params, '{autoRefund}', 'true') WHERE kind=? AND dedupe_key=?",
-                        IapNotices.PRODUCT_OVER_CAP, IapNotices.overCapDedupe(route, key));
-            }
+            final boolean done = ok;
+            // 스토어는 환불했을 수 있다. 기록이 끊기면 다음 바퀴가 같은 주문을 또 환불하려 한다
+            IapStoreCalls.uninterrupted(() -> {
+                ledger.noteRefundAttempt(route, key, done, overCap);
+                if (done && overCap) {
+                    ledger.jdbc.update("UPDATE iap_notices SET params = jsonb_set(params, '{autoRefund}', 'true') WHERE kind=? AND dedupe_key=?",
+                            IapNotices.PRODUCT_OVER_CAP, IapNotices.overCapDedupe(route, key));
+                }
+            });
             return ok;
         } catch (RuntimeException e) {
             log.warn("iap refund: route={} err={}", route, e.toString());

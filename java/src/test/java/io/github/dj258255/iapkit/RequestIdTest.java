@@ -11,7 +11,10 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -151,5 +154,17 @@ class RequestIdTest extends EventsTestBase {
         });
         assertEquals("ops-grant", got.get("grant"));
         assertEquals("ops-revoke", got.get("grant_revoke"));
+    }
+
+    // 키트가 남기는 오류 로그 끝에 req=<ID>가 붙는다(Go판 failReq)
+    @Test
+    @ExtendWith(OutputCaptureExtension.class)
+    void requestIdInErrorLog(CapturedOutput out) throws Exception {
+        appleStore.lookupError = new IllegalStateException("boom");
+        var res = mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/iap/purchases").header("X-User", "7")
+                .header(IapRequestId.HEADER, "log-req-1").contentType("application/json")
+                .content(json.writeValueAsBytes(Map.of("route", "apple", "productId", "com.example.pro", "proof", "x")))).andReturn().getResponse();
+        assertEquals(500, res.getStatus());
+        assertTrue(out.getAll().lines().anyMatch(l -> l.contains("iap request failed: java.lang.IllegalStateException: boom req=log-req-1") && l.endsWith("req=log-req-1")), out.getAll());
     }
 }

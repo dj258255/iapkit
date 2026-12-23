@@ -19,6 +19,8 @@ class IapNotifications {
     private final IapService svc;
     /** 서버를 켠 뒤 거절한 알림 요청 수("경로/이유") */
     final Map<String, Integer> rejected = new ConcurrentHashMap<>();
+    /** 새 알림이 오면 정기 처리를 깨운다(Go판 iapWakeUp). 정기 작업이 꺼져 있으면 아무것도 하지 않는다 */
+    volatile Runnable wake = () -> { };
 
     IapNotifications(IapService svc) { this.svc = svc; }
 
@@ -73,6 +75,7 @@ class IapNotifications {
         boolean inserted = record(n, new String(body, java.nio.charset.StandardCharsets.UTF_8));
         svc.metrics.count(IapMetrics.NOTIFY_RECEIVED, "route", route, "result", !inserted ? "duplicate" : n.test() ? "test" : "accepted");
         if (inserted && n.test()) finish(route, n.id(), "ignored", "연결 확인용 알림");
+        if (inserted && !n.test()) wake.run();
         return 200; // 이미 받은 알림에도 200(5xx를 주면 애플이 재시도를 처음부터 다시 한다)
     }
 
@@ -145,6 +148,8 @@ class IapNotifications {
         if (!svc.configProblems.isEmpty()) b.put("configProblems", svc.configProblems);
         b.put("refundDailyCap", svc.props.getRefundDailyCap());
         b.put("salesPaused", svc.props.isSalesPaused());
+        Map<String, String> probes = svc.probeProblems;
+        if (!probes.isEmpty()) b.put("notificationProbeProblems", new java.util.TreeMap<>(probes));
         if (!rejected.isEmpty()) b.put("rejectedNotificationsSinceStart", new java.util.TreeMap<>(rejected));
         return b;
     }
