@@ -151,7 +151,7 @@ func (s *Kit) iapAdminPurchases(w http.ResponseWriter, r *http.Request) error {
 		return bad
 	}
 	const cols = `id, route, product_id, kind, env, state, over_cap, offer_kind, currency, price_milli, country,
-		purchased_at, revoked_at, confirmed_at, refund_requested_at, refund_attempts`
+		purchased_at, revoked_at, refund_milli_percent, confirmed_at, refund_requested_at, refund_attempts`
 	src := `(SELECT ` + cols + `, ` + cfg.idOut + ` AS uid, false AS archived FROM iap_purchases`
 	switch q.Get("archived") {
 	case "":
@@ -187,7 +187,7 @@ func (s *Kit) iapAdminPurchases(w http.ResponseWriter, r *http.Request) error {
 	f.args = append(f.args, limit+1)
 	items, err := iapAdminRows(ctx, s.DB, `SELECT id, uid AS "userId", archived, route, product_id AS "productId", kind, env, state,
 			over_cap AS "overCap", offer_kind AS "offerKind", currency, price_milli AS "priceMilli", country,
-			purchased_at AS "purchasedAt", revoked_at AS "revokedAt", confirmed_at AS "confirmedAt",
+			purchased_at AS "purchasedAt", revoked_at AS "revokedAt", refund_milli_percent AS "refundMilliPercent", confirmed_at AS "confirmedAt",
 			refund_requested_at AS "refundRequestedAt", refund_attempts AS "refundAttempts"
 		FROM `+src+` WHERE `+f.sql()+` ORDER BY purchased_at DESC, id DESC LIMIT $`+strconv.Itoa(len(f.args)), f.args...)
 	if err != nil {

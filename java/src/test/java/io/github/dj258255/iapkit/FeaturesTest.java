@@ -471,11 +471,12 @@ class FeaturesTest extends IapTestBase {
         // 다시 묻기: 스토어가 환불했는데 알림이 빠진 거래를 맞춘다
         appleStore.purchases.get("a-adm").state = State.REVOKED;
         appleStore.purchases.get("a-adm").revokedAt = Instant.now();
+        appleStore.purchases.get("a-adm").refundMilliPercent = 25_000;
         long pid = jdbc.queryForObject("SELECT id FROM iap_purchases WHERE transaction_id='a-adm'", Long.class);
         Resp rs = adminPost("/admin/iap/purchases/" + pid + "/resync");
         assertEquals(200, rs.status(), rs.body().toString());
-        // Go판과 같다: 구독의 거래는 구독 줄만 맞춘다(거래 줄은 알림 처리가 따로 맞춘다)
-        assertNotNull(rs.body().get("purchase"));
+        // 구독 줄과 거래 줄을 함께 맞춘다. 일부 환불이면 비율까지(Go판 TestAdminResyncPartialRefund)
+        assertEquals(25_000, ((Map<String, Object>) rs.body().get("purchase")).get("refund_milli_percent"));
         assertEquals("revoked", jdbc.queryForObject("SELECT state FROM iap_subscriptions WHERE original_id='o-adm'", String.class));
         // 스토어 조회가 실패하면 502이고 바뀌는 것이 없다
         long gid = jdbc.queryForObject("SELECT id FROM iap_purchases WHERE transaction_id='g-adm-tok'", Long.class);
@@ -490,12 +491,14 @@ class FeaturesTest extends IapTestBase {
         assertEquals(200, mo.status());
         List<Map<String, Object>> bought = (List<Map<String, Object>>) mo.body().get("bought");
         assertEquals(2, bought.stream().mapToInt(m -> (Integer) m.get("bought")).sum());
-        assertEquals(0, bought.stream().mapToInt(m -> (Integer) m.get("refunded")).sum());
+        // 위의 다시 묻기가 애플 구독 거래를 일부 환불로 맞췄다
+        assertEquals(1, bought.stream().mapToInt(m -> (Integer) m.get("refunded")).sum());
+        assertEquals(1, bought.stream().mapToInt(m -> (Integer) m.get("partially_refunded")).sum());
         jdbc.update("UPDATE iap_purchases SET state='revoked', revoked_at=now() WHERE transaction_id='g-adm-tok'");
         mo = admin("GET", "/admin/iap/monthly?month=" + month);
         bought = (List<Map<String, Object>>) mo.body().get("bought");
-        assertEquals(1, bought.stream().mapToInt(m -> (Integer) m.get("refunded")).sum());
-        assertEquals(1, ((List<?>) mo.body().get("refunded")).size());
+        assertEquals(2, bought.stream().mapToInt(m -> (Integer) m.get("refunded")).sum());
+        assertEquals(2, ((List<?>) mo.body().get("refunded")).size());
         assertEquals(400, admin("GET", "/admin/iap/monthly?month=2026-13").status());
         assertEquals(400, admin("GET", "/admin/iap/monthly?month=" + month + "&env=other").status());
         assertEquals(0, ((List<?>) admin("GET", "/admin/iap/monthly?month=" + month + "&env=sandbox").body().get("bought")).size());

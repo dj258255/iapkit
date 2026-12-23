@@ -33,7 +33,7 @@ class MigrationTest {
         m.migrate();
         m.migrate(); // 두 번 불러도 같다
         List<String> names = e.jdbc().queryForList("SELECT name FROM iapkit_schema_history ORDER BY version", String.class);
-        assertEquals(List.of("001_iap.sql", "002_notices.sql", "003_plans.sql", "004_intents.sql", "005_order_id.sql", "006_subscription_edge_cases.sql", "007_withdrawn_archive.sql", "008_extensions.sql", "009_ledger.sql", "010_recon.sql", "011_ledger_fees.sql", "012_next_product.sql", "013_service_period.sql", "014_grants.sql", "015_events.sql", "016_webhooks.sql", "017_rate.sql", "018_event_request_id.sql", "019_web_payments.sql", "020_apple_external.sql", "021_google_external.sql", "022_apple_external_lines.sql"), names);
+        assertEquals(List.of("001_iap.sql", "002_notices.sql", "003_plans.sql", "004_intents.sql", "005_order_id.sql", "006_subscription_edge_cases.sql", "007_withdrawn_archive.sql", "008_extensions.sql", "009_ledger.sql", "010_recon.sql", "011_ledger_fees.sql", "012_next_product.sql", "013_service_period.sql", "014_grants.sql", "015_events.sql", "016_webhooks.sql", "017_rate.sql", "018_event_request_id.sql", "019_web_payments.sql", "020_apple_external.sql", "021_google_external.sql", "022_apple_external_lines.sql", "023_partial_refund.sql"), names);
         // 009가 장부 테이블 넷(iap_periods, iap_period_log, iap_journal, iap_journal_lines)을, 010이 대사 테이블 셋(iap_recon_reports, iap_recon_lines, iap_recon_items)을 더했다. 011은 칸과 제약만 바꾼다
         assertEquals(37, e.jdbc().queryForObject("SELECT count(*) FROM information_schema.tables WHERE table_schema=current_schema() AND table_name LIKE 'iap\\_%'", Integer.class)); // 015가 iap_events, iap_event_marks를, 016이 iap_webhook_state, iap_webhook_failed를, 017이 iap_rate를, 019가 웹 결제 테이블 7개를, 020이 외부 구매 보고 테이블 3개를, 021이 구글 외부 거래 테이블 2개를 더함
         // 최종 열 모양: 004가 대상용 계정 연결 값 열을 지웠고 005가 order_id를 더했다
@@ -55,7 +55,7 @@ class MigrationTest {
             e.jdbc().update("INSERT INTO iapkit_schema_history(version, name) VALUES (?,?)", f.version(), f.name());
         }
         new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults(), IapMigrator.ALL_MODULES).migrate(); // 이미 적용한 것은 건너뛴다(오류 없음)
-        assertEquals(22, e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
+        assertEquals(23, e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
     }
 
     @Test
@@ -87,7 +87,7 @@ class MigrationTest {
         for (int i = 0; i < 4; i++) fs.add(pool.submit(() -> new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults(), IapMigrator.ALL_MODULES).migrate()));
         for (var f : fs) f.get();
         pool.shutdown();
-        assertEquals(22, e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
+        assertEquals(23, e.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class));
     }
 
     @Test

@@ -116,12 +116,19 @@ func iapSetTarget(ctx context.Context, q dbtx, route iap.Route, transactionKey, 
 	return *now, err == nil, filled, err
 }
 
+// iapUnitsKept는 원장 줄 b(상품 p)가 지금 인정받는 수량이고, iapUnitsCount는 셀 줄의 조건이다.
+// 일부만 환불된 거래는 돌려주지 않은 비율의 수량을 내려서 인정한다(3칸의 40% 환불 = 1칸, 1칸짜리는 0). 나머지 환불은 0이다
+const (
+	iapUnitsKept  = `(CASE WHEN b.state='paid' THEN p.units ELSE p.units::bigint*(100000-b.refund_milli_percent)/100000 END)::int`
+	iapUnitsCount = `(b.state='paid' OR (b.state='revoked' AND b.refund_milli_percent IS NOT NULL))`
+)
+
 // iapTargetPaid는 그 대상에서 환불되지 않은 거래가 준 수량의 합이다. 상한을 넘게 산 거래(over_cap)는 세지 않는다.
 func iapTargetPaid(ctx context.Context, q dbtx, user userID, target string, allowSandbox bool) (int, error) {
 	var n int
-	err := q.QueryRow(ctx, `SELECT coalesce(sum(p.units),0)::int
+	err := q.QueryRow(ctx, `SELECT coalesce(sum(`+iapUnitsKept+`),0)::int
 		FROM iap_purchases b JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id
-		WHERE b.user_id=$1 AND b.kind='product' AND b.state='paid' AND b.target=$2 AND NOT b.over_cap
+		WHERE b.user_id=$1 AND b.kind='product' AND `+iapUnitsCount+` AND b.target=$2 AND NOT b.over_cap
 			AND ($3 OR b.env='production')`, user, target, allowSandbox).Scan(&n)
 	return n, err
 }
@@ -143,9 +150,9 @@ func (s *Kit) iapSettleCap(ctx context.Context, tx pgx.Tx, user userID, route ia
 			JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id
 			WHERE b.route=$1 AND b.transaction_id=$2 AND b.kind='product' AND b.target IS NOT NULL AND b.user_id=$3
 		), others AS (
-			SELECT coalesce(sum(p.units),0) AS n FROM iap_purchases b
+			SELECT coalesce(sum(`+iapUnitsKept+`),0) AS n FROM iap_purchases b
 			JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id, me
-			WHERE b.user_id=$3 AND b.kind='product' AND b.state='paid' AND b.target=me.target AND NOT b.over_cap
+			WHERE b.user_id=$3 AND b.kind='product' AND `+iapUnitsCount+` AND b.target=me.target AND NOT b.over_cap
 				AND b.id<>me.id AND ($4 OR b.env='production')
 		)
 		UPDATE iap_purchases b SET over_cap = me.over_cap OR others.n + me.units > $5,
@@ -341,22 +348,24 @@ func iapOrderID(kind iap.Kind, p iap.Purchase) string {
 }
 
 // iapRevokePurchase는 환불·취소를 원장에 남긴다. 줄을 지우지 않는다. 바뀐 줄이 있으면 true다.
+// milliPercent는 일부만 환불됐을 때의 비율이다(0이면 전액). 고지의 units는 잠긴 수량이라 부분 환불이면 상품의 수량보다 적다.
 // 같은 SQL 문에서 환불 고지(T9)도 쓴다: 상태만 바뀌고 고지가 빠지는 일이 없게 한다(주인이 있는 줄만).
 // 한 번 사는 상품도 구독도 환불된 거래마다 한 번 알린다(구독은 3월분, 5월분이 따로 환불될 수 있다).
 // 구독 상태 쪽(iapNoteSubscriptionChange)이 하루 안에 같은 구독의 환불을 이미 알렸으면 쓰지 않는다. 상한을 넘게 산 거래(over_cap)는 알리지 않는다.
 // 대상을 몰라 주지 않은 거래는 opened=false를 붙인다. 주인 없는 줄(결제한 계정이 탈퇴)은 받을 사람이 없어 알리지 않는다.
-func iapRevokePurchase(ctx context.Context, q dbtx, route iap.Route, transactionID string, at time.Time) (bool, error) {
+func iapRevokePurchase(ctx context.Context, q dbtx, route iap.Route, transactionID string, at time.Time, milliPercent int) (bool, error) {
 	var changed int
 	err := q.QueryRow(ctx, `WITH r AS (
-			UPDATE iap_purchases SET state='revoked', revoked_at=$3, updated_at=now()
+			UPDATE iap_purchases SET state='revoked', revoked_at=$3, refund_milli_percent=nullif($4::int,0), updated_at=now()
 			WHERE route=$1 AND transaction_id=$2 AND state='paid'
-			RETURNING user_id, kind, product_id, original_id, transaction_id, env, revoked_at, target, over_cap
+			RETURNING user_id, kind, product_id, original_id, transaction_id, env, revoked_at, target, over_cap, refund_milli_percent
 		), n AS (
 			INSERT INTO iap_notices (user_id, kind, template, params, env, dedupe_key)
 			SELECT r.user_id,
 				CASE WHEN r.kind='product' THEN 'product_refunded' ELSE 'subscription_refunded' END, 'T9',
 				jsonb_strip_nulls(jsonb_build_object('route', $1::text, 'productId', r.product_id, 'kind', r.kind,
-					'units', CASE WHEN r.kind='product' THEN p.units END,
+					'units', CASE WHEN r.kind='product' THEN p.units - (p.units::bigint*(100000-coalesce(r.refund_milli_percent,100000))/100000)::int END,
+					'refundMilliPercent', r.refund_milli_percent,
 					'target', r.target,
 					-- 대상을 몰라 주지 않은 거래(서버가 환불함). 앱이 "잠겼다" 대신 "열지 못해 환불했다"고 쓴다
 					'opened', CASE WHEN r.kind='product' AND r.target IS NULL THEN false END,
@@ -371,7 +380,7 @@ func iapRevokePurchase(ctx context.Context, q dbtx, route iap.Route, transaction
 					AND starts_with(x.dedupe_key, 'subscription_refunded:' || $1::text || ':' || r.original_id || ':')
 					AND x.created_at > now() - interval '1 day'))
 			ON CONFLICT (user_id, dedupe_key) DO NOTHING
-		) SELECT count(*)::int FROM r`, string(route), transactionID, at).Scan(&changed)
+		) SELECT count(*)::int FROM r`, string(route), transactionID, at, milliPercent).Scan(&changed)
 	return changed == 1, err
 }
 
@@ -475,10 +484,10 @@ func iapEntitlements(ctx context.Context, q dbtx, user userID, allowSandbox bool
 	if err = rows.Err(); err != nil {
 		return
 	}
-	rows, err = q.Query(ctx, `SELECT b.target, CASE WHEN $3 > 0 THEN least(sum(p.units), $3) ELSE sum(p.units) END::int
+	rows, err = q.Query(ctx, `SELECT b.target, CASE WHEN $3 > 0 THEN least(sum(`+iapUnitsKept+`), $3) ELSE sum(`+iapUnitsKept+`) END::int
 		FROM iap_purchases b JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id
-		WHERE b.user_id=$1 AND b.kind='product' AND b.state='paid' AND ($2 OR b.env='production') AND b.target IS NOT NULL AND NOT b.over_cap
-		GROUP BY b.target`, user, allowSandbox, cap)
+		WHERE b.user_id=$1 AND b.kind='product' AND `+iapUnitsCount+` AND ($2 OR b.env='production') AND b.target IS NOT NULL AND NOT b.over_cap
+		GROUP BY b.target HAVING sum(`+iapUnitsKept+`) > 0`, user, allowSandbox, cap)
 	if err != nil {
 		return
 	}
@@ -693,21 +702,30 @@ func iapEndLinked(ctx context.Context, q dbtx, route iap.Route, linkedID, newID 
 
 // iapSyncPurchaseState는 원장에 있는 거래의 환불 상태를 스토어의 답에 맞춘다. 줄을 지우지 않는다.
 // 환불되면 revoked로, 환불이 되돌려지면 다시 paid로 고친다. 바뀐 줄이 있으면 true다.
-func iapSyncPurchaseState(ctx context.Context, q dbtx, route iap.Route, key string, state iap.State, revokedAt time.Time) (bool, error) {
+func iapSyncPurchaseState(ctx context.Context, q dbtx, route iap.Route, key string, state iap.State, revokedAt time.Time, milliPercent int) (bool, error) {
 	switch state {
 	case iap.StateRevoked:
 		at := revokedAt
 		if at.IsZero() {
 			at = time.Now().UTC()
 		}
-		return iapRevokePurchase(ctx, q, route, key, at)
+		if route == iap.RouteApple {
+			// 이미 환불로 적힌 거래의 비율이 달라졌으면(일부 환불 뒤 나머지도 환불) 되돌렸다가 다시 적는다.
+			// 그래야 수량이 바뀐 것이 권한 변경 이벤트(015의 트리거)로도 나간다. 고지는 거래마다 한 번이라 다시 쓰지 않는다
+			if _, err := q.Exec(ctx, `UPDATE iap_purchases SET state='paid', revoked_at=NULL, refund_milli_percent=NULL
+				WHERE route=$1 AND transaction_id=$2 AND state='revoked' AND refund_milli_percent IS DISTINCT FROM nullif($3::int,0)`,
+				string(route), key, milliPercent); err != nil {
+				return false, err
+			}
+		}
+		return iapRevokePurchase(ctx, q, route, key, at, milliPercent)
 	case iap.StatePaid:
 		// 환불 되돌림은 애플에만 적용한다. 애플은 거래마다 환불 여부를 알려 준다.
 		// 구글 조회는 "지금 유효한가"만 알려 줘서, 환불 알림으로 표시한 줄을 다음 조회가 되살려 버린다.
 		if route != iap.RouteApple {
 			return false, nil
 		}
-		tag, err := q.Exec(ctx, "UPDATE iap_purchases SET state='paid', revoked_at=NULL, updated_at=now() WHERE route=$1 AND transaction_id=$2 AND state='revoked'", string(route), key)
+		tag, err := q.Exec(ctx, "UPDATE iap_purchases SET state='paid', revoked_at=NULL, refund_milli_percent=NULL, updated_at=now() WHERE route=$1 AND transaction_id=$2 AND state='revoked'", string(route), key)
 		return tag.RowsAffected() == 1, err
 	}
 	return false, nil

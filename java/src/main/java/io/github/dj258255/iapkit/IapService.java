@@ -184,11 +184,12 @@ public class IapService {
     /**
      * 내 구매 내역을 최신순으로 준다(ADR-0003 L17). 원장의 줄 그대로이고 환불된 줄도 보인다.
      * 한 번 사는 상품은 units(상품이 주는 수량)와 target(받은 대상)을 준다. 대상의 상한을 넘게 사서 주지 않은 거래는 "overCap":true다.
+     * 일부만 환불됐으면 refundMilliPercent(40% = 40000)를, 한 번 사는 상품이면 남은 수량 unitsKept도 준다.
      * 금액은 스토어가 알려 준 거래에만 있다.
      */
     public IapReply purchases(Object user) {
         List<Map<String, Object>> out = ledger.jdbc.query("""
-                SELECT b.route, b.product_id, b.kind, b.state, b.purchased_at, b.revoked_at, coalesce(p.units,0), coalesce(b.currency,''), b.price_milli, b.target, b.over_cap
+                SELECT b.route, b.product_id, b.kind, b.state, b.purchased_at, b.revoked_at, coalesce(p.units,0), coalesce(b.currency,''), b.price_milli, b.target, b.over_cap, b.refund_milli_percent
                 FROM iap_purchases b LEFT JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id
                 WHERE b.user_id=? AND (? OR b.env='production')
                 ORDER BY b.purchased_at DESC, b.id DESC LIMIT 200""", (rs, i) -> {
@@ -201,9 +202,12 @@ public class IapService {
             m.put("purchasedAt", IapLedger.stamp(IapLedger.instant(rs, "purchased_at")));
             Instant revoked = IapLedger.instant(rs, "revoked_at");
             if (revoked != null) m.put("revokedAt", IapLedger.stamp(revoked));
+            int partial = rs.getInt(12); // NULL이면 0(전액 환불이거나 환불이 아님)
+            if (partial > 0) m.put("refundMilliPercent", partial);
             int units = rs.getInt(7);
             if (kind.equals(Kind.PRODUCT.value()) && units > 0) {
                 m.put("units", units);
+                if (partial > 0) m.put("unitsKept", (int) ((long) units * (100_000 - partial) / 100_000));
                 String target = rs.getString(10);
                 if (target != null) m.put("target", target);
                 if (rs.getBoolean(11)) m.put("overCap", true);

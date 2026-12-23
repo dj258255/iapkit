@@ -214,7 +214,7 @@ func TestUUIDOneTimeSubmitGrantRefund(t *testing.T) {
 
 	// 환불 회수 → 칸이 빠진다 → 되돌림이면 다시 센다
 	key := iapTransactionKey(iap.KindProduct, p)
-	if changed, _, err := e.srv.iapApplyPurchaseState(e.ctx, iap.RouteGoogle, key, iap.StateRevoked, time.Now().UTC()); err != nil || !changed {
+	if changed, _, err := e.srv.iapApplyPurchaseState(e.ctx, iap.RouteGoogle, key, iap.StateRevoked, time.Now().UTC(), 0); err != nil || !changed {
 		t.Fatalf("환불 반영: %v %v", changed, err)
 	}
 	if unitsIn(e.me(token), 2026) != 0 {

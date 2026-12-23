@@ -730,7 +730,7 @@ func TestIAPSweepRefundsOneTimeWithoutYear(t *testing.T) {
 		t.Fatalf("환불을 두 번 요청함: %v", e.google.Refunded)
 	}
 	// 구글이 환불을 처리하면(voided) 환불 고지(T9)가 남는다. 칸을 연 적이 없으니 opened=false
-	if _, err := iapRevokePurchase(e.ctx, e.db, iap.RouteGoogle, old.OriginalTransactionID, time.Now().UTC()); err != nil {
+	if _, err := iapRevokePurchase(e.ctx, e.db, iap.RouteGoogle, old.OriginalTransactionID, time.Now().UTC(), 0); err != nil {
 		t.Fatal(err)
 	}
 	var found bool

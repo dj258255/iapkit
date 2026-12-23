@@ -278,7 +278,7 @@ class LedgerPeriodTest extends LedgerTestBase {
         assertEquals(null, r.body().get("holdUntil"));
         jdbc.queryForObject(purge, Long.class);
         assertEquals("1983-03", jdbc.queryForObject(left, String.class));
-        jdbc.update("UPDATE iap_periods SET purge_hold_until = current_date - 1 WHERE period = '1983-03-01'");
+        jdbc.update("UPDATE iap_periods SET purge_hold_until = (now() AT TIME ZONE 'UTC')::date - 1 WHERE period = '1983-03-01'");
         jdbc.queryForObject(purge, Long.class);
         assertEquals("", jdbc.queryForObject(left, String.class));
     }

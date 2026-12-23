@@ -187,7 +187,7 @@ public class IapBooksJob {
                 + " count(*) FILTER (WHERE " + postable + " AND NOT " + has + " AND src.created_at < ?),"
                 + " count(*) FILTER (WHERE " + postable + " AND src.state = 'revoked' AND " + has + " AND NOT " + open + "),"
                 + " count(*) FILTER (WHERE " + postable + " AND src.state = 'revoked' AND " + has + " AND NOT " + open + " AND src.updated_at < ?),"
-                + " count(*) FILTER (WHERE " + postable + " AND src.state = 'paid' AND " + open + "),"
+                + " count(*) FILTER (WHERE " + postable + " AND " + IapJournal.STALE_REFUND + "),"
                 + " count(*) FILTER (WHERE src.env = 'production' AND src.price_milli = 0),"
                 + " count(*) FILTER (WHERE src.env = 'production' AND (src.price_milli IS NULL OR (src.price_milli > 0 AND src.currency IS NULL))),"
                 + " (SELECT count(*) FROM (SELECT l.journal_id FROM iap_journal_lines l GROUP BY l.journal_id HAVING sum(l.debit_milli) <> sum(l.credit_milli)) u),"

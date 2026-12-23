@@ -155,7 +155,7 @@
 | 칸 | 규칙 |
 |---|---|
 | `entitlements` | 지금 유효한 구독과 운영자 지급이 주는 권한 이름. 이름순, 중복 없음, 없으면 `[]`. 유효: 구독 `state='paid'`이고 (`expires_at > now()` 또는 `grace_until > now()`), 지급(`iap_grants`) `revoked_at IS NULL`이고 (`expires_at IS NULL` 또는 `expires_at > now()`). 시계는 DB 서버 시계. 샌드박스 거래는 서버가 샌드박스를 허용할 때만 센다 |
-| `unitsByTarget` | 대상마다 `kind='product'`, `state='paid'`, `over_cap=false`, `target IS NOT NULL`인 거래의 `units` 합. 상한이 0보다 크면 합을 상한으로 자른다. 산 것이 없는 대상은 키가 없다. 대상 없는 상품은 키가 `""` |
+| `unitsByTarget` | 대상마다 `kind='product'`, `state='paid'`, `over_cap=false`, `target IS NOT NULL`인 거래의 `units` 합. 상한이 0보다 크면 합을 상한으로 자른다. 산 것이 없는 대상은 키가 없다. 대상 없는 상품은 키가 `""`. 일부만 환불된 거래(`state='revoked'`, `refund_milli_percent` 있음)는 `units × (100000 − 비율) ÷ 100000`을 내려서 더한다(3칸의 40% 환불 = 1칸, 1칸짜리는 0) |
 | `capPerTarget` | 상한. 0이면 상한 없음 |
 | `subscription` | 구독이 없으면 `null`. 있으면 하나만: 유효한 것(`active`)이 먼저, 그다음 `expires_at`이 늦은 것. 칸: `route`, `productId`, `planId`, `state`, `active`, `expiresAt`, `autoRenew`, 유예 중이면 `graceUntil`, 요금제 주기를 알면 `period`(`month`/`year`), 권한 없이 결제 재시도 중(애플 billing retry, 구글 계정 보류)이면 `billingRetry: true`, 자동 갱신이 켜져 있고 다음 결제일부터 다른 상품으로 바뀌면(애플 요금제 변경 예약) `nextProductId`. `active` = `state='paid'`이고 (`expires_at > now()` 또는 `grace_until > now()`) |
 | `accountToken` | 유저의 계정 연결 값. 여러 개면 가장 먼저 만든 것(`created_at`, `token` 순) |
@@ -251,7 +251,7 @@
 내 구매 내역. 원장 줄 그대로이고 환불된 줄도 보인다.
 
 - 응답 `200`: `{"purchases":[{…}]}`. 최신순(`purchased_at DESC, id DESC`) 200건. 샌드박스 거래는 서버가 샌드박스를 허용할 때만
-- 한 줄: `route`, `productId`, `kind`, `state`(`paid`/`revoked`), `purchasedAt`, 환불됐으면 `revokedAt`
+- 한 줄: `route`, `productId`, `kind`, `state`(`paid`/`revoked`), `purchasedAt`, 환불됐으면 `revokedAt`, 일부만 환불됐으면 `refundMilliPercent`(1000분의 1퍼센트, 40% = 40000)와 남은 수량 `unitsKept`(한 번 사는 상품만)
   - 한 번 사는 상품(`kind='product'`이고 상품의 `units > 0`)이면 `units`, 대상이 있으면 `target`, 상한을 넘은 거래면 `overCap: true`
   - 금액을 알면 `currency`와 `priceMilli`(둘 다 있을 때만)
 - 근거: `history.go`(`iapPurchases`)
@@ -298,7 +298,7 @@
 | `GET /admin/iap/stats` | 운영 숫자와 경보 상태 |
 | `GET /admin/iap/users/{id}` | 한 유저의 거래, 구독, 받은 알림(최근 50건), 보낸 고지(최근 100건). 구매 토큰과 거래 ID는 내보내지 않고 줄 번호(`id`)로 가리킨다 |
 | `GET /admin/iap/lookup?order=` | 스토어 주문 번호와 정확히 일치하는 거래(거래 ID, 애플 원 거래 ID, `order_id`)의 줄 번호·유저 번호. 최근 20건. 없으면 `404`. 입력은 256자 이하의 보이는 ASCII만 |
-| `GET /admin/iap/monthly?month=2027-01[&env=sandbox]` | 그 달(UTC)에 산 거래와 환불된 거래를 상품·통화별로 센다. 보관 테이블의 거래도 더한다 |
+| `GET /admin/iap/monthly?month=2027-01[&env=sandbox]` | 그 달(UTC)에 산 거래와 환불된 거래를 상품·통화별로 센다. 보관 테이블의 거래도 더한다. `partially_refunded`는 `refunded` 가운데 일부만 환불된 것의 수 |
 | `GET /admin/iap/purchases` | 전체 거래 장부. 조건(`env`, `route`, `state`, `kind`, `product`, `from`·`to`, `issue`, `archived=1`)으로 거르고 `next`를 `beforeAt`·`beforeId`로 주어 다음 쪽을 본다. 조건 전체의 건수(`total`)와 통화별 합계(`sums`)가 같이 온다 |
 | `GET /admin/iap/daily` | 날짜별 구매·환불 수와 소비자가 합계. `from`·`to`가 없으면 전체 기간, `tz`(예: `Asia/Seoul`)로 날짜를 끊는다 |
 | `GET /admin/iap/subscriptions` | 구독 현황(`summary`, `byProduct`, `monthly`)과 구독 목록(`show=active\|cancelling\|grace\|retry\|ended\|revoked`, `before`로 다음 쪽) |
@@ -307,7 +307,7 @@
 | `POST /admin/iap/users/{id}/grants` | (Java판도 같다) 운영자 지급. 본문 `{"entitlement","expiresAt"(RFC 3339, 없거나 `null`이면 기한 없음),"reason"(1~200자)}`. `entitlement`는 `iap_products`에 있는 이름만(아니면 `422 iap_grant_unknown`). 기한은 지금보다 뒤이고 10년 안(아니면 `400`). 트랜잭션에서 유저 줄을 잠그고(없으면 `404`), 같은 사람·같은 권한의 유효한 지급을 닫은 뒤(`revoked_at`, `revoked_by`) 새 줄을 넣는다. `granted_by`는 `Kit.AdminName`(없으면 `admin`. Java판은 `IapAdminName` 빈). 응답 `201 {"grant": {…, "active"}, "replaced": [닫은 번호]}` |
 | `POST /admin/iap/grants/{id}/revoke` | (Java판도 같다) 지급 회수. `revoked_at IS NULL`인 줄만 닫는다. 응답 `200 {"grant": {…}}`, 이미 닫혔으면 `"already": true`. 없는 번호는 `404` |
 | `GET /admin/iap/grants` | (Java판도 같다) 지금 유효한 지급 목록(최근 것부터 500건). 칸: `id`, `user_id`, `entitlement`, `expires_at`, `reason`, `granted_by`, `created_at`, `revoked_at`, `revoked_by`. `GET /admin/iap/users/{id}`의 `grants`에는 그 사람의 지급이 닫힌 것까지(최근 100건, `active` 칸 포함) |
-| `POST /admin/iap/purchases/{id}/resync` | 원장의 거래 한 줄을 스토어에 다시 묻고 알림 처리와 같은 함수로 맞춘다. 응답 `{"result": 메모, "purchase": {…}}`. 스토어 조회 실패는 `502 iap_store_unavailable`, 그 route가 꺼져 있으면 `409 iap_store_off`, 줄이 없으면 `404` |
+| `POST /admin/iap/purchases/{id}/resync` | 원장의 거래 한 줄을 스토어에 다시 묻고 알림 처리와 같은 함수로 맞춘다. 애플 구독의 거래면 구독 상태와 그 거래를 둘 다 묻는다. 응답 `{"result": 메모, "purchase": {…}}`. 스토어 조회 실패는 `502 iap_store_unavailable`, 그 route가 꺼져 있으면 `409 iap_store_off`, 줄이 없으면 `404` |
 
 회계 장부와 정산 대사(v0.7.0, 계정별 원장·총계정원장은 v0.8.0, 수수료 부가세 계정·보관 삭제 보류는 v0.9.0, Go판·Java판). 금액은 1/1000 단위, 통화마다 따로다. 거래 ID, 구매 토큰, 분개의 멱등 키는 내보내지 않고 원장 줄 번호(`purchaseId`)로 가리킨다. 쪽 넘김은 번호가 큰 순이고 `next`를 `before`로, `limit` 1~500(기본 100). 계정별 원장만 오름차순이다(아래). 이름을 남기는 경로는 `Kit.AdminName`(없으면 `admin`)을 쓴다. 사용법과 한계는 [`server.md`의 장부 절](server.md#회계-장부와-정산-대사).
 
@@ -472,6 +472,7 @@
 | `env` | `production` 또는 `sandbox`. 샌드박스도 받되 매출 집계에서 뺀다 |
 | `state` | `paid` 또는 `revoked` |
 | `purchased_at`, `revoked_at` | |
+| `refund_milli_percent` | 스토어가 일부만 돌려준 환불의 비율(023, 애플만). 1000분의 1퍼센트, 1~99999. `NULL`이면 환불되지 않았거나 전액 환불. 환불이 되돌려지면 `NULL` |
 | `confirmed_at` | 스토어 확인(acknowledge, consume)을 마친 시각. 확인이 필요 없으면(애플, 이미 확인된 거래) 넣을 때 채운다 |
 | `currency`, `price_milli`, `country` | `currency`는 `^[A-Z]{3}$`, `country`는 `^[A-Z]{2}$`(ISO 3166-1 두 글자, 애플 세 글자 `KOR`은 서버가 바꿔 넣는다). 모르면 `NULL`. 지급 판단에 쓰지 않는다 |
 | `offer_kind` | 그 거래 회차에 적용된 혜택(006). `free_trial`, `intro_price`, `promotion`, 없으면 `NULL`. 체험 회차와 그 뒤 첫 유료 회차가 이 칸으로 갈린다. 지급 판단에 쓰지 않는다 |
@@ -548,6 +549,10 @@
 ### 5.10 회계 장부(009)
 
 - `iap_journal`: 분개 머리. `event_key`(멱등 키, UNIQUE: `purchase:<route>:<거래>`, `fee:…`, `refund:<route>:<거래>:<n>`, `reversal:<분개 번호>`, `recognition:<route>:<거래>:<YYYY-MM>`, `adjustment:<요청 번호>`, `recon:fee:…`), `kind`(purchase, fee, recognition, refund, settlement, adjustment, reversal), `route`, `transaction_id`, `product_id`, `purchase_kind`, `env`(production 또는 NULL), `country`, `currency`, `occurred_at`, `posted_at`, `period`(회계 시간대 달의 1일), `origin_period`(닫힌 달 대신 적었을 때 원래 달), `reverses_id`(UNIQUE, 한 분개는 한 번만 반대), `basis`(estimated, confirmed), `memo`, `actor`. 사용자 번호와 원장 FK가 없다
+- 부분 환불(023, 애플 `REFUND_PRORATED`): 환불 분개를 비율만큼 적는다. 스토어는 비율만 알려 주므로 추정치이고, 실제 금액은 정산 보고서로 확인한다
+  - 거래의 계정마다 잔액 × 비율을 통화의 최소 단위로 반올림해 되돌린다. 끝수는 `store_receivable`이 받는다. 비율이 없으면 전액
+  - 구독은 환불과 함께 이용이 끝난다. 돌려주지 않은 선수수익은 같은 분개에서 `revenue`로 옮긴다
+  - `memo`에 `partial refund <비율>/100000`을 적는다. 원장의 비율이 메모와 달라지면 반대 분개로 되돌린 뒤 같은 바퀴에 다시 적는다. 마감 확인의 `reversals`도 이런 거래를 센다
 - `iap_journal_lines`: `journal_id`, `account`(10개 계정: `store_receivable`, `deferred_revenue`, `vat_payable`, `revenue`, `refunds`, `store_fee`, `cash`, `fx_difference`, `adjustment`, 011이 더한 `input_vat`), `debit_milli`, `credit_milli`(한쪽만 양수)
 - `iap_periods`: 달마다 한 줄. `state`(open, closed), `closed_at/by`, `reviewed_at/by`, `snapshot`(마감 시산표), `purge_hold_until`(011, 보관 삭제 보류 날짜. NULL이면 없음). `iap_period_log`: 마감·다시 열기·검토·보류 기록(다시 열기와 보류는 사유 필수. 보류 기록의 `hold_until`은 그때 건 날짜, 푼 기록은 NULL)
 - 불변식: 분개마다 차변 합 = 대변 합(커밋 때 검사하는 DEFERRABLE constraint trigger), 줄 없는 머리 금지, 닫힌 달에 넣기 금지(넣기는 달 줄을 `FOR SHARE`로 잡고 마감은 그 줄을 고친다), 분개·줄·기록의 UPDATE·DELETE·TRUNCATE 금지(`ENABLE ALWAYS` 트리거). 보관 기간이 지난 분개는 `iap_ledger_purge(p_before, p_limit)`(SECURITY DEFINER)로만 지운다. 이 함수는 5년보다 최근 날짜를 거부하고(42501) 닫힌 달만 지운다. 011부터 보류 중인 달(`purge_hold_until`이 오늘(UTC) 이후)은 건너뛰고, 보류 중인 달의 반대 분개가 가리키는 분개도 남긴다. search_path 고정과 PUBLIC 실행 권한 회수는 그대로다
@@ -841,7 +846,7 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 
 구독 맞추기: 줄이 있으면 상태만 고치고 주인은 그대로다(주인은 우리 테이블이 정한다. 스토어의 계정 연결 값은 옮긴 뒤에도 옛 값이다). 줄이 없으면 계정 연결 값으로, 없으면 이 구독이 대신한 옛 줄기의 주인으로 주인을 찾아 만들고, 못 찾으면 만들지 않는다("앱이 제출하면 연결됨"). 스토어에 없으면 권한 없음(`inactive`)으로 확정하고(구글은 만료 60일 뒤 더 알려 주지 않는다) `paid`였으면 만료 고지. 결제 대기면 "방금 확인했다"만 남긴다(`updated_at`). 받지 않는 거래(다른 앱, 모르는 상품, 샌드박스 스위치 꺼짐)도 같다(대조가 이 줄만 되풀이하지 않게).
 
-환불 반영(`iapApplyPurchaseState`): 거래의 주인을 읽고 유저 줄을 잠근 뒤(주인이 없으면 잠그지 않음) `paid` → `revoked`로(고지 포함) 또는 `revoked` → `paid`로(애플만) 바꾼다. 구글은 환불 되돌림을 반영하지 않는다: 구글 조회는 "지금 유효한가"만 알려 줘서 환불 알림으로 표시한 줄을 다음 조회가 되살리기 때문이다.
+환불 반영(`iapApplyPurchaseState`): 거래의 주인을 읽고 유저 줄을 잠근 뒤(주인이 없으면 잠그지 않음) `paid` → `revoked`로(고지 포함) 또는 `revoked` → `paid`로(애플만) 바꾼다. 애플의 환불 비율이 적힌 것과 다르면 `paid`로 되돌렸다가 다시 `revoked`로 적는다(이벤트 `purchase`, `refund`가 다시 나간다. 고지는 거래마다 한 번). 구글은 환불 되돌림을 반영하지 않는다: 구글 조회는 "지금 유효한가"만 알려 줘서 환불 알림으로 표시한 줄을 다음 조회가 되살리기 때문이다.
 
 ### 9.2 정기 대조
 
@@ -878,7 +883,7 @@ CREATE TABLE IF NOT EXISTS iapkit_schema_history (
 
 - 시각 표기는 UTC 초 단위 RFC 3339(`2026-12-10T01:02:03Z`). SQL 쪽 표기(`YYYY-MM-DD"T"HH24:MI:SS"Z"`)와 같아야 같은 일이 한 줄로 모인다
 - 환불은 `iapRevokePurchase`가 상태 변경과 같은 SQL 문에서 쓴다. 구독이 하루 안에 같은 구독의 환불을 이미 알렸으면 쓰지 않는다
-- `params`: 공통 `route`, `productId`, `kind`. 구독은 `expiresAt`, 한 번 사는 상품은 `units`와 `target`. `purchase_done`은 결제 시각 `purchasedAt`(구글 구독의 주문 조회가 실패하면 없다. 그때 앱은 `createdAt`을 쓴다). 대상을 몰라 주지 않은 거래의 환불 고지에는 `opened: false`. 금액은 두지 않는다
+- `params`: 공통 `route`, `productId`, `kind`. 구독은 `expiresAt`, 한 번 사는 상품은 `units`와 `target`(환불 고지의 `units`는 잠긴 수량). 일부만 환불됐으면 `refundMilliPercent`. `purchase_done`은 결제 시각 `purchasedAt`(구글 구독의 주문 조회가 실패하면 없다. 그때 앱은 `createdAt`을 쓴다). 대상을 몰라 주지 않은 거래의 환불 고지에는 `opened: false`. 금액은 두지 않는다
 
 근거: `notices.go`, `store.go`(`iapRevokePurchase`)
 

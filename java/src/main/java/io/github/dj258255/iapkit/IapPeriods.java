@@ -109,7 +109,7 @@ class IapPeriods {
         String has = IapJournal.HAS_PURCHASE, open = IapJournal.OPEN_REFUND;
         Map<String, Object> out = books.sql.first("SELECT count(*) FILTER (WHERE NOT " + has + " AND src.purchased_at < ?),"
                 + " count(*) FILTER (WHERE src.state = 'revoked' AND src.revoked_at < ? AND " + has + " AND NOT " + open + "),"
-                + " count(*) FILTER (WHERE src.state = 'paid' AND " + open + ")"
+                + " count(*) FILTER (WHERE " + IapJournal.STALE_REFUND + ")"
                 + " FROM " + IapJournal.SOURCE + " src WHERE " + IapJournal.POSTABLE, (rs, i) -> {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("purchases", rs.getInt(1));

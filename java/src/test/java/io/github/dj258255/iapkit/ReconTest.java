@@ -573,4 +573,19 @@ class ReconTest extends LedgerTestBase {
             }
         }
     }
+
+    /** 애플 부분 환불: 원장 금액에서 환불한 비율만 뺀다(Go판 TestReconApplePartialRefund) */
+    @Test
+    void applePartialRefund() throws Exception {
+        at("2031-06-15 12:00");
+        buy("pr-1", "2031-04-05 10:00").productId("plus.monthly").save();
+        buy("pr-2", "2031-04-06 10:00").productId("plus.monthly").save();
+        service.sync.applyPurchaseState("apple", "pr-2", io.github.dj258255.iapkit.store.State.REVOKED, kst("2031-04-20 10:00"), 40_000);
+        String head = "Start Date\tEnd Date\tVendor Identifier\tQuantity\tPartner Share\tExtended Partner Share\tPartner Share Currency\tSale or Return\tCountry Of Sale\tCustomer Price\tCustomer Currency\n";
+        Resp r = upload("apple_financial", "2031-04", "kr.txt", utf8(head
+                + "04/01/2031\t04/30/2031\tplus.monthly\t2\t7700.00\t15400.00\tKRW\tS\tKR\t11000.00\tKRW\n"
+                + "04/01/2031\t04/30/2031\tplus.monthly\t-1\t3080.00\t-3080.00\tKRW\tR\tKR\t-4400.00\tKRW\n"));
+        assertEquals(201, r.status(), String.valueOf(r.body()));
+        assertEquals(java.util.List.of("matched"), jdbc.queryForList("SELECT status FROM iap_recon_items WHERE purchase_id IS NULL", String.class));
+    }
 }

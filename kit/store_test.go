@@ -304,10 +304,10 @@ func TestIAPPurchaseLedgerAndShelves(t *testing.T) {
 	unitsAre(map[int]int{2026: 3, 2027: 2})
 
 	// 환불하면 줄은 남고 그 연도 대상의 칸 수에서만 빠진다. 두 번 환불해도 한 번만 바뀐다
-	if ok, err := iapRevokePurchase(ctx, db, iap.RouteApple, p.TransactionID, time.Now()); err != nil || !ok {
+	if ok, err := iapRevokePurchase(ctx, db, iap.RouteApple, p.TransactionID, time.Now(), 0); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if ok, _ := iapRevokePurchase(ctx, db, iap.RouteApple, p.TransactionID, time.Now()); ok {
+	if ok, _ := iapRevokePurchase(ctx, db, iap.RouteApple, p.TransactionID, time.Now(), 0); ok {
 		t.Fatal("이미 환불된 거래가 다시 바뀜")
 	}
 	unitsAre(map[int]int{2026: 2, 2027: 2})

@@ -163,8 +163,14 @@ func fromApple(t *api.JWSTransaction) Purchase {
 	if t.RevocationDate != 0 {
 		state = StateRevoked
 	}
+	// 부분 환불의 비율. 범위를 벗어난 값이나 비율 없는 부분 환불은 전액 환불로 둔다(더 준 것으로 남지 않는 쪽)
+	partial := 0
+	if state == StateRevoked && t.RevocationType == api.REFUND_PRORATED && t.RevocationPercentage > 0 && t.RevocationPercentage < 100000 {
+		partial = int(t.RevocationPercentage)
+	}
 	p := Purchase{
 		Route:                 RouteApple,
+		RefundMilliPercent:    partial,
 		State:                 state,
 		Acknowledged:          true,
 		TransactionID:         t.TransactionID,

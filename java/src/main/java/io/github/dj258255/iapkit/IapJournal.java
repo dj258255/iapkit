@@ -32,17 +32,24 @@ class IapJournal {
 
     /** 장부가 읽는 거래: 원장과 탈퇴 보관 테이블 */
     static final String SOURCE = """
-            (SELECT id, route, transaction_id, product_id, kind, env, state, country, currency, price_milli, purchased_at, revoked_at, created_at, updated_at FROM iap_purchases
-            UNION ALL SELECT id, route, transaction_id, product_id, kind, env, state, country, currency, price_milli, purchased_at, revoked_at, created_at, updated_at FROM iap_withdrawn_purchases)""";
+            (SELECT id, route, transaction_id, product_id, kind, env, state, country, currency, price_milli, purchased_at, revoked_at, refund_milli_percent, created_at, updated_at FROM iap_purchases
+            UNION ALL SELECT id, route, transaction_id, product_id, kind, env, state, country, currency, price_milli, purchased_at, revoked_at, refund_milli_percent, created_at, updated_at FROM iap_withdrawn_purchases)""";
     /** 장부에 적을 수 있는 거래: 운영 거래, 가격이 양수, 통화를 앎 */
     static final String POSTABLE = "src.env = 'production' AND src.price_milli > 0 AND src.currency IS NOT NULL";
-    private static final String ROW_COLS = "src.id, src.route, src.transaction_id, src.product_id, src.kind, src.state, src.country, src.currency, src.price_milli, src.purchased_at, src.revoked_at";
+    private static final String ROW_COLS = "src.id, src.route, src.transaction_id, src.product_id, src.kind, src.state, src.country, src.currency, src.price_milli, src.purchased_at, src.revoked_at, coalesce(src.refund_milli_percent, 0)";
     static final String HAS_PURCHASE = "EXISTS (SELECT 1 FROM iap_journal j WHERE j.event_key = 'purchase:' || src.route || ':' || src.transaction_id)";
     static final String OPEN_REFUND = "EXISTS (SELECT 1 FROM iap_journal r WHERE r.route = src.route AND r.transaction_id = src.transaction_id AND r.kind = 'refund'"
             + " AND NOT EXISTS (SELECT 1 FROM iap_journal v WHERE v.reverses_id = r.id))";
 
+    /** 되돌려야 할 환불 분개가 있는 거래: 거래가 다시 paid이거나, 애플의 환불 비율이 분개에 적은 것(메모)과 다르다(Go의 iapStaleRefund) */
+    static final String STALE_REFUND = "((src.state = 'paid' OR (src.state = 'revoked' AND src.route = 'apple')) AND EXISTS (SELECT 1 FROM iap_journal r"
+            + " WHERE r.route = src.route AND r.transaction_id = src.transaction_id AND r.kind = 'refund'"
+            + " AND NOT EXISTS (SELECT 1 FROM iap_journal v WHERE v.reverses_id = r.id)"
+            + " AND (src.state = 'paid' OR coalesce(r.memo, '') <> coalesce('partial refund ' || src.refund_milli_percent || '/100000', ''))))";
+
+    /** 원장의 거래 한 줄. partial은 일부만 환불된 비율(1000분의 1퍼센트), 0이면 전액 환불이거나 환불이 아니다 */
     record Row(long id, String route, String txn, String productId, String kind, String state, String country, String currency, long price,
-               Instant purchasedAt, Instant revokedAt) {}
+               Instant purchasedAt, Instant revokedAt, int partial) {}
 
     /** 분개의 줄 하나. debit과 credit 중 하나만 양수다 */
     record Line(String account, long debit, long credit) {
@@ -196,7 +203,7 @@ class IapJournal {
     private List<Row> rows(String where, Object... args) {
         return books.sql.query("SELECT " + ROW_COLS + " FROM " + SOURCE + " src WHERE " + where, (rs, i) -> new Row(rs.getLong(1), rs.getString(2),
                 rs.getString(3), rs.getString(4), rs.getString(5), rs.getString(6), rs.getString(7) == null ? "" : rs.getString(7), rs.getString(8),
-                rs.getLong(9), IapSql.instant(rs, 10), IapSql.instant(rs, 11)), args);
+                rs.getLong(9), IapSql.instant(rs, 10), IapSql.instant(rs, 11), rs.getInt(12)), args);
     }
 
     /** 잠근 뒤 거래를 다시 읽는다(고른 뒤 환불되거나 되돌려졌을 수 있다). 없으면 null */
@@ -235,6 +242,39 @@ class IapJournal {
         return out;
     }
 
+    /** 부분 환불 분개의 메모. 비율이 달라졌는지도 이 글자로 본다. 전액이면 빈 값 */
+    static String partialMemo(int milliPercent) { return milliPercent <= 0 ? "" : "partial refund " + milliPercent + "/100000"; }
+
+    /** 금액 가운데 환불된 비율의 몫. 통화의 최소 단위로 반올림한다. 가격 상한에 비율을 곱하면 long을 넘어 나눠 곱한다 */
+    static long refundPart(long amount, int milliPercent, String currency) {
+        long unit = IapLedgerConfig.currencyUnit(currency), units = amount / unit;
+        return Math.min((units / 100_000 * milliPercent + (units % 100_000 * milliPercent + 50_000) / 100_000) * unit, amount);
+    }
+
+    /**
+     * 일부만 환불된 거래의 환불 줄(Go의 partialRefundLines). 계정마다 잔액의 그 비율만 되돌리고, 반올림에서 남는 끝수는 store_receivable이 받는다.
+     * closing(구독)이면 환불과 함께 서비스가 끝난 것이므로 돌려주지 않은 선수수익을 같은 분개에서 매출로 옮긴다.
+     */
+    static List<Line> partialRefundLines(Map<String, Long> bal, int milliPercent, String currency, boolean closing) {
+        Map<String, Long> part = new TreeMap<>();
+        long sum = 0;
+        for (Map.Entry<String, Long> e : bal.entrySet()) {
+            if (e.getKey().equals("store_receivable")) continue;
+            long v = refundPart(Math.abs(e.getValue()), milliPercent, currency);
+            if (e.getValue() < 0) v = -v;
+            part.put(e.getKey(), v);
+            sum += v;
+        }
+        part.put("store_receivable", -sum);
+        List<Line> out = refundLines(part);
+        long rest = part.getOrDefault("deferred_revenue", 0L) - bal.getOrDefault("deferred_revenue", 0L);
+        if (closing && rest > 0) {
+            out.add(Line.debit("deferred_revenue", rest));
+            out.add(Line.credit("revenue", rest));
+        }
+        return out;
+    }
+
     /** 원장에 있는데 장부에 없는 분개를 모두 채운다(마감 전 따라잡기와 시험이 쓴다) */
     Fill fill() { return fill(0, 0, () -> false); }
 
@@ -245,7 +285,7 @@ class IapJournal {
     private record Step(String where, Post post, java.util.function.ObjIntConsumer<Fill> add, boolean off, boolean fee) {}
 
     /**
-     * 순서: 구매 → 수수료 → 환불 → 환불 되돌림. 한 쪽은 {@link #BATCH}줄이고 stop이 참이 될 때까지 다음 쪽으로 넘어간다.
+     * 순서: 구매 → 수수료 → 환불 되돌림 → 환불(비율이 바뀐 거래는 되돌린 뒤 같은 바퀴에 다시 적는다). 한 쪽은 {@link #BATCH}줄이고 stop이 참이 될 때까지 다음 쪽으로 넘어간다.
      * 수수료 단계만 원장 번호 feeFrom 다음부터 본다(feeMax &gt; 0이면 그만큼의 후보만). 줄 하나의 실패는 세고 넘어간다.
      */
     Fill fill(long feeFrom, int feeMax, BooleanSupplier stop) {
@@ -275,6 +315,20 @@ class IapJournal {
                     Entry e = cfg.feeEntry(cur, vat);
                     return e != null && insert(e) != null;
                 }), (f, n) -> f.fees += n, cfg.fees.isEmpty(), true),
+                // 환불이 되돌려졌거나(애플) 환불 비율이 달라진 거래: 되돌려지지 않은 환불 분개를 뒤집는다. 비율이 달라진 거래는 바로 아래에서 다시 적는다
+                new Step(STALE_REFUND, r -> books.journalTx(r.route(), r.txn(), () -> {
+                    Row cur = reread(r.route(), r.txn());
+                    if (cur == null) return false;
+                    long open = refunds(r.route(), r.txn()).open();
+                    if (open == 0) return false;
+                    String memo = "refund reversed at store";
+                    if (!cur.state().equals("paid")) {
+                        String was = books.sql.first("SELECT coalesce(memo, '') FROM iap_journal WHERE id=?", (rs, i) -> rs.getString(1), open);
+                        if (!cur.route().equals("apple") || !cur.state().equals("revoked") || partialMemo(cur.partial()).equals(was)) return false;
+                        memo = "refund percentage changed at store";
+                    }
+                    return reverse(open, now, memo, "") != null;
+                }), (f, n) -> f.reversals += n, false, false),
                 // 환불됐는데 되돌려지지 않은 환불 분개가 없는 거래
                 new Step("src.state = 'revoked' AND " + HAS_PURCHASE + " AND NOT " + OPEN_REFUND, r -> {
                     int[] recognized = new int[1];
@@ -285,24 +339,19 @@ class IapJournal {
                         if (rf.open() != 0) return false;
                         // 환불 시각 전에 끝난 달의 인식을 먼저 적는다. 그래야 아래 잔액의 revenue가 "환불 때까지 인식한 금액"이다
                         recognized[0] = recognition.post(cfg, r.route(), r.txn(), now);
-                        List<Line> lines = refundLines(balances(r.route(), r.txn()));
+                        Map<String, Long> bal = balances(r.route(), r.txn());
+                        List<Line> lines = cur.partial() > 0 ? partialRefundLines(bal, cur.partial(), cur.currency(), cur.kind().equals("subscription")) : refundLines(bal);
                         if (lines.isEmpty()) return false;
                         Entry e = new Entry("refund:" + r.route() + ":" + r.txn() + ":" + (rf.count() + 1), "refund");
                         e.of(cur);
                         e.occurredAt = cur.revokedAt() != null ? cur.revokedAt() : cur.purchasedAt();
+                        e.memo = partialMemo(cur.partial());
                         e.lines = lines;
                         return insert(e) != null;
                     });
                     if (posted) res.recognitions += recognized[0];
                     return posted;
-                }, (f, n) -> f.refunds += n, false, false),
-                // 환불이 되돌려진 거래(애플): 되돌려지지 않은 환불 분개가 있는데 거래는 paid
-                new Step("src.state = 'paid' AND " + OPEN_REFUND, r -> books.journalTx(r.route(), r.txn(), () -> {
-                    Row cur = reread(r.route(), r.txn());
-                    if (cur == null || !cur.state().equals("paid")) return false;
-                    long open = refunds(r.route(), r.txn()).open();
-                    return open != 0 && reverse(open, now, "refund reversed at store", "") != null;
-                }), (f, n) -> f.reversals += n, false, false));
+                }, (f, n) -> f.refunds += n, false, false));
         for (Step st : steps) {
             if (st.off()) {
                 if (st.fee()) res.feeDone = true; // 볼 것이 없다

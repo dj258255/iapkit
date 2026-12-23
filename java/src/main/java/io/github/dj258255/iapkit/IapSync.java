@@ -190,20 +190,23 @@ class IapSync {
      * (상한 개수를 바꾸는 쓰기라서, 잠금 없이 하면 동시에 도는 제출이 바뀌기 전 개수를 세서 판정한다).
      * 되돌림(revoked→paid)이면 상한을 다시 판정하고 넘으면 넘김 고지를 쓴다.
      */
-    Applied applyPurchaseState(String route, String key, State state, Instant revokedAt) {
+    Applied applyPurchaseState(String route, String key, State state, Instant revokedAt) { return applyPurchaseState(route, key, state, revokedAt, 0); }
+
+    /** milliPercent는 일부만 환불됐을 때의 비율이다(0이면 전액) */
+    Applied applyPurchaseState(String route, String key, State state, Instant revokedAt, int milliPercent) {
         return svc.inTx(() -> {
             List<Object[]> row = ledger().jdbc.query("SELECT user_id, kind FROM iap_purchases WHERE route=? AND transaction_id=?",
                     (rs, i) -> new Object[] {rs.getObject(1), rs.getString(2)}, route, key);
             if (row.isEmpty()) {
                 // 탈퇴한 계정의 거래로 보관 테이블에 있으면 거기에 남긴다. 주인이 없어 상한도 고지도 없다. 없으면 원장에 없는 거래(다른 환경, 지급 전 환불)
-                return new Applied(ledger().applyArchivedState(route, key, state.value(), revokedAt), false);
+                return new Applied(ledger().applyArchivedState(route, key, state.value(), revokedAt, milliPercent), false);
             }
             Object user = row.get(0)[0];
             String kind = (String) row.get(0)[1];
             if (user != null) ledger().lockUser(user);
             boolean changed = false;
             if (state == State.REVOKED) {
-                changed = ledger().revokePurchase(route, key, revokedAt == null ? Instant.now() : revokedAt);
+                changed = ledger().revokePurchase(route, key, revokedAt == null ? Instant.now() : revokedAt, milliPercent);
             } else if (state == State.PAID) {
                 changed = ledger().unrevokePurchase(route, key);
             }
@@ -241,7 +244,7 @@ class IapSync {
             throw new IllegalStateException("거래 조회: " + e.getMessage(), e);
         }
         String key = IapLedger.transactionKey(ref.kind(), p);
-        Applied a = applyPurchaseState(route, key, p.state, p.revokedAt);
+        Applied a = applyPurchaseState(route, key, p.state, p.revokedAt, p.refundMilliPercent);
         if (a.changed()) {
             if (p.state == State.REVOKED) return "환불 반영";
             if (a.overCap()) return "환불 되돌림 반영(그사이 같은 대상을 또 사서 상한 넘음: 되돌린 거래는 주지 않음)";

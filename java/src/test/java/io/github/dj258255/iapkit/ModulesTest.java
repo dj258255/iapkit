@@ -68,7 +68,7 @@ class ModulesTest {
             new IapMigrator(e.jdbc(), e.tx(), IapUsers.defaults()).migrate();
             assertEquals(18, iapTables(e.jdbc()));
             new IapRetention(e.jdbc()).purge(true);
-            assertEquals(List.of(1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18),
+            assertEquals(List.of(1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 14, 15, 16, 17, 18, 23),
                     e.jdbc().queryForList("SELECT version FROM iapkit_schema_history ORDER BY 1", Integer.class));
         }
 
@@ -87,7 +87,7 @@ class ModulesTest {
             String fn = "SELECT p.proname, md5(p.prosrc) FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname=current_schema() ORDER BY 1";
             assertEquals(all.jdbc().queryForList(fn), later.jdbc().queryForList(fn));
             assertEquals(37, iapTables(later.jdbc()));
-            assertTrue(later.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class) == 22);
+            assertTrue(later.jdbc().queryForObject("SELECT count(*) FROM iapkit_schema_history", Integer.class) == 23);
         }
     }
 }

@@ -122,7 +122,7 @@ class UuidIdTest {
         for (String t : types) assertEquals("uuid", t);
         // 다른 BIGINT 칸(금액)은 그대로다
         assertEquals("bigint", jdbc.queryForObject("SELECT data_type FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='iap_purchases' AND column_name='price_milli'", String.class));
-        assertEquals(List.of("001_iap.sql", "002_notices.sql", "003_plans.sql", "004_intents.sql", "005_order_id.sql", "006_subscription_edge_cases.sql", "007_withdrawn_archive.sql", "008_extensions.sql", "009_ledger.sql", "010_recon.sql", "011_ledger_fees.sql", "012_next_product.sql", "013_service_period.sql", "014_grants.sql", "015_events.sql", "016_webhooks.sql", "017_rate.sql", "018_event_request_id.sql", "019_web_payments.sql", "020_apple_external.sql", "021_google_external.sql", "022_apple_external_lines.sql"),
+        assertEquals(List.of("001_iap.sql", "002_notices.sql", "003_plans.sql", "004_intents.sql", "005_order_id.sql", "006_subscription_edge_cases.sql", "007_withdrawn_archive.sql", "008_extensions.sql", "009_ledger.sql", "010_recon.sql", "011_ledger_fees.sql", "012_next_product.sql", "013_service_period.sql", "014_grants.sql", "015_events.sql", "016_webhooks.sql", "017_rate.sql", "018_event_request_id.sql", "019_web_payments.sql", "020_apple_external.sql", "021_google_external.sql", "022_apple_external_lines.sql", "023_partial_refund.sql"),
                 jdbc.queryForList("SELECT name FROM iapkit_schema_history ORDER BY version", String.class));
     }
 
@@ -193,6 +193,34 @@ class UuidIdTest {
         // 되돌림
         assertTrue(service.sync.applyPurchaseState("apple", "c-r", State.PAID, null).changed());
         assertEquals(100, ledger.units(u1, ""));
+    }
+
+    /** 일부만 환불되면 남은 비율의 수량(내림)만 인정한다. 비율이 바뀌면 다시 맞추고, 번복되면 모두 돌아온다(Go판 TestIAPPartialRefundUnits) */
+    @Test
+    void partialRefundKeepsRemainingUnits() throws Exception {
+        String u1 = newUser();
+        put("c-p", "com.example.coins.100", tokenOf(u1), 0);
+        assertEquals(200, submit(u1, "com.example.coins.100", "c-p", null).status());
+        Instant at = Instant.now();
+        assertTrue(service.sync.applyPurchaseState("apple", "c-p", State.REVOKED, at, 33_333).changed());
+        assertEquals(66, ledger.units(u1, ""), "66.667개는 내려서 66개");
+        assertEquals(34, count("SELECT (params->>'units')::int FROM iap_notices WHERE user_id=?::uuid AND kind='product_refunded'", u1));
+        assertEquals(false, service.sync.applyPurchaseState("apple", "c-p", State.REVOKED, at, 33_333).changed(), "같은 비율이면 그대로");
+        Map<String, Object> row = ((List<Map<String, Object>>) call("GET", "/iap/purchases", u1, null).body().get("purchases")).get(0);
+        assertEquals(33_333, row.get("refundMilliPercent"));
+        assertEquals(66, row.get("unitsKept"));
+        assertTrue(service.sync.applyPurchaseState("apple", "c-p", State.REVOKED, at, 0).changed());
+        assertEquals(0, ledger.units(u1, ""));
+        assertEquals(1, count("SELECT count(*) FROM iap_notices WHERE user_id=?::uuid AND kind='product_refunded'", u1));
+        assertTrue(service.sync.applyPurchaseState("apple", "c-p", State.PAID, null).changed());
+        assertEquals(100, ledger.units(u1, ""));
+        // 탈퇴 보관 줄의 비율도 고친다
+        jdbc.update("WITH m AS (DELETE FROM iap_purchases WHERE transaction_id='c-p' RETURNING " + IapRetention.PURCHASE_COLS + ") INSERT INTO iap_withdrawn_purchases ("
+                + IapRetention.PURCHASE_COLS + ") SELECT " + IapRetention.PURCHASE_COLS + " FROM m");
+        for (int percent : new int[] {40_000, 0, 70_000}) {
+            assertTrue(service.sync.applyPurchaseState("apple", "c-p", State.REVOKED, at, percent).changed());
+            assertEquals(percent, count("SELECT coalesce(refund_milli_percent, 0) FROM iap_withdrawn_purchases WHERE transaction_id='c-p' AND state='revoked'"));
+        }
     }
 
     // ---- 주인 없는 거래 ----

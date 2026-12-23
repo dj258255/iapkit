@@ -94,6 +94,13 @@ public class IapLedger {
         }, user);
     }
 
+    /**
+     * 원장 줄 b(상품 p)가 지금 인정받는 수량과, 셀 줄의 조건(Go의 iapUnitsKept, iapUnitsCount와 같은 SQL).
+     * 일부만 환불된 거래는 돌려주지 않은 비율의 수량을 내려서 인정한다(3칸의 40% 환불 = 1칸, 1칸짜리는 0)
+     */
+    private static final String UNITS_KEPT = "(CASE WHEN b.state='paid' THEN p.units ELSE p.units::bigint*(100000-b.refund_milli_percent)/100000 END)::int";
+    private static final String UNITS_COUNT = "(b.state='paid' OR (b.state='revoked' AND b.refund_milli_percent IS NOT NULL))";
+
     /** 이 키트가 쓰는 사용자 테이블 설정 */
     IapUsers usersConfig() { return users; }
 
@@ -107,10 +114,10 @@ public class IapLedger {
     public int units(Object userId, String target) {
         Object user = users.userOf(userId);
         Integer n = jdbc.queryForObject("""
-                SELECT coalesce(sum(p.units),0)::int
+                SELECT coalesce(sum(@kept),0)::int
                 FROM iap_purchases b JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id
-                WHERE b.user_id=? AND b.kind='product' AND b.state='paid' AND b.target=? AND NOT b.over_cap
-                  AND (? OR b.env='production')""", Integer.class, user, target, allowSandbox);
+                WHERE b.user_id=? AND b.kind='product' AND @count AND b.target=? AND NOT b.over_cap
+                  AND (? OR b.env='production')""".replace("@kept", UNITS_KEPT).replace("@count", UNITS_COUNT), Integer.class, user, target, allowSandbox);
         return n == null ? 0 : n;
     }
 
@@ -298,14 +305,14 @@ public class IapLedger {
                   JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id
                   WHERE b.route=:route AND b.transaction_id=:key AND b.kind='product' AND b.target IS NOT NULL AND b.user_id=:user
                 ), others AS (
-                  SELECT coalesce(sum(p.units),0) AS n FROM iap_purchases b
+                  SELECT coalesce(sum(@kept),0) AS n FROM iap_purchases b
                   JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id, me
-                  WHERE b.user_id=:user AND b.kind='product' AND b.state='paid' AND b.target=me.target AND NOT b.over_cap
+                  WHERE b.user_id=:user AND b.kind='product' AND @count AND b.target=me.target AND NOT b.over_cap
                     AND b.id<>me.id AND (:sandbox OR b.env='production')
                 )
                 UPDATE iap_purchases b SET over_cap = me.over_cap OR others.n + me.units > :cap,
                   updated_at = CASE WHEN NOT me.over_cap AND others.n + me.units > :cap THEN now() ELSE b.updated_at END
-                FROM me, others WHERE b.id=me.id RETURNING b.over_cap""",
+                FROM me, others WHERE b.id=me.id RETURNING b.over_cap""".replace("@kept", UNITS_KEPT).replace("@count", UNITS_COUNT),
                 p().addValue("route", route).addValue("key", key).addValue("user", user).addValue("sandbox", allowSandbox).addValue("cap", cap),
                 (rs, i) -> rs.getBoolean(1));
         return !l.isEmpty() && l.get(0);
@@ -323,9 +330,11 @@ public class IapLedger {
     }
 
     /** 보관 테이블의 거래에 환불(또는 환불 되돌림)을 남긴다. 바뀐 줄이 있으면 true */
-    boolean applyArchivedState(String route, String key, String state, Instant revokedAt) {
-        return jdbc.update("UPDATE iap_withdrawn_purchases SET state=?, revoked_at=CASE WHEN ?='revoked' THEN ?::timestamptz END, updated_at=now()"
-                + " WHERE route=? AND transaction_id=? AND state<>?", state, state, ts(revokedAt == null ? Instant.now() : revokedAt), route, key, state) > 0;
+    boolean applyArchivedState(String route, String key, String state, Instant revokedAt, int milliPercent) {
+        return jdbc.update("UPDATE iap_withdrawn_purchases SET state=?, revoked_at=CASE WHEN ?='revoked' THEN ?::timestamptz END,"
+                + " refund_milli_percent=CASE WHEN ?='revoked' THEN nullif(?::int,0) END, updated_at=now()"
+                + " WHERE route=? AND transaction_id=? AND (state<>? OR (route='apple' AND ?='revoked' AND refund_milli_percent IS DISTINCT FROM nullif(?::int,0)))",
+                state, state, ts(revokedAt == null ? Instant.now() : revokedAt), state, milliPercent, route, key, state, state, milliPercent) > 0;
     }
 
     Owner purchaseOwner(String route, String key) {
@@ -451,10 +460,10 @@ public class IapLedger {
     Map<String, Integer> unitsByTarget(Object user, int cap) {
         Map<String, Integer> out = new LinkedHashMap<>();
         jdbc.query("""
-                SELECT b.target, CASE WHEN ? > 0 THEN least(sum(p.units), ?) ELSE sum(p.units) END::int
+                SELECT b.target, CASE WHEN ? > 0 THEN least(sum(@kept), ?) ELSE sum(@kept) END::int
                 FROM iap_purchases b JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id
-                WHERE b.user_id=? AND b.kind='product' AND b.state='paid' AND (? OR b.env='production') AND b.target IS NOT NULL AND NOT b.over_cap
-                GROUP BY b.target""", rs -> { out.put(rs.getString(1), rs.getInt(2)); }, cap, cap, user, allowSandbox);
+                WHERE b.user_id=? AND b.kind='product' AND @count AND (? OR b.env='production') AND b.target IS NOT NULL AND NOT b.over_cap
+                GROUP BY b.target HAVING sum(@kept) > 0""".replace("@kept", UNITS_KEPT).replace("@count", UNITS_COUNT), rs -> { out.put(rs.getString(1), rs.getInt(2)); }, cap, cap, user, allowSandbox);
         return out;
     }
 
@@ -462,20 +471,27 @@ public class IapLedger {
 
     /**
      * 환불·취소를 원장에 남긴다. 줄을 지우지 않는다. 바뀐 줄이 있으면 true.
+     * milliPercent는 일부만 환불됐을 때의 비율이다(0이면 전액). 고지의 units는 잠긴 수량이라 부분 환불이면 상품의 수량보다 적다.
      * 같은 SQL 문에서 환불 고지(T9)도 쓴다(주인이 있는 줄만, 상한을 넘게 사서 주지 않은 거래는 알리지 않는다).
      */
-    boolean revokePurchase(String route, String transactionId, Instant at) {
+    boolean revokePurchase(String route, String transactionId, Instant at, int milliPercent) {
+        if (route.equals("apple")) {
+            // 이미 환불로 적힌 거래의 비율이 달라졌으면 되돌렸다가 다시 적는다. 그래야 수량이 바뀐 것이 권한 변경 이벤트로도 나간다
+            jdbc.update("UPDATE iap_purchases SET state='paid', revoked_at=NULL, refund_milli_percent=NULL WHERE route=? AND transaction_id=? AND state='revoked'"
+                    + " AND refund_milli_percent IS DISTINCT FROM nullif(?::int,0)", route, transactionId, milliPercent);
+        }
         Integer changed = named.queryForObject("""
                 WITH r AS (
-                  UPDATE iap_purchases SET state='revoked', revoked_at=:at, updated_at=now()
+                  UPDATE iap_purchases SET state='revoked', revoked_at=:at, refund_milli_percent=nullif(CAST(:percent AS int),0), updated_at=now()
                   WHERE route=:route AND transaction_id=:txn AND state='paid'
-                  RETURNING user_id, kind, product_id, original_id, transaction_id, env, revoked_at, target, over_cap
+                  RETURNING user_id, kind, product_id, original_id, transaction_id, env, revoked_at, target, over_cap, refund_milli_percent
                 ), n AS (
                   INSERT INTO iap_notices (user_id, kind, template, params, env, dedupe_key)
                   SELECT r.user_id,
                     CASE WHEN r.kind='product' THEN 'product_refunded' ELSE 'subscription_refunded' END, 'T9',
                     jsonb_strip_nulls(jsonb_build_object('route', CAST(:route AS text), 'productId', r.product_id, 'kind', r.kind,
-                      'units', CASE WHEN r.kind='product' THEN p.units END,
+                      'units', CASE WHEN r.kind='product' THEN p.units - (p.units::bigint*(100000-coalesce(r.refund_milli_percent,100000))/100000)::int END,
+                      'refundMilliPercent', r.refund_milli_percent,
                       'target', r.target,
                       'opened', CASE WHEN r.kind='product' AND r.target IS NULL THEN false END,
                       'revokedAt', to_char(r.revoked_at AT TIME ZONE 'UTC', """ + STAMP_SQL + """
@@ -490,14 +506,14 @@ public class IapLedger {
                       AND x.created_at > now() - interval '1 day'))
                   ON CONFLICT (user_id, dedupe_key) DO NOTHING
                 ) SELECT count(*)::int FROM r""",
-                p().addValue("route", route).addValue("txn", transactionId).addValue("at", ts(at)), Integer.class);
+                p().addValue("route", route).addValue("txn", transactionId).addValue("at", ts(at)).addValue("percent", milliPercent), Integer.class);
         return changed != null && changed == 1;
     }
 
     /** 환불을 되돌린다(애플만 적용: 거래마다 환불 여부를 알려 준다). 바뀐 줄이 있으면 true */
     boolean unrevokePurchase(String route, String key) {
         if (!route.equals("apple")) return false;
-        return jdbc.update("UPDATE iap_purchases SET state='paid', revoked_at=NULL, updated_at=now() WHERE route=? AND transaction_id=? AND state='revoked'", route, key) == 1;
+        return jdbc.update("UPDATE iap_purchases SET state='paid', revoked_at=NULL, refund_milli_percent=NULL, updated_at=now() WHERE route=? AND transaction_id=? AND state='revoked'", route, key) == 1;
     }
 
     record RefundRow(String route, String key) {}

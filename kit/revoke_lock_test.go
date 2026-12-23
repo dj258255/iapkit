@@ -112,7 +112,7 @@ func TestIAPRevokeWaitsForUserLock(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := e.srv.iapApplyPurchaseState(e.ctx, iap.RouteGoogle, key, iap.StateRevoked, time.Now().UTC())
+		_, _, err := e.srv.iapApplyPurchaseState(e.ctx, iap.RouteGoogle, key, iap.StateRevoked, time.Now().UTC(), 0)
 		done <- err
 	}()
 	select {

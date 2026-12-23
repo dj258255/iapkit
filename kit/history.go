@@ -20,6 +20,7 @@ import (
 // 금액은 스토어가 알려 준 거래에만 있다(애플은 거래에, 구글은 주문 조회 orders.get에 있다. 조회가 실패한 구글 거래는 비어 있다).
 //
 // 응답: {"purchases":[{"route","productId","kind","state":"paid|revoked","purchasedAt","revokedAt","units","target","overCap","currency","priceMilli"}]}
+// 일부만 환불됐으면 refundMilliPercent(40% = 40000)를, 한 번 사는 상품이면 남은 수량 unitsKept도 준다.
 // 한 번 사는 상품은 units(상품이 주는 수량)와 target(받은 대상)을 준다. 대상을 모르는 거래는 target이 없다.
 // 대상의 상한을 넘게 사서 주지 않은 거래는 "overCap":true다(환불 대상).
 func (s *Kit) iapPurchases(w http.ResponseWriter, r *http.Request) error {
@@ -28,7 +29,7 @@ func (s *Kit) iapPurchases(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	ctx := r.Context()
-	rows, err := s.DB.Query(ctx, `SELECT b.route, b.product_id, b.kind, b.state, b.purchased_at, b.revoked_at, coalesce(p.units,0), coalesce(b.currency,''), b.price_milli, b.target, b.over_cap
+	rows, err := s.DB.Query(ctx, `SELECT b.route, b.product_id, b.kind, b.state, b.purchased_at, b.revoked_at, coalesce(p.units,0), coalesce(b.currency,''), b.price_milli, b.target, b.over_cap, b.refund_milli_percent
 		FROM iap_purchases b LEFT JOIN iap_products p ON p.route=b.route AND p.product_id=b.product_id
 		WHERE b.user_id=$1 AND ($2 OR b.env='production')
 		ORDER BY b.purchased_at DESC, b.id DESC LIMIT 200`, user, s.IAPSandbox)
@@ -42,18 +43,25 @@ func (s *Kit) iapPurchases(w http.ResponseWriter, r *http.Request) error {
 		var purchased time.Time
 		var revoked *time.Time
 		var units int
+		var partial *int
 		var price *int64
 		var target *string
 		var overCap bool
-		if err = rows.Scan(&route, &product, &kind, &state, &purchased, &revoked, &units, &currency, &price, &target, &overCap); err != nil {
+		if err = rows.Scan(&route, &product, &kind, &state, &purchased, &revoked, &units, &currency, &price, &target, &overCap, &partial); err != nil {
 			return err
 		}
 		item := map[string]any{"route": route, "productId": product, "kind": kind, "state": state, "purchasedAt": purchased.UTC().Format(time.RFC3339)}
 		if revoked != nil {
 			item["revokedAt"] = revoked.UTC().Format(time.RFC3339)
+			if partial != nil {
+				item["refundMilliPercent"] = *partial
+			}
 		}
 		if kind == string(iap.KindProduct) && units > 0 {
 			item["units"] = units
+			if partial != nil {
+				item["unitsKept"] = int(int64(units) * int64(100000-*partial) / 100000)
+			}
 			if target != nil {
 				item["target"] = *target
 			}
@@ -269,7 +277,7 @@ func (s *Kit) iapApplyVoided(ctx context.Context, store iap.Store, v iap.VoidedP
 		if key == "" {
 			continue
 		}
-		c, _, err := s.iapApplyPurchaseState(ctx, store.Route(), key, iap.StateRevoked, at)
+		c, _, err := s.iapApplyPurchaseState(ctx, store.Route(), key, iap.StateRevoked, at, 0)
 		if err != nil {
 			log.Printf("iap voided apply failed: route=%s err=%v", store.Route(), err)
 			return changed

@@ -95,7 +95,11 @@ export interface IapHistoryItem {
   state: string;
   purchasedAt: Date;
   revokedAt: Date | null;
+  /** 일부만 환불됐을 때 돌려준 비율(1000분의 1퍼센트, 40% = 40000). 없으면 전액 환불이거나 환불이 아니다 */
+  refundMilliPercent?: number | null;
   units: number;
+  /** 일부만 환불된 한 번 사는 상품에 남은 수량 */
+  unitsKept?: number | null;
   target: string;
   currency: string | null;
   /** 통화 1단위 = 1000인 정수(서버 D20) */
@@ -113,7 +117,9 @@ export function parseHistoryItem(j: unknown): IapHistoryItem | null {
     state: str(j.state),
     purchasedAt,
     revokedAt: parseDate(j.revokedAt),
+    refundMilliPercent: int(j.refundMilliPercent) ?? null,
     units: int(j.units) ?? 0,
+    unitsKept: int(j.unitsKept) ?? null,
     target: str(j.target),
     currency: typeof j.currency === 'string' ? j.currency : null,
     priceMilli: int(j.priceMilli) ?? null,
@@ -121,6 +127,7 @@ export function parseHistoryItem(j: unknown): IapHistoryItem | null {
 }
 
 export const historyRefunded = (h: IapHistoryItem): boolean => h.state === 'revoked';
+export const historyPartiallyRefunded = (h: IapHistoryItem): boolean => historyRefunded(h) && h.refundMilliPercent != null;
 
 /** 금액: 서버가 가진 값을 통화 코드와 함께 그대로(환율·세금 계산을 하지 않는다). 없으면 null */
 export function historyPrice(h: IapHistoryItem): string | null {

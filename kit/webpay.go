@@ -699,7 +699,7 @@ func (s *Kit) iapPayApply(ctx context.Context, id int64, p iap.Payment) (iapPayO
 		if n := len(p.Cancels); n > 0 && !p.Cancels[n-1].At.IsZero() {
 			at = p.Cancels[n-1].At.UTC()
 		}
-		if _, err = iapRevokePurchase(ctx, tx, row.Route, row.ProviderKey, at); err != nil {
+		if _, err = iapRevokePurchase(ctx, tx, row.Route, row.ProviderKey, at, 0); err != nil {
 			return out, err
 		}
 		if row.SubscriptionID != "" {

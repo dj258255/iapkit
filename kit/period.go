@@ -151,7 +151,7 @@ func (s *Kit) iapCloseCheck(ctx context.Context, q dbtx, cfg *iapLedgerConfig, p
 	err := q.QueryRow(ctx, `SELECT
 			count(*) FILTER (WHERE NOT `+hasPurchase+` AND src.purchased_at < $1)::int,
 			count(*) FILTER (WHERE src.state = 'revoked' AND src.revoked_at < $1 AND `+hasPurchase+` AND NOT `+openRefund+`)::int,
-			count(*) FILTER (WHERE src.state = 'paid' AND `+openRefund+`)::int
+			count(*) FILTER (WHERE `+iapStaleRefund+`)::int
 		FROM `+iapLedgerSource+` src WHERE `+iapLedgerPostable, end).Scan(&b.Purchases, &b.Refunds, &b.Reversals)
 	if err != nil {
 		return b, err

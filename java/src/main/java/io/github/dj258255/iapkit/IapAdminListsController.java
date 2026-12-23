@@ -159,7 +159,7 @@ public class IapAdminListsController {
         }
         int limit = limit(req);
         String cols = "id, route, product_id, kind, env, state, over_cap, offer_kind, currency, price_milli, country, "
-                + "purchased_at, revoked_at, confirmed_at, refund_requested_at, refund_attempts";
+                + "purchased_at, revoked_at, refund_milli_percent, confirmed_at, refund_requested_at, refund_attempts";
         String src = "(SELECT " + cols + ", user_id AS uid, false AS archived FROM iap_purchases" + switch (q(req, "archived")) {
             case "" -> ") p";
             case "1" -> " UNION ALL SELECT " + cols + ", NULL, true FROM iap_withdrawn_purchases) p";
@@ -180,7 +180,7 @@ public class IapAdminListsController {
         List<Map<String, Object>> items = rows("""
                 SELECT id, uid AS "userId", archived, route, product_id AS "productId", kind, env, state,
                   over_cap AS "overCap", offer_kind AS "offerKind", currency, price_milli AS "priceMilli", country,
-                  purchased_at AS "purchasedAt", revoked_at AS "revokedAt", confirmed_at AS "confirmedAt",
+                  purchased_at AS "purchasedAt", revoked_at AS "revokedAt", refund_milli_percent AS "refundMilliPercent", confirmed_at AS "confirmedAt",
                   refund_requested_at AS "refundRequestedAt", refund_attempts AS "refundAttempts",
                   to_char(purchased_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
                 FROM\s""" + src + " WHERE " + f.sql() + " ORDER BY purchased_at DESC, id DESC LIMIT ?", with(f.args, limit + 1));

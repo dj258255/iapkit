@@ -23,7 +23,7 @@ class LedgerMathTest {
     private static IapAccounting.Builder kr() { return acc().vatRate("KR", 1000); }
 
     private static IapJournal.Row row(String route, String kind, String country, String currency, long price) {
-        return new IapJournal.Row(1, route, "t", "ledger.item", kind, "paid", country, currency, price, Instant.now(), null);
+        return new IapJournal.Row(1, route, "t", "ledger.item", kind, "paid", country, currency, price, Instant.now(), null, 0);
     }
 
     private static Map<String, Long> lines(IapJournal.Entry e) {

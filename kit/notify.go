@@ -654,7 +654,7 @@ func (s *Kit) iapProcessNotice(ctx context.Context, n iapNoticeRow) (result, not
 				continue
 			}
 			keys = append(keys, key)
-			if _, _, err := s.iapApplyPurchaseState(ctx, n.Route, key, iap.StateRevoked, now); err != nil {
+			if _, _, err := s.iapApplyPurchaseState(ctx, n.Route, key, iap.StateRevoked, now, 0); err != nil {
 				return "failed", err.Error()
 			}
 		}
@@ -824,7 +824,7 @@ func (s *Kit) iapSyncSubscription(ctx context.Context, store iap.Store, original
 // 트랜잭션 안에서 한다. 잠금 없이 하면 동시에 도는 제출이 바뀌기 전 개수를 세서 판정한다(2026-11-28 조사, 우아한형제들 WMS의 취소 경로 사례).
 // 되돌림(revoked→paid)이면 상한을 다시 판정한다. 환불된 동안 같은 대상을 또 샀으면 되돌린 거래가 넘은 거래가 되고(overCap),
 // 넘김 고지(T15)를 쓴다. 애플은 개발자가 환불할 수 없어 고지가 "애플에 환불을 요청해 주세요"를 안내한다
-func (s *Kit) iapApplyPurchaseState(ctx context.Context, route iap.Route, key string, state iap.State, revokedAt time.Time) (changed, overCap bool, err error) {
+func (s *Kit) iapApplyPurchaseState(ctx context.Context, route iap.Route, key string, state iap.State, revokedAt time.Time, milliPercent int) (changed, overCap bool, err error) {
 	tx, err := iapBegin(ctx, s.DB)
 	if err != nil {
 		return false, false, err
@@ -837,8 +837,10 @@ func (s *Kit) iapApplyPurchaseState(ctx context.Context, route iap.Route, key st
 	if errors.Is(err, pgx.ErrNoRows) {
 		// 탈퇴한 계정의 거래로 보관 테이블에 있으면 거기에 환불(또는 환불 되돌림)을 남긴다. 주인이 없어 상한도 고지도 없다
 		tag, e := tx.Exec(ctx, `UPDATE iap_withdrawn_purchases SET state=$3,
-				revoked_at=CASE WHEN $3='revoked' THEN $4::timestamptz END, updated_at=now()
-			WHERE route=$1 AND transaction_id=$2 AND state<>$3`, string(route), key, string(state), revokedAt)
+				revoked_at=CASE WHEN $3='revoked' THEN $4::timestamptz END,
+				refund_milli_percent=CASE WHEN $3='revoked' THEN nullif($5::int,0) END, updated_at=now()
+			WHERE route=$1 AND transaction_id=$2
+				AND (state<>$3 OR (route='apple' AND $3='revoked' AND refund_milli_percent IS DISTINCT FROM nullif($5::int,0)))`, string(route), key, string(state), revokedAt, milliPercent)
 		if e != nil {
 			return false, false, e
 		}
@@ -855,7 +857,7 @@ func (s *Kit) iapApplyPurchaseState(ctx context.Context, route iap.Route, key st
 			return false, false, err
 		}
 	}
-	if changed, err = iapSyncPurchaseState(ctx, tx, route, key, state, revokedAt); err != nil {
+	if changed, err = iapSyncPurchaseState(ctx, tx, route, key, state, revokedAt, milliPercent); err != nil {
 		return false, false, err
 	}
 	if changed && state == iap.StatePaid && kind == string(iap.KindProduct) && !user.none() {
@@ -891,7 +893,7 @@ func (s *Kit) iapSyncPurchase(ctx context.Context, store iap.Store, ref iap.Ref)
 		return "", fmt.Errorf("거래 조회: %w", err)
 	}
 	key := iapTransactionKey(ref.Kind, p)
-	changed, reversedOverCap, err := s.iapApplyPurchaseState(ctx, route, key, p.State, p.RevokedAt)
+	changed, reversedOverCap, err := s.iapApplyPurchaseState(ctx, route, key, p.State, p.RevokedAt, p.RefundMilliPercent)
 	if err != nil {
 		return "", err
 	}

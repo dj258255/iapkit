@@ -116,7 +116,7 @@ public class IapAdminController {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("userId", user instanceof UUID ? user.toString() : user);
         out.put("purchases", rows("""
-                SELECT id, route, product_id, kind, env, state, target, over_cap, purchased_at, revoked_at, confirmed_at,
+                SELECT id, route, product_id, kind, env, state, target, over_cap, purchased_at, revoked_at, refund_milli_percent, confirmed_at,
                        refund_requested_at, refund_attempts, currency, price_milli
                 FROM iap_purchases WHERE user_id=? ORDER BY purchased_at DESC, id DESC LIMIT 200""", user));
         out.put("subscriptions", rows("""
@@ -162,6 +162,9 @@ public class IapAdminController {
         String note;
         try {
             note = kind.equals(Kind.SUBSCRIPTION.value()) ? svc.sync.syncSubscription(store, original) : svc.sync.syncPurchase(store, new Ref(Kind.PRODUCT, key));
+            // 애플은 거래마다 환불 여부와 비율을 알려 준다. 구독 상태만 물으면 지난 회차의 환불(일부 환불의 비율 포함)은 고쳐지지 않는다
+            if (kind.equals(Kind.SUBSCRIPTION.value()) && route.equals("apple"))
+                note += ". 거래: " + svc.sync.syncPurchase(store, new Ref(Kind.SUBSCRIPTION, key));
         } catch (RuntimeException e) {
             svc.rest.note(route, e);
             // 언제 무엇을 다시 물었는지는 서버 로그에 남는다(운영자 확인이 하나라 누구인지는 문의 기록으로 맞춰 본다)
@@ -171,7 +174,7 @@ public class IapAdminController {
         log.info("iap admin resync: purchase={} route={} kind={} note={}", pid, route, kind, note);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("result", note);
-        List<Map<String, Object>> row = rows("SELECT id, route, product_id, kind, env, state, target, over_cap, purchased_at, revoked_at, confirmed_at FROM iap_purchases WHERE id=?", pid);
+        List<Map<String, Object>> row = rows("SELECT id, route, product_id, kind, env, state, target, over_cap, purchased_at, revoked_at, refund_milli_percent, confirmed_at FROM iap_purchases WHERE id=?", pid);
         if (row.size() == 1) out.put("purchase", row.get(0));
         return ok(out);
     }
@@ -238,15 +241,17 @@ public class IapAdminController {
         out.put("bought", rows("""
                 SELECT route, product_id, kind, currency, count(*)::int AS bought,
                        (count(*) FILTER (WHERE state = 'revoked'))::int AS refunded,
+                       (count(*) FILTER (WHERE state = 'revoked' AND refund_milli_percent IS NOT NULL))::int AS partially_refunded,
                        (count(*) FILTER (WHERE price_milli IS NULL))::int AS no_price,
                        coalesce(sum(price_milli), 0)::bigint AS consumer_total_milli
-                FROM (SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at FROM iap_purchases
-                      UNION ALL SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at FROM iap_withdrawn_purchases) all_purchases WHERE env = ? AND purchased_at >= ? AND purchased_at < ?
+                FROM (SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at, refund_milli_percent FROM iap_purchases
+                      UNION ALL SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at, refund_milli_percent FROM iap_withdrawn_purchases) all_purchases WHERE env = ? AND purchased_at >= ? AND purchased_at < ?
                 GROUP BY 1, 2, 3, 4 ORDER BY 1, 2, 3, 4""", env, from, to));
         out.put("refunded", rows("""
-                SELECT route, product_id, kind, count(*)::int AS refunded
-                FROM (SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at FROM iap_purchases
-                      UNION ALL SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at FROM iap_withdrawn_purchases) all_purchases WHERE env = ? AND revoked_at >= ? AND revoked_at < ?
+                SELECT route, product_id, kind, count(*)::int AS refunded,
+                       (count(*) FILTER (WHERE refund_milli_percent IS NOT NULL))::int AS partially_refunded
+                FROM (SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at, refund_milli_percent FROM iap_purchases
+                      UNION ALL SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at, refund_milli_percent FROM iap_withdrawn_purchases) all_purchases WHERE env = ? AND revoked_at >= ? AND revoked_at < ?
                 GROUP BY 1, 2, 3 ORDER BY 1, 2, 3""", env, from, to));
         return ok(out);
     }

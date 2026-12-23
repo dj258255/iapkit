@@ -52,7 +52,7 @@ func (s *Kit) iapAdminUser(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	out := map[string]any{"userId": user.jsonValue()}
 	for name, sql := range map[string]string{
-		"purchases": `SELECT id, route, product_id, kind, env, state, target, over_cap, purchased_at, revoked_at, confirmed_at,
+		"purchases": `SELECT id, route, product_id, kind, env, state, target, over_cap, purchased_at, revoked_at, refund_milli_percent, confirmed_at,
 				refund_requested_at, refund_attempts, currency, price_milli
 			FROM iap_purchases WHERE user_id=$1 ORDER BY purchased_at DESC, id DESC LIMIT 200`,
 		"subscriptions": `SELECT id, route, product_id, plan_id, env, state, expires_at, grace_until, auto_renew, updated_at
@@ -103,6 +103,13 @@ func (s *Kit) iapAdminResync(w http.ResponseWriter, r *http.Request) error {
 	var note string
 	if kind == string(iap.KindSubscription) {
 		note, err = s.iapSyncSubscription(ctx, store, original)
+		// 애플은 거래마다 환불 여부와 비율을 알려 준다. 구독 상태만 물으면 지난 회차의 환불(일부 환불의 비율 포함)은 고쳐지지 않는다
+		if err == nil && route == string(iap.RouteApple) {
+			var tx string
+			if tx, err = s.iapSyncPurchase(ctx, store, iap.Ref{Kind: iap.KindSubscription, ID: key}); err == nil {
+				note += ". 거래: " + tx
+			}
+		}
 	} else {
 		note, err = s.iapSyncPurchase(ctx, store, iap.Ref{Kind: iap.KindProduct, ID: key})
 	}
@@ -111,7 +118,7 @@ func (s *Kit) iapAdminResync(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return keyedError{502, "iap_store_unavailable", "iap_resync_failed"}
 	}
-	rows, err := iapAdminRows(ctx, s.DB, `SELECT id, route, product_id, kind, env, state, target, over_cap, purchased_at, revoked_at, confirmed_at
+	rows, err := iapAdminRows(ctx, s.DB, `SELECT id, route, product_id, kind, env, state, target, over_cap, purchased_at, revoked_at, refund_milli_percent, confirmed_at
 		FROM iap_purchases WHERE id=$1`, id)
 	if err != nil {
 		return err
@@ -186,8 +193,8 @@ func validLookupOrder(v string) bool {
 }
 
 // iapAllPurchases는 원장과 보관 테이블의 거래를 합친 것이다. 매출 집계에만 쓴다(탈퇴한 계정의 거래도 그 달의 매출이다).
-const iapAllPurchases = `(SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at FROM iap_purchases
-		UNION ALL SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at FROM iap_withdrawn_purchases) all_purchases`
+const iapAllPurchases = `(SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at, refund_milli_percent FROM iap_purchases
+		UNION ALL SELECT route, product_id, kind, currency, env, state, price_milli, purchased_at, revoked_at, refund_milli_percent FROM iap_withdrawn_purchases) all_purchases`
 
 // iapAdminMonthly는 한 달의 거래를 상품별로 세어 준다. GET /admin/iap/monthly?month=2027-01[&env=sandbox] (이슈 #37)
 // 월별 대조(세팅 가이드 11-2)에서 운영 DB를 직접 열지 않고 스토어 보고서와 건수를 견주려고 있다. 읽기만 한다.
@@ -217,6 +224,7 @@ func (s *Kit) iapAdminMonthly(w http.ResponseWriter, r *http.Request) error {
 	ctx := r.Context()
 	bought, err := iapAdminRows(ctx, s.DB, `SELECT route, product_id, kind, currency, count(*) AS bought,
 			count(*) FILTER (WHERE state = 'revoked') AS refunded,
+			count(*) FILTER (WHERE state = 'revoked' AND refund_milli_percent IS NOT NULL) AS partially_refunded,
 			count(*) FILTER (WHERE price_milli IS NULL) AS no_price,
 			coalesce(sum(price_milli), 0)::bigint AS consumer_total_milli
 		FROM `+iapAllPurchases+` WHERE env = $1 AND purchased_at >= $2 AND purchased_at < $3
@@ -224,7 +232,8 @@ func (s *Kit) iapAdminMonthly(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	refunded, err := iapAdminRows(ctx, s.DB, `SELECT route, product_id, kind, count(*) AS refunded
+	refunded, err := iapAdminRows(ctx, s.DB, `SELECT route, product_id, kind, count(*) AS refunded,
+			count(*) FILTER (WHERE refund_milli_percent IS NOT NULL) AS partially_refunded
 		FROM `+iapAllPurchases+` WHERE env = $1 AND revoked_at >= $2 AND revoked_at < $3
 		GROUP BY 1, 2, 3 ORDER BY 1, 2, 3`, env, from, to)
 	if err != nil {
