@@ -37,7 +37,10 @@ public class Payment {
     public String planId = "";
     /** 조회 응답 원본에서 결제 수단 식별자와 비밀 값을 지운 JSON. 키트는 그대로 저장한다 */
     public byte[] raw;
-    /** 어댑터가 시험 · 운영을 따로 알 때만 쓴다(null이면 공급자의 env) */
+    /**
+     * 이 결제가 실제로 시험 결제인지. 키 하나로 시험 · 실연동 결제를 모두 조회하는 공급자(PortOne)가 채운다.
+     * null이면 공급자 설정({@link PaymentProvider#env})과 같다고 본다. 주문의 환경과 다르면 지급하지 않는다
+     */
     public Env env;
 
     public long canceled() { return cancels.stream().mapToLong(PayCancel::amount).sum(); }

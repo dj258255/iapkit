@@ -382,15 +382,20 @@ class IapWebPay {
     /** 거절이다. 그래도 공급자에 한 번 물어 확정한다(앞 호출이 승인됐는데 이번 답만 거절일 수 있다) */
     private Outcome rejected(PaymentProvider prov, IapPayRow row, String code) {
         Payment got = null;
+        boolean notFound = false;
         try {
             if (!row.providerKey().isEmpty()) got = web.provider("lookup", () -> prov.get(row.providerKey()));
             else if (prov instanceof OrderLookup lookup) got = web.provider("lookup", () -> lookup.getByOrder(row.orderId()));
+        } catch (PaymentNotFoundException e) {
+            notFound = true;
         } catch (RuntimeException e) {
             log.warn("iap web rejection lookup failed: route={} order={} err={}", row.route(), row.orderId(), IapWeb.brief(e));
         }
         if (got != null && got.orderId.equals(row.orderId()) && got.state != PayState.PENDING) return apply(row.id(), got);
-        ledger().jdbc.update("UPDATE iap_payments SET state='failed', provider_state=nullif(?,''), check_after=NULL, updated_at=now() WHERE id=? AND state IN ('pending','unknown')",
-                code, row.id());
+        // 앱이 보낸 결제 키가 공급자에 없거나 다른 주문의 것이면 비운다. 남겨 두면 유일 키 때문에 그 키의 진짜 주문을 확인할 수 없다
+        boolean notOurs = notFound || (got != null && !got.orderId.equals(row.orderId()));
+        ledger().jdbc.update("UPDATE iap_payments SET state='failed', provider_state=nullif(?,''), check_after=NULL, updated_at=now(), "
+                + "provider_key=CASE WHEN ? THEN NULL ELSE provider_key END WHERE id=? AND state IN ('pending','unknown')", code, notOurs, row.id());
         return new Outcome(FAILED, row);
     }
 
@@ -413,13 +418,15 @@ class IapWebPay {
         Outcome out = new Outcome(row.state(), row);
         String next = p.state.value();
 
-        // 공급자 값이 주문과 다르면 주지 않는다. 이미 준 결제면 상태는 두고 경보만 낸다
-        if ((!p.orderId.isEmpty() && !p.orderId.equals(row.orderId())) || p.amount != row.amount() || !p.currency.equalsIgnoreCase(row.currency())
+        // 공급자 값이 주문과 다르면(금액, 통화, 주문 번호, 시험 · 운영 환경) 주지 않는다. 이미 준 결제면 상태는 두고 경보만 낸다.
+        // 주문 번호가 다르면 결제 키는 남의 것이다. 유일 키를 잡고 있으면 그 주문이 확인되지 않으므로 비운다
+        boolean otherOrder = !p.orderId.isEmpty() && !p.orderId.equals(row.orderId());
+        if ((p.env != null && !p.env.value().equals(row.env())) || otherOrder || p.amount != row.amount() || !p.currency.equalsIgnoreCase(row.currency())
                 || (!row.providerKey().isEmpty() && !p.providerKey.equals(row.providerKey()))) {
             alert("web payment does not match order: route=" + row.route() + " order=" + row.orderId() + " state=" + row.state());
             if (row.state().equals(PENDING) || row.state().equals(UNKNOWN) || row.state().equals(WAITING)) {
-                ledger().jdbc.update("UPDATE iap_payments SET state='conflicted', provider_state=?, check_after=NULL, updated_at=now() WHERE id=?",
-                        p.providerState, row.id());
+                ledger().jdbc.update("UPDATE iap_payments SET state='conflicted', provider_state=?, check_after=NULL, updated_at=now(), "
+                        + "provider_key=CASE WHEN ? THEN NULL ELSE provider_key END WHERE id=?", p.providerState, otherOrder, row.id());
                 out.state = CONFLICTED;
             }
             return out;
@@ -736,10 +743,26 @@ class IapWebPay {
                 : !subscription.isEmpty() ? new Ref(Kind.SUBSCRIPTION, subscription) : null; // 공급자 구독의 갱신 · 해지
         String kind = str(hint.kind()).isEmpty() ? "payment" : hint.kind();
         boolean inserted = notifications.record(new Notice(route, str(hint.dedupId()), kind, null, null, false, target, "", order, false),
-                new String(body, StandardCharsets.UTF_8));
+                noticePayload(hint, key));
         if (inserted) notifications.wake.run();
         svc.metrics.count(IapMetrics.NOTIFY_RECEIVED, "route", route, "result", inserted ? "accepted" : "duplicate");
         return ack(prov);
+    }
+
+    /**
+     * iap_notifications.payload에 적을 값. 결제 공급자의 웹훅 원문에는 입금 secret, 가상 계좌 번호, 구매자 연락처가 있어 저장하지 않는다.
+     * 처리는 공급자에 다시 물어서 하므로 어느 결제인지만 있으면 된다
+     */
+    private String noticePayload(PaymentHint hint, String key) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (String[] f : new String[][] {{"kind", hint.kind()}, {"providerKey", key}, {"orderId", hint.orderId()}, {"subscriptionId", hint.subscriptionId()}}) {
+            if (!str(f[1]).isEmpty()) out.put(f[0], f[1]);
+        }
+        try {
+            return svc.json().writeValueAsString(out);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** 받아 둔 공급자 알림 한 건을 처리한다: 결제를 찾고, 공급자에 다시 묻고, 전이한다. [결과, 메모] */

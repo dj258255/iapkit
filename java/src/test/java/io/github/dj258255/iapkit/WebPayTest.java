@@ -11,6 +11,7 @@ import io.github.dj258255.iapkit.pay.PayState;
 import io.github.dj258255.iapkit.pay.Payment;
 import io.github.dj258255.iapkit.pay.PaymentException;
 import io.github.dj258255.iapkit.pay.PaymentUnknownException;
+import io.github.dj258255.iapkit.store.Env;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -251,7 +252,10 @@ class WebPayTest extends WebTestBase {
         toss.getError = new PaymentUnknownException("down");
         assertEquals(503, notify("toss", "orderId", o.order(), "secret", "sec-1"));
         toss.getError = null;
-        assertEquals(200, notify("toss", "orderId", o.order(), "secret", "sec-1"));
+        assertEquals(200, notify("toss", "orderId", o.order(), "secret", "sec-1", "accountNumber", "110-123-456789"));
+        // 웹훅 원문은 저장하지 않는다(입금 secret, 계좌 번호)
+        String payload = sql("SELECT payload::text FROM iap_notifications WHERE route='toss' AND order_id=?", o.order());
+        assertTrue(!payload.contains("sec-1") && !payload.contains("110-123") && payload.contains(o.order()) && payload.contains(o.key()), payload);
         sweep();
         assertEquals("paid", payState(o.order()));
         assertEquals(1, ledgerRows(o.key()));
@@ -286,6 +290,42 @@ class WebPayTest extends WebTestBase {
             assertEquals("conflicted", payState(o.order()));
             assertEquals(0, ledgerRows(o.key()));
         }
+    }
+
+    @Test
+    void 실연동_주문을_시험_결제로_치르면_주지_않는다() throws Exception {
+        long user = user();
+        Opened o = open(user, 2026);
+        toss.edit(o.key(), p -> p.env = Env.SANDBOX);
+        Resp r = confirm(user, o.order(), o.key(), 4900);
+        assertEquals(409, r.status(), () -> r.body().toString());
+        assertEquals("conflicted", payState(o.order()));
+        assertEquals(0, ledgerRows(o.key()));
+        assertEquals(1, count("iap_payments WHERE order_id=? AND provider_key=?", o.order(), o.key()), "환경만 다른 결제의 키는 남긴다");
+    }
+
+    @Test
+    void 남의_결제_키를_자기_주문에_내도_주인은_확인할_수_있다() throws Exception {
+        long victim = user(), other = user();
+        Opened o = open(victim, 2026);
+        Opened theirs = open(other, 2026);
+        assertEquals(402, confirm(other, theirs.order(), o.key(), 4900).status());
+        assertEquals("failed", payState(theirs.order()));
+        assertNull(sql("SELECT provider_key FROM iap_payments WHERE order_id=?", theirs.order()));
+        Resp r = confirm(victim, o.order(), o.key(), 4900);
+        assertEquals(200, r.status(), () -> r.body().toString());
+        assertEquals(1, ledgerRows(o.key()));
+    }
+
+    @Test
+    void 주문_번호가_달라_conflicted가_되면_결제_키를_비운다() throws Exception {
+        long user = user();
+        Opened o = open(user, 2026);
+        jdbc.update("UPDATE iap_payments SET provider_key=? WHERE order_id=?", o.key(), o.order());
+        Payment p = payment(o, PayState.PAID);
+        p.orderId = "o_someone_else";
+        assertEquals("conflicted", web.pay.apply(payId(o.order()), p).state);
+        assertNull(sql("SELECT provider_key FROM iap_payments WHERE order_id=?", o.order()));
     }
 
     private static Payment payment(Opened o, PayState state) {
