@@ -107,13 +107,14 @@ public class TossPaymentProvider implements PaymentProvider, Preparer, OrderLook
     static String logPath(String path) {
         if (path.startsWith("/v1/billing/authorizations/") || path.equals("/v1/payments/confirm")) return path;
         if (path.startsWith("/v1/billing/")) return "/v1/billing/{billingKey}";
+        if (path.startsWith("/v1/settlements?")) return "/v1/settlements";
         if (path.startsWith("/v1/payments/orders/")) return "/v1/payments/orders/{orderId}";
         return path.endsWith("/cancel") ? "/v1/payments/{paymentKey}/cancel" : "/v1/payments/{paymentKey}";
     }
 
     private static String segment(String s) { return URLEncoder.encode(s, StandardCharsets.UTF_8).replace("+", "%20"); }
 
-    private byte[] call(String method, String path, Map<String, Object> body, String idempotencyKey) {
+    byte[] call(String method, String path, Map<String, Object> body, String idempotencyKey) {
         String what = "toss " + method + " " + logPath(path);
         HttpRequest.Builder req = HttpRequest.newBuilder(URI.create(base + path)).timeout(Duration.ofSeconds(65)).header("Authorization", authorization);
         if (body != null) {
