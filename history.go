@@ -211,6 +211,13 @@ func (s *Kit) iapCatchUp(ctx context.Context, res *iapSweepResult) {
 					s.iapCatchUpFailed(route, now) // 받은 목록을 다 넣지 못했다. 6시간을 기다리지 않고 곧 다시
 					break
 				}
+				if p.Notice.ExternalToken != nil { // 이미 받은 알림이어도 토큰은 못 적었을 수 있다
+					if err = s.iapExternalNotice(ctx, route, p.Notice); err != nil {
+						log.Printf("iap notification history external token failed: route=%s err=%v", route, err)
+						s.iapCatchUpFailed(route, now)
+						break
+					}
+				}
 				if !inserted {
 					continue
 				}

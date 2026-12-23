@@ -480,7 +480,7 @@ func (n *Inicis) inquire(ctx context.Context, data inicisData) (Payment, error) 
 	}
 	// 조회는 취소 내역을 한 건씩 주지 않는다: 지금까지 취소한 합을 한 줄로 둔다(키 하나, 금액은 늘어날 수 있다)
 	if c := out.Amount - out.Balance; c > 0 && (st == PayCanceled || st == PayPartialCanceled) {
-		out.Cancels = []PayCancel{{Key: q.TID + ":cancels", Amount: c, At: inicisTime(q.CancelDate, q.CancelTime)}}
+		out.Cancels = []PayCancel{{Key: q.TID + ":cancels", Amount: c, Cumulative: true, At: inicisTime(q.CancelDate, q.CancelTime)}}
 	}
 	return out, nil
 }

@@ -660,9 +660,21 @@ func (s *Kit) iapPayApply(ctx context.Context, id int64, p iap.Payment) (iapPayO
 		if len([]rune(reason)) > 200 {
 			reason = string([]rune(reason)[:200])
 		}
+		key, amount := c.Key, c.Amount
+		if c.Cumulative {
+			// 합계만 주는 공급자: 이미 적은 것을 뺀 만큼이 새 취소다. 키에 합계를 붙여 같은 응답을 다시 받아도 한 번만 넣는다
+			var known int64
+			if err = tx.QueryRow(ctx, `SELECT coalesce(sum(amount),0)::bigint FROM iap_payment_cancels WHERE payment_id=$1`, row.ID).Scan(&known); err != nil {
+				return out, err
+			}
+			if amount -= known; amount <= 0 {
+				continue
+			}
+			key = fmt.Sprintf("%s:%d", c.Key, c.Amount)
+		}
 		if _, err = tx.Exec(ctx, `INSERT INTO iap_payment_cancels(payment_id, provider_cancel_key, amount, reason, requested_by, canceled_at)
 			VALUES($1,$2,$3,$4,'provider',$5) ON CONFLICT (payment_id, provider_cancel_key) DO NOTHING`,
-			row.ID, c.Key, c.Amount, reason, at); err != nil {
+			row.ID, key, amount, reason, at); err != nil {
 			return out, err
 		}
 	}

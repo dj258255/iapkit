@@ -283,6 +283,19 @@ func (s *Kit) iapExternalNoticed(ctx context.Context, t iap.ExternalPurchaseToke
 	return "", err
 }
 
+// iapExternalNotice는 외부 구매 토큰 알림의 토큰을 적고 알림을 닫는다. 여러 번 불러도 된다
+func (s *Kit) iapExternalNotice(ctx context.Context, route iap.Route, n iap.Notice) error {
+	note, err := s.iapExternalNoticed(ctx, *n.ExternalToken)
+	if err != nil {
+		return err
+	}
+	result := "processed"
+	if note != "" {
+		result = "ignored"
+	}
+	return iapFinishNotification(ctx, s.DB, route, n.ID, result, note)
+}
+
 // iapExternalSweep은 정기 처리의 한 단계다: 거래 줄을 만들고, 보고를 적고, 보낸다
 func (s *Kit) iapExternalSweep(ctx context.Context, over func(context.Context) bool) (int, error) {
 	if s.AppleExternal == nil {
@@ -317,43 +330,54 @@ type iapExternalLedger struct {
 // iapExternalBuyLines는 토큰으로 일어난 원장 줄마다 BUY 줄을 만든다
 func (s *Kit) iapExternalBuyLines(ctx context.Context, over func(context.Context) bool) (int, error) {
 	routes := s.iapPayRoutes()
-	rows, err := s.DB.Query(ctx, `SELECT pu.id, pu.route, pu.transaction_id, pu.original_id, pu.product_id, pu.kind, coalesce(pu.price_milli,0),
-			coalesce(pu.currency,''), coalesce(pu.country,''), pu.purchased_at, pu.service_period_start, pu.service_period_end, tok.external_purchase_id
-		FROM iap_purchases pu
-		JOIN LATERAL (SELECT p.external_purchase_id FROM iap_payments p
-			WHERE p.route=pu.route AND p.external_purchase_id IS NOT NULL AND (p.purchase_id=pu.id OR p.subscription_id=pu.original_id)
-			ORDER BY p.id LIMIT 1) tok ON true
-		WHERE pu.route = ANY($1) AND NOT EXISTS (SELECT 1 FROM iap_external_lines l WHERE l.purchase_id=pu.id)
-		ORDER BY pu.id LIMIT $2`, routes, iapExternalBatch)
-	if err != nil {
-		return 0, err
-	}
-	var todo []iapExternalLedger
-	for rows.Next() {
-		var l iapExternalLedger
-		if err = rows.Scan(&l.id, &l.route, &l.txn, &l.orig, &l.productID, &l.kind, &l.priceMilli, &l.currency, &l.country, &l.at,
-			&l.periodStart, &l.periodEnd, &l.token); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		todo = append(todo, l)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
-		return 0, err
-	}
-	n := 0
+	n, after := 0, int64(math.MinInt64)
 	var errs []error
-	for _, l := range todo {
-		if over(ctx) {
+	// 계속 실패하는 줄(가격이나 세금을 모르는 줄)이 한 묶음을 채워도 뒤의 줄을 막지 않게, 만든 줄이 한 묶음이 될 때까지 넘겨 본다
+pages:
+	for n < iapExternalBatch {
+		rows, err := s.DB.Query(ctx, `SELECT pu.id, pu.route, pu.transaction_id, pu.original_id, pu.product_id, pu.kind, coalesce(pu.price_milli,0),
+				coalesce(pu.currency,''), coalesce(pu.country,''), pu.purchased_at, pu.service_period_start, pu.service_period_end, tok.external_purchase_id
+			FROM iap_purchases pu
+			JOIN LATERAL (SELECT p.external_purchase_id FROM iap_payments p
+				WHERE p.route=pu.route AND p.external_purchase_id IS NOT NULL AND (p.purchase_id=pu.id OR p.subscription_id=pu.original_id)
+				ORDER BY p.id LIMIT 1) tok ON true
+			WHERE pu.route = ANY($1) AND NOT EXISTS (SELECT 1 FROM iap_external_lines l WHERE l.purchase_id=pu.id)
+			AND pu.id > $3 ORDER BY pu.id LIMIT $2`, routes, iapExternalBatch, after)
+		if err != nil {
+			return n, err
+		}
+		var todo []iapExternalLedger
+		for rows.Next() {
+			var l iapExternalLedger
+			if err = rows.Scan(&l.id, &l.route, &l.txn, &l.orig, &l.productID, &l.kind, &l.priceMilli, &l.currency, &l.country, &l.at,
+				&l.periodStart, &l.periodEnd, &l.token); err != nil {
+				rows.Close()
+				return n, err
+			}
+			todo = append(todo, l)
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return n, err
+		}
+		for _, l := range todo {
+			if over(ctx) {
+				break pages
+			}
+			after = l.id
+			made, err := s.iapExternalBuyLine(ctx, l)
+			if err != nil {
+				log.Printf("iap external buy line: purchase=%d err=%v", l.id, err)
+				errs = append(errs, err)
+				continue
+			}
+			if made {
+				n++
+			}
+		}
+		if len(todo) < iapExternalBatch {
 			break
 		}
-		if err := s.iapExternalBuyLine(ctx, l); err != nil {
-			log.Printf("iap external buy line: purchase=%d err=%v", l.id, err)
-			errs = append(errs, err)
-			continue
-		}
-		n++
 	}
 	if len(errs) > 0 {
 		s.alert(fmt.Sprintf("apple external purchase lines failed: %d (first: %v)", len(errs), errs[0]))
@@ -369,17 +393,17 @@ func (s *Kit) iapPayRoutes() []string {
 	return out
 }
 
-func (s *Kit) iapExternalBuyLine(ctx context.Context, l iapExternalLedger) error {
+func (s *Kit) iapExternalBuyLine(ctx context.Context, l iapExternalLedger) (bool, error) {
 	if l.priceMilli <= 0 || l.currency == "" {
-		return fmt.Errorf("purchase %d has no price", l.id)
+		return false, fmt.Errorf("purchase %d has no price", l.id)
 	}
 	tax, err := s.ExternalTax(ctx, ExternalTaxInput{Store: "apple", ProductID: l.productID, Country: l.country, Currency: l.currency, AmountMilli: l.priceMilli, At: l.at})
 	if err != nil {
-		return err
+		return false, err
 	}
 	item, err := iapExternalAmounts(l.currency, l.priceMilli, tax)
 	if err != nil {
-		return err
+		return false, err
 	}
 	item.LineItemID = uuid.NewString()
 	item.CreationDate = l.at.UnixMilli()
@@ -390,7 +414,7 @@ func (s *Kit) iapExternalBuyLine(ctx context.Context, l iapExternalLedger) error
 
 	tx, err := iapBegin(ctx, s.DB)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer tx.Rollback(ctx)
 	var ref *string
@@ -400,10 +424,10 @@ func (s *Kit) iapExternalBuyLine(ctx context.Context, l iapExternalLedger) error
 		var waiting bool
 		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM iap_purchases pu WHERE pu.route=$1 AND pu.original_id=$2 AND pu.id < $3
 			AND NOT EXISTS (SELECT 1 FROM iap_external_lines l WHERE l.purchase_id=pu.id))`, l.route, l.orig, l.id).Scan(&waiting); err != nil {
-			return err
+			return false, err
 		}
 		if waiting {
-			return nil
+			return false, nil
 		}
 		var startID string
 		var startAt time.Time
@@ -420,7 +444,7 @@ func (s *Kit) iapExternalBuyLine(ctx context.Context, l iapExternalLedger) error
 		case errors.Is(err, pgx.ErrNoRows):
 			item.SubscriptionEvent = "SUBSCRIPTION_START"
 		case err != nil:
-			return err
+			return false, err
 		default:
 			// 갱신: 구독 시작부터 이번 기간 시작까지 돈을 낸 날 수(무료 기간은 다루지 않는다)
 			item.SubscriptionEvent, item.ReferenceLineItemID, ref = "RENEWAL", startID, &startID
@@ -430,7 +454,7 @@ func (s *Kit) iapExternalBuyLine(ctx context.Context, l iapExternalLedger) error
 	}
 	body, err := json.Marshal(item)
 	if err != nil {
-		return err
+		return false, err
 	}
 	var orig *string
 	if l.kind == string(iap.KindSubscription) {
@@ -438,9 +462,9 @@ func (s *Kit) iapExternalBuyLine(ctx context.Context, l iapExternalLedger) error
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO iap_external_lines(line_item_id, external_purchase_id, event_type, purchase_id, route, original_id, reference_line_id, body)
 		VALUES($1,$2,'BUY',$3,$4,$5,$6::uuid,$7) ON CONFLICT DO NOTHING`, item.LineItemID, l.token, l.id, l.route, orig, ref, body); err != nil {
-		return err
+		return false, err
 	}
-	return tx.Commit(ctx)
+	return true, tx.Commit(ctx)
 }
 
 // iapMilliTime은 UNIX 밀리초 칸을 time.Time으로 읽는다

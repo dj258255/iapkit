@@ -365,6 +365,82 @@ func TestExternalNoticedThenClaimed(t *testing.T) {
 	}
 }
 
+// 알림만 적고 토큰을 못 적은 채 끊겨도, 스토어가 다시 보낸 알림과 이력 메우기가 토큰을 적는다
+func TestExternalNoticeRedelivery(t *testing.T) {
+	e := newExtEnv(t)
+	notice := func(id string) iap.Notice {
+		return iap.Notice{Route: iap.RouteApple, ID: "n-" + id, Type: "EXTERNAL_PURCHASE_TOKEN/UNREPORTED",
+			ExternalToken: &iap.ExternalPurchaseToken{ExternalPurchaseID: id, BundleID: "com.example.app", CreatedAt: time.Now()}}
+	}
+	ids := []string{iapTestID(t, "a"), iapTestID(t, "b"), iapTestID(t, "c")}
+	again, missed, known := notice(ids[0]), notice(ids[1]), notice(ids[2])
+	// 앞선 요청이 알림 줄만 남기고 끊겼다
+	for _, n := range []iap.Notice{again, known} {
+		if inserted, err := iapRecordNotification(e.ctx, e.db, n, "{}"); err != nil || !inserted {
+			t.Fatal(inserted, err)
+		}
+	}
+	e.iapEnv.apple.History = []iap.Notice{missed, known}
+	e.srv.IAP[iap.RouteApple] = &extNoticeStore{Fake: e.iapEnv.apple, notice: again}
+	e.h = e.srv.Handler()
+	if code, body := e.call("POST", "/iap/notifications/apple", "", map[string]any{}); code != 200 {
+		t.Fatalf("다시 온 알림 %d %v", code, body)
+	}
+	e.srv.iapCatchUp(e.ctx, &iapSweepResult{})
+	var tokens, done int
+	if err := e.db.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM iap_external_tokens WHERE external_purchase_id=ANY($1)),
+		(SELECT count(*) FROM iap_notifications WHERE notification_id=ANY($2) AND result='processed')`,
+		ids, []string{again.ID, missed.ID, known.ID}).Scan(&tokens, &done); err != nil || tokens != 3 || done != 3 {
+		t.Fatalf("토큰 %d 닫은 알림 %d %v", tokens, done, err)
+	}
+}
+
+type extNoticeStore struct {
+	*iap.Fake
+	notice iap.Notice
+}
+
+func (s *extNoticeStore) ParseNotice([]byte) (iap.Notice, error) { return s.notice, nil }
+
+// 가격이 없어 계속 실패하는 줄이 한 묶음보다 많아도 뒤의 줄은 보고한다
+func TestExternalFailingLinesDoNotBlock(t *testing.T) {
+	e := newExtEnv(t)
+	token, _ := e.user()
+	ext := iapTestID(t, "ext")
+	e.sendToken(token, externalToken(ext, "com.example.app", time.Now(), nil))
+	code, body := e.call("POST", "/iap/web/checkout", token, map[string]any{"route": "toss", "productId": e.product, "target": iapY(2026), "externalPurchaseId": ext})
+	if code != 200 {
+		t.Fatalf("결제창 %d %v", code, body)
+	}
+	order := body["orderId"].(string)
+	if code, body = e.confirm(token, order, e.pg.Authorize(order, 4900, "KRW"), 4900); code != 200 {
+		t.Fatalf("확인 %d %v", code, body)
+	}
+	_, g := newFakeGoogle(t)
+	apple := e.srv.ExternalTax
+	e.srv.GoogleExternal, e.srv.ExternalTax = g, func(ctx context.Context, in ExternalTaxInput) (ExternalTax, error) {
+		if in.Store == "google" {
+			return googleTax(ctx, in)
+		}
+		return apple(ctx, in)
+	}
+	var purchase int64
+	if err := e.db.QueryRow(e.ctx, `UPDATE iap_payments SET subscription_id=$1, google_external_token=$1 WHERE order_id=$2 RETURNING purchase_id`, ext, order).Scan(&purchase); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = e.db.Exec(e.ctx, `DELETE FROM iap_purchases WHERE original_id=$1`, ext) })
+	if _, err := e.db.Exec(e.ctx, `INSERT INTO iap_purchases SELECT (jsonb_populate_record(NULL::iap_purchases, to_jsonb(p) || jsonb_build_object('id', -1000*p.id-i,
+		'transaction_id', $1||i, 'original_id', $1::text, 'price_milli', NULL, 'target', $1||i))).* FROM iap_purchases p, generate_series(1, 120) i WHERE p.id=$2`, ext, purchase); err != nil {
+		t.Fatal(err)
+	}
+	e.sweep()
+	var lines, txns int
+	if err := e.db.QueryRow(e.ctx, `SELECT (SELECT count(*) FROM iap_external_lines WHERE purchase_id=$1), (SELECT count(*) FROM iap_google_external_txns WHERE purchase_id=$1)`, purchase).Scan(&lines, &txns); err != nil ||
+		lines != 1 || txns != 1 {
+		t.Fatalf("애플 줄 %d 구글 거래 %d %v", lines, txns, err)
+	}
+}
+
 // 지어낸 토큰을 쏟아붓지 못하게 결제 없는 보고 전 토큰 수를 묶는다
 func TestExternalTokenCap(t *testing.T) {
 	e := newExtEnv(t)

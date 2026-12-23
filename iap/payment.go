@@ -65,6 +65,9 @@ type PayCancel struct {
 	Amount int64
 	Reason string
 	At     time.Time
+	// Cumulative면 Amount가 건별 금액이 아니라 지금까지의 취소 합계다(건별 취소를 주지 않는 공급자, 이니시스).
+	// 키트는 늘어난 만큼을 새 취소로 적는다
+	Cumulative bool
 }
 
 // Canceled는 취소 금액의 합이다.
